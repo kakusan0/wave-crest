@@ -1,0 +1,35 @@
+param([string]$Out, [string]$Keys = "", [string]$Proc = "MyProject-Win64-Shipping")
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class W {
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint c, uint t);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  public struct RECT { public int L, T, R, B; }
+}
+"@
+$p = Get-Process | Where-Object { $_.ProcessName -eq $Proc -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $p) { "no game process"; exit 1 }
+$h = $p.MainWindowHandle
+if ([W]::IsIconic($h)) { [W]::ShowWindow($h, 4) | Out-Null; Start-Sleep -Milliseconds 800 }  # restore without activating
+foreach ($kk in ($Keys -split "," | Where-Object { $_ })) {
+  $parts = $kk -split ":"; $k = $parts[0]; $hold = if ($parts.Count -gt 1) { [int]$parts[1] } else { 120 }
+  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "Home" { 0x24 } "Esc" { 0x1B } default { [int][char]$k.ToUpper() } }
+  $sc = [W]::MapVirtualKey($vk, 0)
+  [W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16))) | Out-Null
+  Start-Sleep -Milliseconds $hold
+  [W]::PostMessage($h, 0x101, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16) -bor (0xC0000000 -as [long]))) | Out-Null
+  Start-Sleep -Milliseconds 600
+}
+if ($Out) {
+  $r = New-Object W+RECT; [W]::GetClientRect($h, [ref]$r) | Out-Null
+  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+  [W]::PrintWindow($h, $dc, 3) | Out-Null
+  $g.ReleaseHdc($dc); $bmp.Save($Out)
+  "saved $($bmp.Width)x$($bmp.Height) mem $([int]($p.WorkingSet64/1MB))MB responding $($p.Responding)"
+}

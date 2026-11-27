@@ -1,0 +1,596 @@
+﻿#include "VoyageSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "HAL/IConsoleManager.h"
+#include "Algo/Reverse.h"
+#include "Misc/App.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogVoyage, Log, All);
+
+namespace
+{
+	constexpr double EarthKm = 6371.0;
+	constexpr double KmPerNm = 1.852;
+
+	FString DataDir() { return FPaths::ProjectContentDir() / TEXT("CruiseShip/World/Data"); }
+
+	/** Splits one CSV line; only the name field of ports.csv may be quoted. */
+	void SplitCsv(const FString& Line, TArray<FString>& Out)
+	{
+		Out.Reset();
+		FString Cur;
+		bool bQuote = false;
+		for (int32 i = 0; i < Line.Len(); ++i)
+		{
+			const TCHAR C = Line[i];
+			if (C == TEXT('"'))
+			{
+				if (bQuote && i + 1 < Line.Len() && Line[i + 1] == TEXT('"')) { Cur.AppendChar(C); ++i; }
+				else { bQuote = !bQuote; }
+			}
+			else if (C == TEXT(',') && !bQuote) { Out.Add(Cur); Cur.Reset(); }
+			else { Cur.AppendChar(C); }
+		}
+		Out.Add(Cur);
+	}
+}
+
+// ------------------------------------------------------------------ maths
+double UVoyageSubsystem::GreatCircleKm(double Lon1, double Lat1, double Lon2, double Lat2)
+{
+	const double P1 = FMath::DegreesToRadians(Lat1), P2 = FMath::DegreesToRadians(Lat2);
+	const double DP = P2 - P1, DL = FMath::DegreesToRadians(Lon2 - Lon1);
+	const double A = FMath::Square(FMath::Sin(DP / 2)) + FMath::Cos(P1) * FMath::Cos(P2) * FMath::Square(FMath::Sin(DL / 2));
+	return 2.0 * EarthKm * FMath::Asin(FMath::Min(1.0, FMath::Sqrt(A)));
+}
+
+double UVoyageSubsystem::InitialBearingDeg(double Lon1, double Lat1, double Lon2, double Lat2)
+{
+	const double P1 = FMath::DegreesToRadians(Lat1), P2 = FMath::DegreesToRadians(Lat2);
+	const double DL = FMath::DegreesToRadians(Lon2 - Lon1);
+	const double Y = FMath::Sin(DL) * FMath::Cos(P2);
+	const double X = FMath::Cos(P1) * FMath::Sin(P2) - FMath::Sin(P1) * FMath::Cos(P2) * FMath::Cos(DL);
+	return FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(Y, X)) + 360.0, 360.0);
+}
+
+void UVoyageSubsystem::Destination(double Lon, double Lat, double BearingDeg, double Km, double& OutLon, double& OutLat)
+{
+	const double D = Km / EarthKm, B = FMath::DegreesToRadians(BearingDeg);
+	const double P1 = FMath::DegreesToRadians(Lat), L1 = FMath::DegreesToRadians(Lon);
+	const double P2 = FMath::Asin(FMath::Sin(P1) * FMath::Cos(D) + FMath::Cos(P1) * FMath::Sin(D) * FMath::Cos(B));
+	const double L2 = L1 + FMath::Atan2(FMath::Sin(B) * FMath::Sin(D) * FMath::Cos(P1), FMath::Cos(D) - FMath::Sin(P1) * FMath::Sin(P2));
+	OutLat = FMath::RadiansToDegrees(P2);
+	OutLon = FMath::Fmod(FMath::RadiansToDegrees(L2) + 540.0, 360.0) - 180.0;
+}
+
+void UVoyageSubsystem::SunPosition(const FDateTime& Utc, double Lon, double Lat, double& OutElevationDeg, double& OutAzimuthDeg)
+{
+	// NOAA general solar position (fractional-year series)
+	const int32 Doy = Utc.GetDayOfYear();
+	const double Hour = Utc.GetHour() + Utc.GetMinute() / 60.0 + Utc.GetSecond() / 3600.0;
+	const double DaysInYear = FDateTime::IsLeapYear(Utc.GetYear()) ? 366.0 : 365.0;
+	const double G = 2.0 * PI / DaysInYear * (Doy - 1 + (Hour - 12.0) / 24.0);
+	const double EqTime = 229.18 * (0.000075 + 0.001868 * FMath::Cos(G) - 0.032077 * FMath::Sin(G) - 0.014615 * FMath::Cos(2 * G) - 0.040849 * FMath::Sin(2 * G));
+	const double Decl = 0.006918 - 0.399912 * FMath::Cos(G) + 0.070257 * FMath::Sin(G) - 0.006758 * FMath::Cos(2 * G)
+		+ 0.000907 * FMath::Sin(2 * G) - 0.002697 * FMath::Cos(3 * G) + 0.00148 * FMath::Sin(3 * G);
+	const double TrueSolarMin = Hour * 60.0 + EqTime + 4.0 * Lon;
+	const double Ha = FMath::DegreesToRadians(TrueSolarMin / 4.0 - 180.0);
+	const double Phi = FMath::DegreesToRadians(Lat);
+	const double CosZen = FMath::Clamp(FMath::Sin(Phi) * FMath::Sin(Decl) + FMath::Cos(Phi) * FMath::Cos(Decl) * FMath::Cos(Ha), -1.0, 1.0);
+	const double Zen = FMath::Acos(CosZen);
+	OutElevationDeg = 90.0 - FMath::RadiansToDegrees(Zen);
+	// azimuth clockwise from north
+	const double Az = FMath::Atan2(FMath::Sin(Ha), FMath::Cos(Ha) * FMath::Sin(Phi) - FMath::Tan(Decl) * FMath::Cos(Phi));
+	OutAzimuthDeg = FMath::Fmod(FMath::RadiansToDegrees(Az) + 180.0 + 360.0, 360.0);
+}
+
+// ------------------------------------------------------------------ lifecycle
+UVoyageSubsystem* UVoyageSubsystem::Get(const UObject* WorldContext)
+{
+	const UWorld* W = WorldContext ? WorldContext->GetWorld() : nullptr;
+	UGameInstance* GI = W ? W->GetGameInstance() : nullptr;
+	return GI ? GI->GetSubsystem<UVoyageSubsystem>() : nullptr;
+}
+
+void UVoyageSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	SkipPasses = { TEXT("northwest"), TEXT("northeast"), TEXT("bering"), TEXT("corinth"), TEXT("kiel") };
+	const double T0 = FPlatformTime::Seconds();
+	bLoaded = LoadData();
+	UE_LOG(LogVoyage, Log, TEXT("Voyage data %s: %d nodes, %d edges, %d ports (%.0f ms)"), bLoaded ? TEXT("loaded") : TEXT("MISSING"),
+		Nodes.Num(), Edges.Num(), Ports.Num(), (FPlatformTime::Seconds() - T0) * 1000.0);
+	UtcNow = FDateTime::UtcNow();
+	RegisterCommands();
+	// a voyage left at sea earlier: remember it, the player resumes it from the world map (R)
+	if (bLoaded)
+	{
+		if (const UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("Voyage"), 0)))
+		{
+			if (S->State == EVoyageState::AtSea && Ports.IsValidIndex(S->FromPort) && Ports.IsValidIndex(S->ToPort))
+			{
+				bHasSaved = true;
+				FVoyageRoute R;
+				const double Total = PlanRoute(S->FromPort, S->ToPort, R) ? R.TotalKm : 0.0;
+				SavedText = FString::Printf(TEXT("%s → %s  残り %.0f 海里（UTC %s）"), *Ports[S->FromPort].Name, *Ports[S->ToPort].Name,
+					FMath::Max(0.0, Total - S->AlongKm) / 1.852, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
+			}
+		}
+	}
+}
+
+bool UVoyageSubsystem::ResumeSavedVoyage()
+{
+	if (!bHasSaved || !LoadVoyage())
+	{
+		return false;
+	}
+	bHasSaved = false;
+	return State == EVoyageState::AtSea;
+}
+
+void UVoyageSubsystem::ClearSavedVoyage()
+{
+	bHasSaved = false;
+	UGameplayStatics::DeleteGameInSlot(TEXT("Voyage"), 0);
+}
+
+void UVoyageSubsystem::Deinitialize()
+{
+	if (State == EVoyageState::AtSea)
+	{
+		SaveVoyage();
+	}
+	for (IConsoleObject* C : Commands)
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(C);
+	}
+	Commands.Reset();
+	Super::Deinitialize();
+}
+
+TStatId UVoyageSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UVoyageSubsystem, STATGROUP_Tickables);
+}
+
+bool UVoyageSubsystem::LoadData()
+{
+	TArray<FString> Lines, F;
+	// nodes
+	if (!FFileHelper::LoadFileToStringArray(Lines, *(DataDir() / TEXT("sea_nodes.csv"))) || Lines.Num() < 2)
+	{
+		return false;
+	}
+	Nodes.Reset(Lines.Num());
+	for (int32 i = 1; i < Lines.Num(); ++i)
+	{
+		SplitCsv(Lines[i], F);
+		if (F.Num() >= 3)
+		{
+			Nodes.Add(FVector2D(FCString::Atod(*F[1]), FCString::Atod(*F[2])));
+		}
+	}
+	// edges
+	if (!FFileHelper::LoadFileToStringArray(Lines, *(DataDir() / TEXT("sea_edges.csv"))))
+	{
+		return false;
+	}
+	Edges.Reset(Lines.Num());
+	EdgePts.Reset(Lines.Num() * 4);
+	Adj.SetNum(Nodes.Num());
+	TArray<FString> Pts, XY;
+	for (int32 i = 1; i < Lines.Num(); ++i)
+	{
+		SplitCsv(Lines[i], F);
+		if (F.Num() < 5)
+		{
+			continue;
+		}
+		FEdge E;
+		E.A = FCString::Atoi(*F[0]);
+		E.B = FCString::Atoi(*F[1]);
+		E.Km = FCString::Atof(*F[2]);
+		E.Pass = F[3].IsEmpty() ? -1 : PassNames.AddUnique(F[3]);
+		E.FirstPt = EdgePts.Num();
+		F[4].ParseIntoArray(Pts, TEXT("|"));
+		for (const FString& P : Pts)
+		{
+			P.ParseIntoArray(XY, TEXT(" "));
+			if (XY.Num() == 2)
+			{
+				EdgePts.Add(FVector2D(FCString::Atod(*XY[0]), FCString::Atod(*XY[1])));
+			}
+		}
+		E.NumPts = EdgePts.Num() - E.FirstPt;
+		if (!Nodes.IsValidIndex(E.A) || !Nodes.IsValidIndex(E.B) || E.NumPts < 2)
+		{
+			continue;
+		}
+		const int32 Ei = Edges.Add(E);
+		if (E.Pass < 0 || !SkipPasses.Contains(PassNames[E.Pass]))
+		{
+			Adj[E.A].Add({ Ei, E.B });
+			Adj[E.B].Add({ Ei, E.A });
+		}
+	}
+	// ports
+	if (!FFileHelper::LoadFileToStringArray(Lines, *(DataDir() / TEXT("ports.csv"))))
+	{
+		return false;
+	}
+	Ports.Reset();
+	for (int32 i = 1; i < Lines.Num(); ++i)
+	{
+		SplitCsv(Lines[i], F);
+		if (F.Num() < 7)
+		{
+			continue;
+		}
+		FVoyagePort P;
+		P.Id = Ports.Num();
+		P.Name = F[1];
+		P.Lon = FCString::Atod(*F[2]);
+		P.Lat = FCString::Atod(*F[3]);
+		P.Rank = FCString::Atoi(*F[4]);
+		P.Node = FCString::Atoi(*F[5]);
+		P.SnapKm = FCString::Atof(*F[6]);
+		if (Nodes.IsValidIndex(P.Node))
+		{
+			Ports.Add(P);
+		}
+	}
+	return Nodes.Num() > 0 && Edges.Num() > 0 && Ports.Num() > 0;
+}
+
+int32 UVoyageSubsystem::FindPort(const FString& Name) const
+{
+	for (const FVoyagePort& P : Ports)
+	{
+		if (P.Name.Equals(Name, ESearchCase::IgnoreCase))
+		{
+			return P.Id;
+		}
+	}
+	for (const FVoyagePort& P : Ports)
+	{
+		if (P.Name.StartsWith(Name, ESearchCase::IgnoreCase))
+		{
+			return P.Id;
+		}
+	}
+	return INDEX_NONE;
+}
+
+// ------------------------------------------------------------------ planning
+bool UVoyageSubsystem::PlanRoute(int32 FromPort, int32 ToPort, FVoyageRoute& Out) const
+{
+	Out = FVoyageRoute();
+	if (!bLoaded || !Ports.IsValidIndex(FromPort) || !Ports.IsValidIndex(ToPort) || FromPort == ToPort)
+	{
+		return false;
+	}
+	const FVoyagePort& PA = Ports[FromPort];
+	const FVoyagePort& PB = Ports[ToPort];
+	const int32 S = PA.Node, T = PB.Node;
+	const FVector2D TL = Nodes[T];
+	auto H = [&](int32 N) { return GreatCircleKm(Nodes[N].X, Nodes[N].Y, TL.X, TL.Y); };
+
+	TArray<double> G;
+	G.Init(TNumericLimits<double>::Max(), Nodes.Num());
+	TArray<int32> PrevNode, PrevEdge;
+	PrevNode.Init(-1, Nodes.Num());
+	PrevEdge.Init(-1, Nodes.Num());
+	struct FQ { double F; int32 N; bool operator<(const FQ& O) const { return F < O.F; } };
+	TArray<FQ> Heap;
+	G[S] = 0.0;
+	Heap.HeapPush({ H(S), S });
+	bool bFound = (S == T);
+	while (Heap.Num() && !bFound)
+	{
+		FQ Top;
+		Heap.HeapPop(Top);
+		if (Top.N == T)
+		{
+			bFound = true;
+			break;
+		}
+		if (Top.F - H(Top.N) > G[Top.N] + 1e-6)
+		{
+			continue;
+		}
+		for (const TPair<int32, int32>& L : Adj[Top.N])
+		{
+			const double NG = G[Top.N] + Edges[L.Key].Km;
+			if (NG < G[L.Value])
+			{
+				G[L.Value] = NG;
+				PrevNode[L.Value] = Top.N;
+				PrevEdge[L.Value] = L.Key;
+				Heap.HeapPush({ NG + H(L.Value), L.Value });
+			}
+		}
+	}
+	if (!bFound)
+	{
+		return false;
+	}
+	// walk back, then lay the edges' points out from the departure port
+	TArray<TPair<int32, bool>> Path;   // edge, reversed
+	for (int32 N = T; N != S; N = PrevNode[N])
+	{
+		const int32 Ei = PrevEdge[N];
+		Path.Add({ Ei, Edges[Ei].A == N });   // edge stored A->B; we arrive at N: reversed if N is A
+	}
+	Algo::Reverse(Path);
+	Out.FromPort = FromPort;
+	Out.ToPort = ToPort;
+	Out.Points.Add(FVector2D(PA.Lon, PA.Lat));
+	for (const TPair<int32, bool>& P : Path)
+	{
+		const FEdge& E = Edges[P.Key];
+		for (int32 k = 0; k < E.NumPts; ++k)
+		{
+			const FVector2D Pt = EdgePts[E.FirstPt + (P.Value ? E.NumPts - 1 - k : k)];
+			if (Out.Points.Num() == 0 || !Out.Points.Last().Equals(Pt, 1e-6))
+			{
+				Out.Points.Add(Pt);
+			}
+		}
+		if (E.Pass >= 0)
+		{
+			Out.Passages.AddUnique(PassNames[E.Pass]);
+		}
+	}
+	Out.Points.Add(FVector2D(PB.Lon, PB.Lat));
+	Out.CumKm.SetNum(Out.Points.Num());
+	Out.CumKm[0] = 0.0;
+	for (int32 i = 1; i < Out.Points.Num(); ++i)
+	{
+		Out.CumKm[i] = Out.CumKm[i - 1] + GreatCircleKm(Out.Points[i - 1].X, Out.Points[i - 1].Y, Out.Points[i].X, Out.Points[i].Y);
+	}
+	Out.TotalKm = Out.CumKm.Last();
+	return true;
+}
+
+bool UVoyageSubsystem::SetVoyage(int32 FromPort, int32 ToPort)
+{
+	FVoyageRoute R;
+	if (!PlanRoute(FromPort, ToPort, R))
+	{
+		return false;
+	}
+	Route = MoveTemp(R);
+	State = EVoyageState::Planned;
+	if (bHasSaved)
+	{
+		ClearSavedVoyage();   // a new voyage replaces the one left at sea
+	}
+	AlongKm = 0.0;
+	Lon = Route.Points[0].X;
+	Lat = Route.Points[0].Y;
+	HeadingDeg = InitialBearingDeg(Lon, Lat, Route.Points[1].X, Route.Points[1].Y);
+	UtcNow = FDateTime::UtcNow();
+	Warp = 1.f;
+	return true;
+}
+
+void UVoyageSubsystem::Depart()
+{
+	if (State == EVoyageState::Planned)
+	{
+		State = EVoyageState::AtSea;
+		UtcDeparted = UtcNow;
+	}
+}
+
+// ------------------------------------------------------------------ sailing
+void UVoyageSubsystem::PointAlongRoute(double Km, double& OutLon, double& OutLat, double& OutBearing) const
+{
+	const TArray<double>& C = Route.CumKm;
+	Km = FMath::Clamp(Km, 0.0, Route.TotalKm);
+	int32 i = Algo::UpperBound(C, Km) - 1;
+	i = FMath::Clamp(i, 0, C.Num() - 2);
+	const FVector2D A = Route.Points[i], B = Route.Points[i + 1];
+	OutBearing = InitialBearingDeg(A.X, A.Y, B.X, B.Y);
+	Destination(A.X, A.Y, OutBearing, Km - C[i], OutLon, OutLat);
+}
+
+bool UVoyageSubsystem::AdvanceAlongRoute(double Hours)
+{
+	if (State != EVoyageState::AtSea || !Route.IsValid())
+	{
+		return false;
+	}
+	AlongKm = FMath::Min(Route.TotalKm, AlongKm + CruiseKn * KmPerNm * Hours);
+	PointAlongRoute(AlongKm, Lon, Lat, HeadingDeg);
+	UtcNow += FTimespan::FromHours(Hours);
+	if (AlongKm >= Route.TotalKm - 1e-3)
+	{
+		State = EVoyageState::Arrived;
+		return true;
+	}
+	return false;
+}
+
+void UVoyageSubsystem::IntegrateLive(float GameSeconds, float SpeedKn, float YawDeg)
+{
+	if (State != EVoyageState::AtSea)
+	{
+		return;
+	}
+	const double Km = SpeedKn * KmPerNm * GameSeconds / 3600.0;
+	HeadingDeg = FMath::Fmod(double(YawDeg) + 360.0, 360.0);
+	Destination(Lon, Lat, HeadingDeg, Km, Lon, Lat);
+	UtcNow += FTimespan::FromSeconds(GameSeconds);
+	// progress along the route: the ship's distance made good projected on the route's current leg
+	if (Route.IsValid())
+	{
+		double L, La, B;
+		PointAlongRoute(AlongKm, L, La, B);
+		const double Ahead = Km * FMath::Cos(FMath::DegreesToRadians(HeadingDeg - B));
+		AlongKm = FMath::Clamp(AlongKm + Ahead, 0.0, Route.TotalKm);
+	}
+}
+
+void UVoyageSubsystem::SetWarp(float NewWarp)
+{
+	Warp = FMath::Clamp(NewWarp, 1.f, 1000.f);
+}
+
+void UVoyageSubsystem::Tick(float DeltaTime)
+{
+	// keep the voyage safe: every minute of real time at sea (the save also happens on quitting)
+	AutoSaveTimer -= FApp::GetDeltaTime();
+	if (State == EVoyageState::AtSea && AutoSaveTimer <= 0.0)
+	{
+		AutoSaveTimer = 60.0;
+		SaveVoyage();
+	}
+	if (State == EVoyageState::AtSea && Warp >= SkipThreshold)
+	{
+		// Skip mode: the voyage runs on by itself at the cruise speed; back to x1 near the arrival port
+		const bool bArrived = AdvanceAlongRoute(double(DeltaTime) * Warp / 3600.0);
+		if (bArrived || RemainingKm() < ApproachKm)
+		{
+			Warp = 1.f;
+			UE_LOG(LogVoyage, Log, TEXT("Voyage: approaching %s, warp back to x1. %s"), *Ports[Route.ToPort].Name, *StatusString());
+		}
+	}
+}
+
+void UVoyageSubsystem::GetSun(double& OutElevationDeg, double& OutAzimuthDeg) const
+{
+	SunPosition(UtcNow, Lon, Lat, OutElevationDeg, OutAzimuthDeg);
+}
+
+FString UVoyageSubsystem::StatusString() const
+{
+	double El, Az;
+	GetSun(El, Az);
+	const TCHAR* St = State == EVoyageState::None ? TEXT("none") : State == EVoyageState::Planned ? TEXT("planned") : State == EVoyageState::AtSea ? TEXT("at sea") : TEXT("arrived");
+	const FString Leg = Route.IsValid() ? FString::Printf(TEXT("%s -> %s"), *Ports[Route.FromPort].Name, *Ports[Route.ToPort].Name) : TEXT("-");
+	return FString::Printf(TEXT("[%s] %s  pos %.4f, %.4f  hdg %03.0f  %.1f / %.1f km (%.1f nm left, ETA %.1f h at %.0f kn)  UTC %s  sun el %.1f az %.0f  warp x%.0f"),
+		St, *Leg, Lat, Lon, HeadingDeg, AlongKm, Route.TotalKm, RemainingKm() / KmPerNm, EtaHours(), CruiseKn,
+		*UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")), El, Az, Warp);
+}
+
+// ------------------------------------------------------------------ save
+bool UVoyageSubsystem::SaveVoyage(const FString& Slot)
+{
+	UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::CreateSaveGameObject(UVoyageSaveGame::StaticClass()));
+	S->State = State;
+	S->FromPort = Route.FromPort;
+	S->ToPort = Route.ToPort;
+	S->Lon = Lon;
+	S->Lat = Lat;
+	S->HeadingDeg = HeadingDeg;
+	S->AlongKm = AlongKm;
+	S->UtcNow = UtcNow;
+	S->UtcDeparted = UtcDeparted;
+	S->CruiseKn = CruiseKn;
+	return UGameplayStatics::SaveGameToSlot(S, Slot, 0);
+}
+
+bool UVoyageSubsystem::LoadVoyage(const FString& Slot)
+{
+	const UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+	if (!S)
+	{
+		return false;
+	}
+	if (S->State != EVoyageState::None && !SetVoyage(S->FromPort, S->ToPort))
+	{
+		return false;
+	}
+	State = S->State;
+	Lon = S->Lon;
+	Lat = S->Lat;
+	HeadingDeg = S->HeadingDeg;
+	AlongKm = S->AlongKm;
+	UtcNow = S->UtcNow;
+	UtcDeparted = S->UtcDeparted;
+	CruiseKn = S->CruiseKn;
+	Warp = 1.f;
+	return true;
+}
+
+// ------------------------------------------------------------------ console
+void UVoyageSubsystem::RegisterCommands()
+{
+	IConsoleManager& CM = IConsoleManager::Get();
+	auto Add = [&](const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Fn)
+	{
+		if (!CM.FindConsoleObject(Name))
+		{
+			Commands.Add(CM.RegisterConsoleCommand(Name, Help, FConsoleCommandWithArgsDelegate::CreateLambda(Fn), ECVF_Default));
+		}
+	};
+	Add(TEXT("Voyage.Ports"), TEXT("List ports (optional name filter)"), [this](const TArray<FString>& A)
+	{
+		int32 N = 0;
+		for (const FVoyagePort& P : Ports)
+		{
+			if (A.Num() == 0 || P.Name.Contains(A[0]))
+			{
+				UE_LOG(LogVoyage, Log, TEXT("  %3d %-24s %8.3f %8.3f rank %d"), P.Id, *P.Name, P.Lat, P.Lon, P.Rank);
+				++N;
+			}
+		}
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Ports: %d"), N);
+	});
+	Add(TEXT("Voyage.Plan"), TEXT("Voyage.Plan <from port> <to port>: plan and set the voyage"), [this](const TArray<FString>& A)
+	{
+		if (A.Num() < 2) { UE_LOG(LogVoyage, Warning, TEXT("usage: Voyage.Plan <from> <to>")); return; }
+		const int32 F = FindPort(A[0].Replace(TEXT("_"), TEXT(" "))), T = FindPort(A[1].Replace(TEXT("_"), TEXT(" ")));
+		const double T0 = FPlatformTime::Seconds();
+		const bool bOk = SetVoyage(F, T);
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Plan %s -> %s: %s (%.1f ms) %d points, %.1f km, passages: %s"), *A[0], *A[1], bOk ? TEXT("ok") : TEXT("FAILED"),
+			(FPlatformTime::Seconds() - T0) * 1000.0, Route.Points.Num(), Route.TotalKm, *FString::Join(Route.Passages, TEXT(",")));
+		if (bOk) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); }
+	});
+	Add(TEXT("Voyage.Depart"), TEXT("Leave port"), [this](const TArray<FString>&) { Depart(); UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
+	Add(TEXT("Voyage.Warp"), TEXT("Voyage.Warp <x>: time warp (>= 10 advances along the route by itself)"), [this](const TArray<FString>& A)
+	{
+		SetWarp(A.Num() ? FCString::Atof(*A[0]) : 1.f);
+		UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString());
+	});
+	Add(TEXT("Voyage.Skip"), TEXT("Voyage.Skip <hours>: advance the voyage along the route at once"), [this](const TArray<FString>& A)
+	{
+		AdvanceAlongRoute(A.Num() ? FCString::Atod(*A[0]) : 1.0);
+		UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString());
+	});
+	Add(TEXT("Voyage.Status"), TEXT("Print the voyage state"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
+	Add(TEXT("Voyage.Save"), TEXT("Save the voyage"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("Voyage.Save %d"), SaveVoyage() ? 1 : 0); });
+	Add(TEXT("Voyage.Load"), TEXT("Load the voyage"), [this](const TArray<FString>&)
+	{
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Load %d %s"), LoadVoyage() ? 1 : 0, *StatusString());
+	});
+	Add(TEXT("Voyage.SelfTest"), TEXT("Check the maths and a few routes"), [this](const TArray<FString>&)
+	{
+		// Tokyo -> London great circle ~9,560 km; bearing ~ 330
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest gc Tokyo-London %.0f km (expect ~9560), bearing %.1f (expect ~336)"),
+			GreatCircleKm(139.69, 35.69, -0.13, 51.51), InitialBearingDeg(139.69, 35.69, -0.13, 51.51));
+		double L, La;
+		Destination(0.0, 0.0, 90.0, 111.195, L, La);
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest dest 1 deg east of 0,0: %.4f, %.4f (expect 1, 0)"), L, La);
+		double El, Az;
+		SunPosition(FDateTime(2026, 6, 21, 3, 0, 0), 139.69, 35.69, El, Az);   // Tokyo, noon JST at the solstice
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest sun Tokyo 2026-06-21 12:00 JST el %.1f (expect ~77) az %.0f (expect ~195: 20 min past solar noon)"), El, Az);
+		SunPosition(FDateTime(2026, 12, 21, 12, 0, 0), -0.13, 51.51, El, Az);
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest sun London 2026-12-21 12:00 UTC el %.1f (expect ~15) az %.0f (expect ~180)"), El, Az);
+		const TCHAR* Pairs[][2] = { { TEXT("Yokohama"), TEXT("Busan") }, { TEXT("Yokohama"), TEXT("Honolulu") }, { TEXT("Southampton"), TEXT("New York") },
+			{ TEXT("Miami"), TEXT("Los Angeles") }, { TEXT("Rotterdam"), TEXT("Shanghai") }, { TEXT("Piraeus"), TEXT("Venice") } };
+		for (const auto& P : Pairs)
+		{
+			FVoyageRoute R;
+			const double T0 = FPlatformTime::Seconds();
+			const bool bOk = PlanRoute(FindPort(P[0]), FindPort(P[1]), R);
+			UE_LOG(LogVoyage, Log, TEXT("SelfTest route %s -> %s: %s %.1f km %d pts [%s] %.1f ms"), P[0], P[1], bOk ? TEXT("ok") : TEXT("FAIL"), R.TotalKm,
+				R.Points.Num(), *FString::Join(R.Passages, TEXT(",")), (FPlatformTime::Seconds() - T0) * 1000.0);
+		}
+	});
+}

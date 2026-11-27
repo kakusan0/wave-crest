@@ -1,0 +1,139 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Blueprint/UserWidget.h"
+#include "ShipWalkComponent.generated.h"
+
+class ARoomBuilder;
+class AShipWalker;
+class URoomTypeData;
+class URoomThemeData;
+class UInteriorKitData;
+class UInputAction;
+class UInputMappingContext;
+class UTextBlock;
+
+/** One room of the ship's interior deck, in the ship's local space (cm). Origin = the room's corner (see ARoomBuilder). */
+USTRUCT(BlueprintType)
+struct FShipRoomSpec
+{
+	GENERATED_BODY()
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") TSoftObjectPtr<URoomTypeData> Type;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") TSoftObjectPtr<URoomThemeData> Theme;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") FVector Origin = FVector::ZeroVector;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") float Yaw = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") int32 Seed = 1;
+	/** ARoomBuilder::OmitWalls (1 south, 2 east, 4 north, 8 west, in the room's own frame). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Room") int32 OmitWalls = 0;
+};
+
+/** A door between two walkable places (ship-local cm). Press E within reach of either end to move to the other. */
+USTRUCT(BlueprintType)
+struct FShipWalkLink
+{
+	GENERATED_BODY()
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FVector A = FVector::ZeroVector;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float YawA = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FText ToA;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FVector B = FVector::ZeroVector;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float YawB = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FText ToB;
+};
+
+/** On-screen help while walking (built in code, no widget asset). */
+UCLASS()
+class MYPROJECT_API UWalkHintWidget : public UUserWidget
+{
+	GENERATED_BODY()
+public:
+	void SetLines(const FText& Help, const FText& Prompt);
+protected:
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+private:
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> HelpText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> PromptText;
+};
+
+/**
+ * Walk mode for BP_CruiseShip: builds deck 7 of the superstructure (only while walking) (cabins, suite, library, cafe-bar, dining room,
+ * lobby and corridors) with ARoomBuilder, attaches it to the hull so it rolls with the waves, and lets the player
+ * leave the bridge as a passenger (V) while the ship keeps its course and speed.
+ */
+UCLASS(ClassGroup = (CruiseShip), meta = (BlueprintSpawnableComponent))
+class MYPROJECT_API UShipWalkComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UShipWalkComponent();
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	UFUNCTION(BlueprintCallable, Category = "Walk") void ToggleWalk();
+	void UseNearestLink(AShipWalker* Walker);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FName AttachTo = TEXT("ShipBody");
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") TSoftObjectPtr<UInteriorKitData> Kit;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") TArray<FShipRoomSpec> Rooms;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") TArray<FShipWalkLink> Links;
+	/** Where the passenger appears (ship-local cm) and which way they face. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FVector SpawnPoint = FVector(3700, 1200, 2200);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float SpawnYaw = 90.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float LinkReach = 220.f;
+	/** Rooms and their lights are not drawn beyond this distance (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float RoomCullDistance = 4000.f;
+	/** Rooms closer than this (m, to the room's edge) are built; further than StreamOutM they are removed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float StreamInM = 22.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") float StreamOutM = 32.f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") bool bWalking = false;
+	/** Test aids (automation without keyboard focus): set true to toggle the walk mode / use the nearest door once. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk|Test") bool bTestToggle = false;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk|Test") bool bTestUse = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") int32 RoomsBuilt = 0;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") FVector WalkerLocal = FVector::ZeroVector;
+	/** The room the passenger is in gets shadows from its nearest lights (other rooms stay unshadowed for speed). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk|Lighting") bool bRoomShadows = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk|Lighting", meta = (ClampMin = 0, ClampMax = 8)) int32 MaxShadowLights = 3;
+	/** Screen-space contact shadows of the lit room's lights (fraction of the screen; small objects sit on surfaces). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk|Lighting") float ContactShadowLength = 0.03f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") FString Prompt;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") int32 TickCount = 0;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") float LastTickMs = 0.f;
+	/** Frames per second while walking (shown in the help line when the game is started with -walkfps). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Walk|State") float WalkFps = 0.f;
+
+private:
+	ARoomBuilder* BuildRoom(int32 Index);
+	void StreamRooms(bool bAll);
+	float DistanceToRoom(int32 Index, const FVector& Local) const;
+	void ClearRooms();
+	void UpdateRoomCollision(bool bForce);
+	void SetRoomLit(ARoomBuilder* R, bool bLit);
+	TWeakObjectPtr<ARoomBuilder> LitRoom;
+	void SetupToggleInput();
+	void ShowHint(bool bShow);
+	/** Under way: route following + auto docking (or course/speed hold) while the player walks. */
+	void EngageAutopilot();
+	USceneComponent* Body() const;
+	FTransform BodyXf() const;
+	void PlaceWalker(AShipWalker* W, const FVector& Local, float Yaw);
+	int32 NearestLinkEnd(const FVector& Local, bool& bAtA) const;
+
+	UPROPERTY(Transient) TArray<TObjectPtr<ARoomBuilder>> Built;
+	UPROPERTY(Transient) TObjectPtr<AShipWalker> Walker;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ToggleAction;
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> ToggleMapping;
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> ShipMapping;
+	UPROPERTY(Transient) TObjectPtr<UWalkHintWidget> Hint;
+	FTimerHandle InputTimer;
+	bool bInputReady = false;
+	float CollisionTimer = 0.f;
+	bool bHintSet = false;
+	FString AutoNotice;
+	float NoticeTimer = 0.f;
+	float FpsAccum = 0.f;
+	int32 FpsFrames = 0;
+};

@@ -1,0 +1,158 @@
+#include "ShipWalker.h"
+#include "ShipWalkComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+
+AShipWalker::AShipWalker()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	GetCapsuleComponent()->InitCapsuleSize(34.f, 88.f);
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+	Camera->SetupAttachment(GetCapsuleComponent());
+	Camera->SetRelativeLocation(FVector(0.f, 0.f, 70.f)); // eye height ~1.6 m
+	Camera->bUsePawnControlRotation = true;
+	Camera->SetFieldOfView(80.f);
+	bUseControllerRotationYaw = true;
+	UCharacterMovementComponent* M = GetCharacterMovement();
+	M->MaxWalkSpeed = WalkSpeed;
+	M->JumpZVelocity = 320.f;
+	M->MaxStepHeight = 30.f;
+	M->SetWalkableFloorAngle(50.f);
+	// stay on the ship: follow the deck's movement and yaw, never slide off when it rolls
+	M->bImpartBaseVelocityX = M->bImpartBaseVelocityY = M->bImpartBaseVelocityZ = true;
+	M->bImpartBaseAngularVelocity = true;
+	M->bIgnoreBaseRotation = false;
+	M->bUseFlatBaseForFloorChecks = false;
+	M->bCanWalkOffLedges = true;
+	M->bMaintainHorizontalGroundVelocity = true;
+}
+
+void AShipWalker::BuildInput()
+{
+	if (Mapping)
+	{
+		return;
+	}
+	auto MakeAction = [this](const TCHAR* Name, EInputActionValueType Type)
+	{
+		UInputAction* A = NewObject<UInputAction>(this, Name);
+		A->ValueType = Type;
+		return A;
+	};
+	MoveAction = MakeAction(TEXT("IA_WalkMove"), EInputActionValueType::Axis2D);
+	LookAction = MakeAction(TEXT("IA_WalkLook"), EInputActionValueType::Axis2D);
+	RunAction = MakeAction(TEXT("IA_WalkRun"), EInputActionValueType::Boolean);
+	JumpAction = MakeAction(TEXT("IA_WalkJump"), EInputActionValueType::Boolean);
+	UseAction = MakeAction(TEXT("IA_WalkUse"), EInputActionValueType::Boolean);
+
+	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Walk"));
+	auto Map = [this](UInputAction* A, const FKey& Key, bool bSwizzle, bool bNegate)
+	{
+		FEnhancedActionKeyMapping& KM = Mapping->MapKey(A, Key);
+		if (bSwizzle)
+		{
+			UInputModifierSwizzleAxis* S = NewObject<UInputModifierSwizzleAxis>(Mapping);
+			S->Order = EInputAxisSwizzle::YXZ;
+			KM.Modifiers.Add(S);
+		}
+		if (bNegate)
+		{
+			KM.Modifiers.Add(NewObject<UInputModifierNegate>(Mapping));
+		}
+	};
+	// X = right, Y = forward
+	Map(MoveAction, EKeys::W, true, false);
+	Map(MoveAction, EKeys::S, true, true);
+	Map(MoveAction, EKeys::D, false, false);
+	Map(MoveAction, EKeys::A, false, true);
+	Map(MoveAction, EKeys::Up, true, false);
+	Map(MoveAction, EKeys::Down, true, true);
+	Map(LookAction, EKeys::Mouse2D, false, false);
+	Map(RunAction, EKeys::LeftShift, false, false);
+	Map(JumpAction, EKeys::SpaceBar, false, false);
+	Map(UseAction, EKeys::E, false, false);
+}
+
+void AShipWalker::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	BuildInput();
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			Sub->AddMappingContext(Mapping, 50);
+		}
+	}
+}
+
+void AShipWalker::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+	BuildInput();
+	if (UEnhancedInputComponent* EI = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+		EI->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AShipWalker::Move);
+		EI->BindAction(LookAction, ETriggerEvent::Triggered, this, &AShipWalker::Look);
+		EI->BindAction(RunAction, ETriggerEvent::Started, this, &AShipWalker::RunOn);
+		EI->BindAction(RunAction, ETriggerEvent::Completed, this, &AShipWalker::RunOff);
+		EI->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+		EI->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+		EI->BindAction(UseAction, ETriggerEvent::Started, this, &AShipWalker::Use);
+	}
+}
+
+void AShipWalker::Move(const FInputActionValue& V)
+{
+	const FVector2D In = V.Get<FVector2D>();
+	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+	AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), In.Y);
+	AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y), In.X);
+}
+
+void AShipWalker::Look(const FInputActionValue& V)
+{
+	const FVector2D In = V.Get<FVector2D>();
+	AddControllerYawInput(In.X * LookRate);
+	AddControllerPitchInput(-In.Y * LookRate);
+}
+
+void AShipWalker::RunOn(const FInputActionValue&)
+{
+	GetCharacterMovement()->MaxWalkSpeed = RunSpeed;
+}
+
+void AShipWalker::RunOff(const FInputActionValue&)
+{
+	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+}
+
+void AShipWalker::Use(const FInputActionValue&)
+{
+	if (UShipWalkComponent* C = WalkOwner.Get())
+	{
+		C->UseNearestLink(this);
+	}
+}
+
+void AShipWalker::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (!TestMove.IsNearlyZero())
+	{
+		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+		AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), TestMove.Y);
+		AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y), TestMove.X);
+	}
+	if (TestTurnRate != 0.f && Controller)
+	{
+		Controller->SetControlRotation(GetControlRotation() + FRotator(0.f, TestTurnRate * DeltaSeconds, 0.f));
+	}
+}

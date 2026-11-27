@@ -1,0 +1,632 @@
+﻿#include "ShipWalkComponent.h"
+#include "ShipWalker.h"
+#include "RoomBuilder.h"
+#include "RoutePlanner.h"
+#include "ShipAutopilotComponent.h"
+#include "EngineUtils.h"
+#include "InteriorTypes.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
+#include "Components/PointLightComponent.h"
+
+namespace
+{
+	const TCHAR* DataDir = TEXT("/Game/CruiseShip/Interior/Data/");
+	const TCHAR* ThemeDir = TEXT("/Game/CruiseShip/Interior/Themes/");
+	constexpr float DeckZ = 2100.f;   // deck 7 floor, ship-local (window band 21.1-23.0 m)
+
+	FShipRoomSpec Room(const TCHAR* Type, const TCHAR* Theme, float X, float Y, float Yaw, int32 Seed, int32 Omit)
+	{
+		FShipRoomSpec S;
+		S.Type = TSoftObjectPtr<URoomTypeData>(FSoftObjectPath(FString::Printf(TEXT("%s%s.%s"), DataDir, Type, Type)));
+		S.Theme = TSoftObjectPtr<URoomThemeData>(FSoftObjectPath(FString::Printf(TEXT("%s%s.%s"), ThemeDir, Theme, Theme)));
+		S.Origin = FVector(X, Y, DeckZ);
+		S.Yaw = Yaw;
+		S.Seed = Seed;
+		S.OmitWalls = Omit;
+		return S;
+	}
+
+	FShipWalkLink Link(FVector A, float YawA, const TCHAR* ToA, FVector B, float YawB, const TCHAR* ToB)
+	{
+		FShipWalkLink L;
+		L.A = A; L.YawA = YawA; L.ToA = FText::FromString(ToA);
+		L.B = B; L.YawB = YawB; L.ToB = FText::FromString(ToB);
+		return L;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- hint widget
+
+TSharedRef<SWidget> UWalkHintWidget::RebuildWidget()
+{
+	if (!WidgetTree)
+	{
+		WidgetTree = NewObject<UWidgetTree>(this, TEXT("WidgetTree"), RF_Transient);
+	}
+	if (WidgetTree && !WidgetTree->RootWidget)
+	{
+		UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
+		WidgetTree->RootWidget = Root;
+		UVerticalBox* Box = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		UCanvasPanelSlot* CanvasSlot = Root->AddChildToCanvas(Box);
+		CanvasSlot->SetAnchors(FAnchors(0.5f, 1.f));
+		CanvasSlot->SetAlignment(FVector2D(0.5f, 1.f));
+		CanvasSlot->SetPosition(FVector2D(0.f, -40.f));
+		CanvasSlot->SetAutoSize(true);
+		PromptText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		HelpText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		for (UTextBlock* T : { PromptText.Get(), HelpText.Get() })
+		{
+			FSlateFontInfo F = T->GetFont();
+			F.Size = (T == PromptText) ? 22 : 15;
+			T->SetFont(F);
+			T->SetJustification(ETextJustify::Center);
+			T->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			T->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.8f));
+			Box->AddChildToVerticalBox(T);
+		}
+		PromptText->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 0.85f, 0.4f)));
+	}
+	return Super::RebuildWidget();
+}
+
+void UWalkHintWidget::SetLines(const FText& Help, const FText& PromptLine)
+{
+	if (HelpText) { HelpText->SetText(Help); }
+	if (PromptText) { PromptText->SetText(PromptLine); }
+}
+
+// ---------------------------------------------------------------------------------------------- component
+
+UShipWalkComponent::UShipWalkComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	Kit = TSoftObjectPtr<UInteriorKitData>(FSoftObjectPath(FString(DataDir) + TEXT("DA_InteriorKit.DA_InteriorKit")));
+
+	// ---- deck 7 (floor z = 21 m), x -8 .. +42 m, inside the flat part of the superstructure (side walls at |y| = 15.3 m)
+	// starboard: 10 ocean-view cabins (4 m) and a suite, windows on the ship's side; doors on the corridor
+	for (int32 i = 0; i < 10; ++i)
+	{
+		Rooms.Add(Room(TEXT("DA_RoomType_CabinOcean"), i % 2 ? TEXT("DA_Theme_Nautical") : TEXT("DA_Theme_Modern"), -800.f + 400.f * i, 900.f, 0.f, 11 + i, 2));
+	}
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipSuite"), TEXT("DA_Theme_Luxury"), 3200.f, 900.f, 0.f, 3, 0));
+	// port: the same, turned 180 degrees (local west = ship +X, shared with the next room)
+	for (int32 i = 0; i < 10; ++i)
+	{
+		Rooms.Add(Room(TEXT("DA_RoomType_CabinOcean"), i % 2 ? TEXT("DA_Theme_Japanese") : TEXT("DA_Theme_Tropical"), -400.f + 400.f * i, -900.f, 180.f, 31 + i, 8));
+	}
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipSuite"), TEXT("DA_Theme_ArtDeco"), 4200.f, -900.f, 180.f, 5, 0));
+	// corridors (open toward the rooms) and the aft cross passage
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCorridor"), TEXT("DA_Theme_Modern"), -800.f, 700.f, 0.f, 1, 1 | 4));
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCorridor"), TEXT("DA_Theme_Modern"), -800.f, -900.f, 0.f, 2, 1 | 4));
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCross"), TEXT("DA_Theme_Modern"), -800.f, -700.f, 0.f, 3, 1 | 2 | 4));
+	// centre: library, cafe-bar, dining room (doors on the port corridor) and the forward lobby
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipLibrary"), TEXT("DA_Theme_Nautical"), -600.f, -700.f, 0.f, 4, 2));
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCafeBar"), TEXT("DA_Theme_Tropical"), 200.f, -700.f, 0.f, 6, 2));
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipDining"), TEXT("DA_Theme_ArtDeco"), 1200.f, -700.f, 0.f, 7, 2));
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipLobby"), TEXT("DA_Theme_Luxury"), 2800.f, -700.f, 0.f, 8, 1 | 4));
+
+	// ---- doors to the open decks (pool terrace aft, bow deck, aft mooring deck)
+	Links.Add(Link(FVector(-700, 0, DeckZ + 100), 0.f, TEXT("E：船内（デッキ7）へ"),
+		FVector(-11600, 900, 2800), 180.f, TEXT("E：プールデッキへ出る")));
+	Links.Add(Link(FVector(4050, 0, DeckZ + 100), 180.f, TEXT("E：船内（デッキ7）へ"),
+		FVector(11800, 0, 1500), 0.f, TEXT("E：船首の甲板へ出る")));
+	Links.Add(Link(FVector(-12100, -900, 2800), 0.f, TEXT("E：プールデッキへ上がる"),
+		FVector(-13600, 0, 1500), 180.f, TEXT("E：船尾の甲板へ下りる")));
+}
+
+USceneComponent* UShipWalkComponent::Body() const
+{
+	AActor* O = GetOwner();
+	if (!O)
+	{
+		return nullptr;
+	}
+	for (UActorComponent* C : O->GetComponents())
+	{
+		if (C && C->GetFName() == AttachTo)
+		{
+			if (USceneComponent* S = Cast<USceneComponent>(C))
+			{
+				return S;
+			}
+		}
+	}
+	return O->GetRootComponent();
+}
+
+FTransform UShipWalkComponent::BodyXf() const
+{
+	const USceneComponent* B = Body();
+	return B ? B->GetComponentTransform() : FTransform::Identity;
+}
+
+void UShipWalkComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	if (!GetWorld() || !GetWorld()->IsGameWorld())
+	{
+		return;
+	}
+	ShipMapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/CruiseShip/Input/IMC_Ship.IMC_Ship"));
+	GetWorld()->GetTimerManager().SetTimer(InputTimer, this, &UShipWalkComponent::SetupToggleInput, 0.5f, true);
+}
+
+void UShipWalkComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+	ClearRooms();
+	Super::EndPlay(Reason);
+}
+
+void UShipWalkComponent::ClearRooms()
+{
+	for (ARoomBuilder* R : Built)
+	{
+		if (IsValid(R))
+		{
+			R->Destroy();
+		}
+	}
+	Built.Reset();
+	RoomsBuilt = 0;
+	LitRoom = nullptr;
+	for (FShipRoomSpec& S : Rooms)
+	{
+		S.Type.LoadSynchronous(); // sizes for the distance checks
+	}
+}
+
+void UShipWalkComponent::UpdateRoomCollision(bool bForce)
+{
+	// Only rooms near the passenger collide: every colliding part of a moving room is re-placed in the physics scene
+	// each frame, which is what made the whole deck expensive.
+	const FVector P = Walker ? Walker->GetActorLocation() : FVector(1e9);
+	for (ARoomBuilder* R : Built)
+	{
+		if (!IsValid(R))
+		{
+			continue;
+		}
+		FVector Center, Extent;
+		R->GetActorBounds(false, Center, Extent);
+		const bool bNear = FVector::Dist2D(P, Center) < Extent.Size2D() + 600.f && FMath::Abs(P.Z - Center.Z) < 600.f;
+		if (bForce || R->Tags.Contains(TEXT("WalkNear")) != bNear)
+		{
+			R->SetActorEnableCollision(bNear);
+			if (bNear) { R->Tags.AddUnique(TEXT("WalkNear")); } else { R->Tags.Remove(TEXT("WalkNear")); }
+		}
+	}
+	// Light and shadow: only the room the passenger is in gets shadowed lights and shadow-casting furniture
+	ARoomBuilder* In = nullptr;
+	float Best = 30.f;
+	for (int32 i = 0; i < Built.Num(); ++i)
+	{
+		if (IsValid(Built[i]))
+		{
+			const float Dd = DistanceToRoom(i, WalkerLocal);
+			if (Dd < Best)
+			{
+				Best = Dd;
+				In = Built[i];
+			}
+		}
+	}
+	if (In != LitRoom.Get() || bForce)
+	{
+		if (LitRoom.IsValid() && LitRoom.Get() != In)
+		{
+			SetRoomLit(LitRoom.Get(), false);
+		}
+		if (In)
+		{
+			SetRoomLit(In, true);
+		}
+		LitRoom = In;
+	}
+}
+
+void UShipWalkComponent::SetRoomLit(ARoomBuilder* R, bool bLit)
+{
+	if (!IsValid(R))
+	{
+		return;
+	}
+	const FVector P = Walker ? Walker->GetActorLocation() : R->GetActorLocation();
+	TArray<UPrimitiveComponent*> Prims;
+	R->GetComponents(Prims);
+	for (UPrimitiveComponent* Pc : Prims)
+	{
+		if (Pc->CastShadow != (bLit && bRoomShadows))
+		{
+			Pc->SetCastShadow(bLit && bRoomShadows);
+		}
+	}
+	TArray<UPointLightComponent*> Lights;
+	R->GetComponents(Lights);
+	// the nearest few lights cast shadows (each shadowed light re-renders its shadow every frame on a moving ship)
+	Lights.Sort([&P](const UPointLightComponent& A, const UPointLightComponent& B)
+	{
+		return FVector::DistSquared(A.GetComponentLocation(), P) < FVector::DistSquared(B.GetComponentLocation(), P);
+	});
+	for (int32 i = 0; i < Lights.Num(); ++i)
+	{
+		UPointLightComponent* L = Lights[i];
+		const bool bShadow = bLit && bRoomShadows && i < MaxShadowLights;
+		L->SetCastShadows(bShadow);
+		L->ContactShadowLength = bLit ? ContactShadowLength : 0.f;
+		L->SetIntensity(L->Intensity);   // refresh the render state
+		L->MarkRenderStateDirty();
+	}
+}
+
+float UShipWalkComponent::DistanceToRoom(int32 Index, const FVector& Local) const
+{
+	const FShipRoomSpec& S = Rooms[Index];
+	const URoomTypeData* T = S.Type.Get();
+	const float W = (T ? T->WidthM : 4) * 100.f, D = (T ? T->DepthM : 4) * 100.f;
+	// into the room's own frame (yaw is 0 or 180)
+	FVector2D Q(Local.X - S.Origin.X, Local.Y - S.Origin.Y);
+	if (FMath::Abs(S.Yaw) > 90.f)
+	{
+		Q = -Q;
+	}
+	const float DX = FMath::Max3(float(-Q.X), 0.f, float(Q.X) - W);
+	const float DY = FMath::Max3(float(-Q.Y), 0.f, float(Q.Y) - D);
+	const float DZ = FMath::Abs(Local.Z - (S.Origin.Z + 150.f));
+	return FMath::Sqrt(DX * DX + DY * DY) + (DZ > 400.f ? DZ : 0.f);
+}
+
+ARoomBuilder* UShipWalkComponent::BuildRoom(int32 Index)
+{
+	UInteriorKitData* K = Kit.LoadSynchronous();
+	USceneComponent* B = Body();
+	const FShipRoomSpec& S = Rooms[Index];
+	URoomTypeData* T = S.Type.LoadSynchronous();
+	if (!K || !B || !T)
+	{
+		return nullptr;
+	}
+	const FTransform Xf = BodyXf();
+	const FTransform Local(FRotator(0.f, S.Yaw, 0.f), S.Origin);
+	ARoomBuilder* R = GetWorld()->SpawnActorDeferred<ARoomBuilder>(ARoomBuilder::StaticClass(), Local * Xf, GetOwner());
+	if (!R)
+	{
+		return nullptr;
+	}
+	R->Kit = K;
+	R->RoomType = T;
+	R->Theme = S.Theme.LoadSynchronous();
+	R->Seed = S.Seed;
+	R->OmitWalls = S.OmitWalls;
+	R->bMovable = true;
+	R->CullDistance = RoomCullDistance;
+	UGameplayStatics::FinishSpawningActor(R, Local * Xf);
+	R->AttachToComponent(B, FAttachmentTransformRules::KeepWorldTransform);
+	// moving geometry inside the closed superstructure: no sun shadows (they would invalidate the shadow cache
+	// every frame) and no distance fields (Lumen would rebuild them every frame); the room lights do the lighting
+	TArray<UPrimitiveComponent*> Prims;
+	R->GetComponents(Prims);
+	for (UPrimitiveComponent* Pc : Prims)
+	{
+		Pc->SetCastShadow(false);
+		Pc->bAffectDistanceFieldLighting = false;
+		Pc->MarkRenderStateDirty();
+	}
+	R->SetActorEnableCollision(false);
+	return R;
+}
+
+void UShipWalkComponent::StreamRooms(bool bAll)
+{
+	// Only the rooms around the passenger exist (each one moves with the ship every frame, so fewer is faster).
+	Built.SetNum(Rooms.Num());
+	int32 Budget = bAll ? 1000 : 2;
+	for (int32 i = 0; i < Rooms.Num(); ++i)
+	{
+		const float Dist = DistanceToRoom(i, WalkerLocal);
+		if (!Built[i] && Dist < StreamInM * 100.f && Budget > 0)
+		{
+			Built[i] = BuildRoom(i);
+			--Budget;
+		}
+		else if (Built[i] && Dist > StreamOutM * 100.f)
+		{
+			Built[i]->Destroy();
+			Built[i] = nullptr;
+		}
+	}
+	const int32 Before = RoomsBuilt;
+	RoomsBuilt = 0;
+	for (ARoomBuilder* R : Built)
+	{
+		RoomsBuilt += R ? 1 : 0;
+	}
+	if (RoomsBuilt != Before)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ShipWalk: %d rooms around the passenger (was %d)"), RoomsBuilt, Before);
+	}
+}
+
+void UShipWalkComponent::SetupToggleInput()
+{
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	UEnhancedInputComponent* EI = PC ? Cast<UEnhancedInputComponent>(PC->InputComponent) : nullptr;
+	UEnhancedInputLocalPlayerSubsystem* Sub = PC ? ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()) : nullptr;
+	if (!EI || !Sub)
+	{
+		return; // try again on the next timer tick
+	}
+	ToggleAction = NewObject<UInputAction>(this, TEXT("IA_ToggleWalk"));
+	ToggleAction->ValueType = EInputActionValueType::Boolean;
+	ToggleAction->bConsumeInput = false;   // V is also the chart's harbour-run/free-voyage key: let it through
+	ToggleMapping = NewObject<UInputMappingContext>(this, TEXT("IMC_ToggleWalk"));
+	ToggleMapping->MapKey(ToggleAction, EKeys::V);
+	Sub->AddMappingContext(ToggleMapping, 200);
+	EI->BindAction(ToggleAction, ETriggerEvent::Started, this, &UShipWalkComponent::ToggleWalk);
+	GetWorld()->GetTimerManager().ClearTimer(InputTimer);
+	bInputReady = true;
+}
+
+void UShipWalkComponent::PlaceWalker(AShipWalker* W, const FVector& Local, float Yaw)
+{
+	const FTransform Xf = BodyXf();
+	W->TeleportTo(Xf.TransformPosition(Local), FRotator(0.f, Xf.Rotator().Yaw + Yaw, 0.f), false, true);
+	if (AController* C = W->GetController())
+	{
+		C->SetControlRotation(FRotator(0.f, Xf.Rotator().Yaw + Yaw, 0.f));
+	}
+}
+
+void UShipWalkComponent::ToggleWalk()
+{
+	APawn* Ship = Cast<APawn>(GetOwner());
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	if (!Ship || !PC)
+	{
+		return;
+	}
+	UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+	if (!bWalking)
+	{
+		// not while the chart is open (V belongs to the chart there)
+		for (TActorIterator<ARoutePlanner> It(GetWorld()); It; ++It)
+		{
+			if (It->bOpen)
+			{
+				return;
+			}
+		}
+		// not while the engine room workshop is open
+		if (const FBoolProperty* P = CastField<FBoolProperty>(Ship->GetClass()->FindPropertyByName(TEXT("InWorkshop"))))
+		{
+			if (P->GetPropertyValue_InContainer(Ship))
+			{
+				return;
+			}
+		}
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FTransform Xf = BodyXf();
+		Walker = GetWorld()->SpawnActor<AShipWalker>(AShipWalker::StaticClass(), Xf.TransformPosition(SpawnPoint), FRotator(0.f, Xf.Rotator().Yaw + SpawnYaw, 0.f), SP);
+		if (!Walker)
+		{
+			return;
+		}
+		Walker->WalkOwner = this;
+		WalkerLocal = SpawnPoint;
+		ClearRooms();
+		StreamRooms(true);
+		UpdateRoomCollision(true);
+		if (Sub && ShipMapping)
+		{
+			Sub->RemoveMappingContext(ShipMapping);
+		}
+		PC->Possess(Walker);
+		PlaceWalker(Walker, SpawnPoint, SpawnYaw);
+		EngageAutopilot();
+		bWalking = true;
+		ShowHint(true);
+	}
+	else
+	{
+		if (Sub && Walker && Walker->Mapping)
+		{
+			Sub->RemoveMappingContext(Walker->Mapping);
+		}
+		PC->Possess(Ship);
+		if (Sub && ShipMapping && !Sub->HasMappingContext(ShipMapping))
+		{
+			Sub->AddMappingContext(ShipMapping, 0);
+		}
+		if (Walker)
+		{
+			Walker->Destroy();
+			Walker = nullptr;
+		}
+		ClearRooms();
+		bHintSet = false;
+		bWalking = false;
+		ShowHint(false);
+	}
+}
+
+void UShipWalkComponent::EngageAutopilot()
+{
+	// Under way, the ship must keep going safely while nobody is on the bridge: follow the planned route and dock by
+	// itself at the end. With a lower assist level only course and speed are held.
+	AActor* Ship = GetOwner();
+	const FNumericProperty* MP = Ship ? CastField<FNumericProperty>(Ship->GetClass()->FindPropertyByName(TEXT("MissionState"))) : nullptr;
+	const int32 Mission = MP ? int32(MP->GetSignedIntPropertyValue(MP->ContainerPtrToValuePtr<void>(Ship))) : 0;
+	UShipAutopilotComponent* A = Ship ? Ship->FindComponentByClass<UShipAutopilotComponent>() : nullptr;
+	if (!A || Mission != 1)
+	{
+		return;
+	}
+	if (!A->bRouteFollow)
+	{
+		A->ToggleRouteFollow();
+	}
+	if (A->bRouteFollow)
+	{
+		if (!A->bAutoDock)
+		{
+			A->ToggleAutoDock();
+		}
+		AutoNotice = A->bAutoDock ? TEXT("自動航行に切り替えました（航路追従・自動着岸）。操船に戻ったら 0 で解除できます")
+		                          : TEXT("自動航行に切り替えました（航路追従）。港の近くでは操船に戻ってください");
+	}
+	else
+	{
+		if (!A->bHeadingHold)
+		{
+			A->ToggleHeadingHold();
+		}
+		if (!A->bSpeedHold)
+		{
+			A->ToggleSpeedHold();
+		}
+		AutoNotice = A->bHeadingHold ? TEXT("自動航行に切り替えました（針路・速度を保持）。航路は追いません")
+		                             : TEXT("アシスト段階が「すべて手動」のため、自動航行にできません（港で P）");
+	}
+	NoticeTimer = 8.f;
+}
+
+void UShipWalkComponent::ShowHint(bool bShow)
+{
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	// the ship's own HUD (speed, orders, mission title) is hidden while walking
+	if (AActor* Ship = GetOwner())
+	{
+		if (const FObjectPropertyBase* P = CastField<FObjectPropertyBase>(Ship->GetClass()->FindPropertyByName(TEXT("HUD"))))
+		{
+			if (UUserWidget* ShipHud = Cast<UUserWidget>(P->GetObjectPropertyValue_InContainer(Ship)))
+			{
+				ShipHud->SetVisibility(bShow ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+			}
+		}
+	}
+	if (bShow && !Hint && PC)
+	{
+		Hint = CreateWidget<UWalkHintWidget>(PC, UWalkHintWidget::StaticClass());
+		if (Hint)
+		{
+			Hint->AddToViewport(50);
+		}
+	}
+	if (Hint)
+	{
+		Hint->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+int32 UShipWalkComponent::NearestLinkEnd(const FVector& Local, bool& bAtA) const
+{
+	int32 Best = INDEX_NONE;
+	float BestD = LinkReach;
+	for (int32 i = 0; i < Links.Num(); ++i)
+	{
+		const float DA = FVector::Dist(Local, Links[i].A);
+		const float DB = FVector::Dist(Local, Links[i].B);
+		if (DA < BestD) { BestD = DA; Best = i; bAtA = true; }
+		if (DB < BestD) { BestD = DB; Best = i; bAtA = false; }
+	}
+	return Best;
+}
+
+void UShipWalkComponent::UseNearestLink(AShipWalker* W)
+{
+	if (!W)
+	{
+		return;
+	}
+	bool bAtA = false;
+	const int32 L = NearestLinkEnd(BodyXf().InverseTransformPosition(W->GetActorLocation()), bAtA);
+	if (L == INDEX_NONE)
+	{
+		return;
+	}
+	const FShipWalkLink& K = Links[L];
+	PlaceWalker(W, bAtA ? K.B : K.A, bAtA ? K.YawB : K.YawA);
+}
+
+void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	if (bTestToggle)
+	{
+		bTestToggle = false;
+		ToggleWalk();
+	}
+	if (bTestUse)
+	{
+		bTestUse = false;
+		UseNearestLink(Walker);
+	}
+	if (!bWalking || !Walker)
+	{
+		return;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	++TickCount;
+	WalkerLocal = BodyXf().InverseTransformPosition(Walker->GetActorLocation());
+	CollisionTimer -= DeltaTime;
+	if (CollisionTimer <= 0.f)
+	{
+		CollisionTimer = 0.25f;
+		StreamRooms(false);
+		UpdateRoomCollision(false);
+	}
+	// never lose the passenger overboard: below the main deck or far outside the hull -> back to the cabin
+	if (WalkerLocal.Z < 900.f || FMath::Abs(WalkerLocal.Y) > 2400.f || FMath::Abs(WalkerLocal.X) > 16000.f)
+	{
+		PlaceWalker(Walker, SpawnPoint, SpawnYaw);
+	}
+	bool bAtA = false;
+	const int32 L = NearestLinkEnd(WalkerLocal, bAtA);
+	FText Line = L == INDEX_NONE ? FText::GetEmpty() : (bAtA ? Links[L].ToB : Links[L].ToA);
+	if (NoticeTimer > 0.f)
+	{
+		NoticeTimer -= DeltaTime;
+		if (Line.IsEmpty())
+		{
+			Line = FText::FromString(AutoNotice);
+		}
+	}
+	// only touch the widget when the prompt changes (setting text every frame re-lays it out)
+	const FString NewPrompt = Line.ToString();
+	static const bool bShowFps = FParse::Param(FCommandLine::Get(), TEXT("walkfps"));
+	FpsAccum += DeltaTime;
+	++FpsFrames;
+	bool bFpsDue = false;
+	if (FpsAccum >= 1.f)
+	{
+		WalkFps = FpsFrames / FpsAccum;
+		FpsAccum = 0.f;
+		FpsFrames = 0;
+		bFpsDue = bShowFps;
+	}
+	if (Hint && (NewPrompt != Prompt || !bHintSet || bFpsDue))
+	{
+		FString Help = TEXT("徒歩モード　WASD：歩く　Shift：走る　マウス：見回す　スペース：ジャンプ　E：ドア　V：操船に戻る");
+		if (bShowFps)
+		{
+			Help += FString::Printf(TEXT("　｜ %.0f fps"), WalkFps);
+		}
+		Hint->SetLines(FText::FromString(Help), Line);
+		bHintSet = true;
+	}
+	Prompt = NewPrompt;
+	LastTickMs = float((FPlatformTime::Seconds() - T0) * 1000.0);
+}

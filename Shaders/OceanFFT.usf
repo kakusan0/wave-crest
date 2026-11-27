@@ -1,0 +1,126 @@
+// FFT ocean (Tessendorf): evolve the spectrum, inverse FFT (Stockham radix-2 in group shared memory), resolve.
+#include "/Engine/Public/Platform.ush"
+
+#define N 256
+#define HALF_N 128
+static const float OCEAN_PI = 3.14159265359;
+static const float OCEAN_G = 9.81;
+
+// ------------------------------------------------------------------ evolve
+StructuredBuffer<float4> H0;   // h0(k).xy, conj(h0(-k)).xy
+RWTexture2D<float4> OutA;
+RWTexture2D<float4> OutB;
+float Time;
+float PatchSize;
+
+float2 CMul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+// X + iY for two spectra of real-valued fields: one complex IFFT then gives x in the real part and y in the imaginary part
+float2 Pack(float2 X, float2 Y) { return float2(X.x - Y.y, X.y + Y.x); }
+
+[numthreads(8, 8, 1)]
+void EvolveCS(uint2 Id : SV_DispatchThreadID)
+{
+	const float2 K = (float2(int2(Id) - HALF_N)) * (2.0 * OCEAN_PI / PatchSize);
+	const float KL = length(K);
+	const float W = sqrt(OCEAN_G * KL);
+	const float4 H = H0[Id.y * N + Id.x];
+	float S, C;
+	sincos(W * Time, S, C);
+	// h(k,t) = h0(k) e^{iwt} + conj(h0(-k)) e^{-iwt}
+	const float2 Hk = CMul(H.xy, float2(C, S)) + CMul(H.zw, float2(C, -S));
+	const float2 Dir = KL > 1e-6 ? K / KL : float2(0, 0);
+	const float InvK = KL > 1e-6 ? 1.0 / KL : 0.0;
+	const float2 IH = float2(-Hk.y, Hk.x);   // i * h
+	// horizontal displacement D = -i k/|k| h (crests lean toward the wave's travel), slopes i k h,
+	// displacement derivatives for the Jacobian (where it folds, there is foam)
+	const float2 Dx = -IH * Dir.x;
+	const float2 Dy = -IH * Dir.y;
+	const float2 Sx = IH * K.x;
+	const float2 Sy = IH * K.y;
+	const float2 Jxx = Hk * (K.x * K.x * InvK);
+	const float2 Jyy = Hk * (K.y * K.y * InvK);
+	const float2 Jxy = Hk * (K.x * K.y * InvK);
+	OutA[Id] = float4(Pack(Dx, Hk), Pack(Dy, Sx));
+	OutB[Id] = float4(Pack(Sy, Jxx), Pack(Jyy, Jxy));
+}
+
+// ------------------------------------------------------------------ inverse FFT, one row (or column) per group
+Texture2D<float4> InA;
+Texture2D<float4> InB;
+groupshared float4 SA[2][N];
+groupshared float4 SB[2][N];
+
+float4 CMul2(float4 V, float2 W) { return float4(CMul(V.xy, W), CMul(V.zw, W)); }
+
+uint2 At(uint Line, uint I)
+{
+#if FFT_COLUMNS
+	return uint2(Line, I);
+#else
+	return uint2(I, Line);
+#endif
+}
+
+[numthreads(HALF_N, 1, 1)]
+void FFTCS(uint3 G : SV_GroupID, uint3 T : SV_GroupThreadID)
+{
+	const uint Line = G.y;
+	const uint J = T.x;
+	SA[0][J] = InA[At(Line, J)];
+	SA[0][J + HALF_N] = InA[At(Line, J + HALF_N)];
+	SB[0][J] = InB[At(Line, J)];
+	SB[0][J + HALF_N] = InB[At(Line, J + HALF_N)];
+	GroupMemoryBarrierWithGroupSync();
+	uint Src = 0;
+	[unroll]
+	for (uint Ns = 1; Ns < N; Ns *= 2)
+	{
+		const uint R = J % Ns;
+		float S, C;
+		sincos(2.0 * OCEAN_PI * float(R) / float(Ns * 2), S, C);   // + sign: inverse transform
+		const float2 W = float2(C, S);
+		const float4 A0 = SA[Src][J];
+		const float4 A1 = CMul2(SA[Src][J + HALF_N], W);
+		const float4 B0 = SB[Src][J];
+		const float4 B1 = CMul2(SB[Src][J + HALF_N], W);
+		const uint D = (J / Ns) * Ns * 2 + R;
+		SA[1 - Src][D] = A0 + A1;
+		SA[1 - Src][D + Ns] = A0 - A1;
+		SB[1 - Src][D] = B0 + B1;
+		SB[1 - Src][D + Ns] = B0 - B1;
+		GroupMemoryBarrierWithGroupSync();
+		Src = 1 - Src;
+	}
+	OutA[At(Line, J)] = SA[Src][J];
+	OutA[At(Line, J + HALF_N)] = SA[Src][J + HALF_N];
+	OutB[At(Line, J)] = SB[Src][J];
+	OutB[At(Line, J + HALF_N)] = SB[Src][J + HALF_N];
+}
+
+// ------------------------------------------------------------------ resolve
+Texture2D<float> FoamPrev;
+RWTexture2D<float> FoamOut;
+RWTexture2D<float4> OutDisp;
+RWTexture2D<float4> OutNorm;
+float Choppiness;
+float FoamDecay;
+float FoamBias;
+float FoamScale;
+
+[numthreads(8, 8, 1)]
+void ResolveCS(uint2 Id : SV_DispatchThreadID)
+{
+	// the spectrum is stored centred (k from -N/2), which flips the sign of every other texel after the transform
+	const float Sgn = ((Id.x + Id.y) & 1) ? -1.0 : 1.0;
+	const float4 A = InA[Id] * Sgn;
+	const float4 B = InB[Id] * Sgn;
+	const float Dx = A.x, H = A.y, Dy = A.z, Sx = A.w;
+	const float Sy = B.x, Jxx = B.y, Jyy = B.z, Jxy = B.w;
+	const float L = Choppiness;
+	const float Jac = (1.0 + L * Jxx) * (1.0 + L * Jyy) - L * L * Jxy * Jxy;
+	const float Fresh = saturate((FoamBias - Jac) * FoamScale);
+	const float Foam = max(Fresh, FoamPrev[Id] * FoamDecay);
+	FoamOut[Id] = Foam;
+	OutDisp[Id] = float4(Dx * L * 100.0, Dy * L * 100.0, H * 100.0, 0.0);   // cm
+	OutNorm[Id] = float4(Sx, Sy, Jac, Foam);
+}

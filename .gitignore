@@ -1,0 +1,25 @@
+# Unreal: generated / local
+Binaries/
+Build/
+Intermediate/
+Saved/
+DerivedDataCache/
+Packaged/
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+
+# Blender backups, Python caches, temporary helper copies
+*.blend1
+*.blend2
+__pycache__/
+*.pyc
+SourceArt/Tools/session_tools/_*.py

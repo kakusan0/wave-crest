@@ -1,0 +1,75 @@
+{
+  "SM_CruiseShip_Rudder": {
+    "blender_m": [
+      -143.5,
+      0.0,
+      -1.0
+    ],
+    "unreal_cm": [
+      -14350.0,
+      -0.0,
+      -100.0
+    ]
+  },
+  "SM_CruiseShip_Propeller_L": {
+    "blender_m": [
+      -136.0,
+      7.0,
+      -5.5
+    ],
+    "unreal_cm": [
+      -13600.0,
+      -700.0,
+      -550.0
+    ]
+  },
+  "SM_CruiseShip_Propeller_R": {
+    "blender_m": [
+      -136.0,
+      -7.0,
+      -5.5
+    ],
+    "unreal_cm": [
+      -13600.0,
+      700.0,
+      -550.0
+    ]
+  },
+  "SM_CruiseShip_Radar": {
+    "blender_m": [
+      78.0,
+      0.0,
+      53.0
+    ],
+    "unreal_cm": [
+      7800.0,
+      -0.0,
+      5300.0
+    ]
+  },
+  "_note": "Attach positions relative to SM_CruiseShip origin (waterline, midship). Unreal Y = -Blender Y. Rudder rotates about Z, propellers about X, radar about Z.",
+  "SM_CruiseShip_HelmWheel": {
+    "blender_m": [
+      88.0,
+      0.0,
+      41.98
+    ],
+    "unreal_cm": [
+      8800.0,
+      -0.0,
+      4198.0
+    ]
+  },
+  "SM_CruiseShip_TelegraphLever": {
+    "blender_m": [
+      88.35,
+      -0.9,
+      41.95
+    ],
+    "unreal_cm": [
+      8835.0,
+      90.0,
+      4195.0
+    ]
+  }
+}

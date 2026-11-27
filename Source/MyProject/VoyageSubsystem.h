@@ -1,0 +1,180 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Tickable.h"
+#include "GameFramework/SaveGame.h"
+#include "VoyageSubsystem.generated.h"
+
+/** A real port the player can sail from or to (Natural Earth / added by hand, see Content/CruiseShip/World/Data/SOURCES.md). */
+USTRUCT(BlueprintType)
+struct FVoyagePort
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 Id = -1;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FString Name;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lon = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lat = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 Rank = 9;
+	int32 Node = -1;
+	float SnapKm = 0.f;
+};
+
+/** A planned route: points (lon, lat) from the departure port to the arrival port and the length along it. */
+USTRUCT(BlueprintType)
+struct FVoyageRoute
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 FromPort = -1;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 ToPort = -1;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") TArray<FVector2D> Points;   // X = lon, Y = lat (deg)
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") TArray<double> CumKm;       // distance from the start to each point
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double TotalKm = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") TArray<FString> Passages;   // canals / straits on the way (suez, panama, ...)
+	bool IsValid() const { return Points.Num() >= 2; }
+};
+
+UENUM(BlueprintType)
+enum class EVoyageState : uint8
+{
+	None,        // no voyage: the harbour game as before
+	Planned,     // route chosen, still in port
+	AtSea,       // sailing
+	Arrived
+};
+
+UCLASS()
+class MYPROJECT_API UVoyageSaveGame : public USaveGame
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY() EVoyageState State = EVoyageState::None;
+	UPROPERTY() int32 FromPort = -1;
+	UPROPERTY() int32 ToPort = -1;
+	UPROPERTY() double Lon = 0.0;
+	UPROPERTY() double Lat = 0.0;
+	UPROPERTY() double HeadingDeg = 0.0;
+	UPROPERTY() double AlongKm = 0.0;
+	UPROPERTY() FDateTime UtcNow;
+	UPROPERTY() FDateTime UtcDeparted;
+	UPROPERTY() double CruiseKn = 18.0;
+};
+
+/**
+ * Phase 16: the ship's real position on the globe while the 3D world stays a local patch of sea.
+ *  - loads the sea-lane graph and the ports baked by SourceArt/Tools/phase16/build_world.py
+ *  - plans routes with A* (great-circle lengths), keeps latitude / longitude / UTC date-time
+ *  - two ways to advance: Live (integrates the 3D ship's speed and heading, x1..x8 with the existing time warp)
+ *    and Skip (x10..x1000: moves along the route at the cruise speed without simulating the 3D sea)
+ *  - sun elevation / azimuth for the position and time (NOAA solar position, accurate to ~0.1 deg)
+ * Game axes: +X = true north, +Y = east, so a yaw of 90 deg is a course of 090.
+ * Console: Voyage.Ports [filter], Voyage.Plan <from> <to>, Voyage.Depart, Voyage.Warp <x>, Voyage.Status, Voyage.Save, Voyage.Load
+ */
+UCLASS()
+class MYPROJECT_API UVoyageSubsystem : public UGameInstanceSubsystem, public FTickableGameObject
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool IsTickable() const override { return bLoaded && !IsTemplate(); }
+	virtual ETickableTickType GetTickableTickType() const override { return IsTemplate() ? ETickableTickType::Never : ETickableTickType::Conditional; }
+
+	static UVoyageSubsystem* Get(const UObject* WorldContext);
+
+	// ---- data
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool IsLoaded() const { return bLoaded; }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") const TArray<FVoyagePort>& GetPorts() const { return Ports; }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 FindPort(const FString& Name) const;
+
+	// ---- planning
+	/** Shortest sea route between two ports (A* on the lane graph). Returns false if none. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool PlanRoute(int32 FromPort, int32 ToPort, FVoyageRoute& OutRoute) const;
+	/** Plan and make it the current voyage (state Planned, position at the departure port, time = real UTC now). */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool SetVoyage(int32 FromPort, int32 ToPort);
+	UFUNCTION(BlueprintCallable, Category = "Voyage") void Depart();
+
+	// ---- sailing
+	/** Live mode: advance by the 3D ship's motion. SpeedKn through the water, YawDeg = the actor's yaw. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") void IntegrateLive(float GameSeconds, float SpeedKn, float YawDeg);
+	/** Skip mode: advance along the route at CruiseKn by GameHours of voyage time. Returns true on arrival. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool AdvanceAlongRoute(double Hours);
+	/** Time warp: 1 = real time. Above SkipThreshold the subsystem advances the voyage by itself (Skip mode). */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") void SetWarp(float NewWarp);
+	UFUNCTION(BlueprintCallable, Category = "Voyage") float GetWarp() const { return Warp; }
+
+	// ---- state
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") EVoyageState State = EVoyageState::None;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FVoyageRoute Route;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lon = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lat = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double HeadingDeg = 0.0;
+	/** Distance made good along the route (km). */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double AlongKm = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FDateTime UtcNow;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FDateTime UtcDeparted;
+	/** Speed used in Skip mode (kn). */
+	UPROPERTY(BlueprintReadWrite, Category = "Voyage") double CruiseKn = 18.0;
+	/** Warp at and above which the voyage is advanced along the route instead of by the 3D ship. */
+	UPROPERTY(BlueprintReadWrite, Category = "Voyage") float SkipThreshold = 10.f;
+	/** Skip mode drops back to x1 this far (km) from the arrival port. */
+	UPROPERTY(BlueprintReadWrite, Category = "Voyage") double ApproachKm = 20.0;
+
+	/** Open-sea re-centring (Phase 16e): the "real" sea position of a world point is world + origin.
+	 *  FFT origin in metres, kept modulo 36 km (a whole number of every FFT patch: 1000, 180 and 32 m) so floats stay exact;
+	 *  cloud origin in km, unbounded. */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FVector2D FftOriginM = FVector2D::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FVector CloudOriginKm = FVector::ZeroVector;
+	/** The world was moved by -DeltaCm (the ship sent back toward the middle of the sea): keep the sea and the sky continuous. */
+	void ShiftOrigin(const FVector& DeltaCm)
+	{
+		FftOriginM.X = FMath::Fmod(FftOriginM.X + DeltaCm.X / 100.0, 36000.0);
+		FftOriginM.Y = FMath::Fmod(FftOriginM.Y + DeltaCm.Y / 100.0, 36000.0);
+		CloudOriginKm += FVector(DeltaCm.X, DeltaCm.Y, 0.0) / 100000.0;
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Voyage") double RemainingKm() const { return FMath::Max(0.0, Route.TotalKm - AlongKm); }
+	/** Hours to arrival at CruiseKn. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") double EtaHours() const { return RemainingKm() / (FMath::Max(CruiseKn, 1.0) * 1.852); }
+	/** Sun elevation and azimuth (deg, azimuth clockwise from north) at the current position and UTC. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") void GetSun(double& OutElevationDeg, double& OutAzimuthDeg) const;
+	UFUNCTION(BlueprintCallable, Category = "Voyage") FString StatusString() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool SaveVoyage(const FString& Slot = TEXT("Voyage"));
+	/** A voyage left at sea in an earlier session (found at start-up; R in the world map resumes it). */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool HasSavedVoyage() const { return bHasSaved; }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") FString SavedVoyageText() const { return SavedText; }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool ResumeSavedVoyage();
+	/** Forget the saved voyage (arrival, or a new voyage chosen). */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") void ClearSavedVoyage();
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool LoadVoyage(const FString& Slot = TEXT("Voyage"));
+
+	// ---- maths (static, unit tested through Voyage.SelfTest)
+	static double GreatCircleKm(double Lon1, double Lat1, double Lon2, double Lat2);
+	static double InitialBearingDeg(double Lon1, double Lat1, double Lon2, double Lat2);
+	static void Destination(double Lon, double Lat, double BearingDeg, double Km, double& OutLon, double& OutLat);
+	static void SunPosition(const FDateTime& Utc, double Lon, double Lat, double& OutElevationDeg, double& OutAzimuthDeg);
+
+private:
+	bool LoadData();
+	void PointAlongRoute(double Km, double& OutLon, double& OutLat, double& OutBearing) const;
+	void RegisterCommands();
+
+	struct FEdge { int32 A, B; float Km; int32 FirstPt, NumPts; int32 Pass; };
+	TArray<FVector2D> Nodes;             // lon, lat
+	TArray<FEdge> Edges;
+	TArray<FVector2D> EdgePts;           // all edges' points, (lon, lat)
+	TArray<FString> PassNames;
+	TArray<TArray<TPair<int32, int32>>> Adj;   // per node: (edge, other node)
+	TSet<FString> SkipPasses;
+	UPROPERTY() TArray<FVoyagePort> Ports;
+	bool bLoaded = false;
+	bool bHasSaved = false;
+	FString SavedText;
+	double AutoSaveTimer = 60.0;
+	float Warp = 1.f;
+	TArray<IConsoleObject*> Commands;
+};
