@@ -25,9 +25,10 @@ AShipWalker::AShipWalker()
 	M->JumpZVelocity = 320.f;
 	M->MaxStepHeight = 30.f;
 	M->SetWalkableFloorAngle(50.f);
-	// stay on the ship: follow the deck's movement and yaw, never slide off when it rolls
-	M->bImpartBaseVelocityX = M->bImpartBaseVelocityY = M->bImpartBaseVelocityZ = true;
-	M->bImpartBaseAngularVelocity = true;
+	// stay on the ship while grounded (UpdateBasedMovement); while airborne, UShipWalkComponent carries the walker
+	// by the exact ship frame delta so jumping never inherits inflated base/pitch velocity and lands on the exact spot
+	M->bImpartBaseVelocityX = M->bImpartBaseVelocityY = M->bImpartBaseVelocityZ = false;
+	M->bImpartBaseAngularVelocity = false;
 	M->bIgnoreBaseRotation = false;
 	M->bUseFlatBaseForFloorChecks = false;
 	M->bCanWalkOffLedges = true;

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -136,4 +136,7 @@ private:
 	float NoticeTimer = 0.f;
 	float FpsAccum = 0.f;
 	int32 FpsFrames = 0;
+	FTransform PrevShipXf = FTransform::Identity;
+	bool bHasPrevShipXf = false;
+	bool bWasFalling = false;
 };

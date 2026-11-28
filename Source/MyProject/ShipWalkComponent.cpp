@@ -13,6 +13,7 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
@@ -93,6 +94,7 @@ void UWalkHintWidget::SetLines(const FText& Help, const FText& PromptLine)
 UShipWalkComponent::UShipWalkComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
 	Kit = TSoftObjectPtr<UInteriorKitData>(FSoftObjectPath(FString(DataDir) + TEXT("DA_InteriorKit.DA_InteriorKit")));
 
 	// ---- deck 7 (floor z = 21 m), x -8 .. +42 m, inside the flat part of the superstructure (side walls at |y| = 15.3 m)
@@ -387,6 +389,12 @@ void UShipWalkComponent::PlaceWalker(AShipWalker* W, const FVector& Local, float
 	{
 		C->SetControlRotation(FRotator(0.f, Xf.Rotator().Yaw + Yaw, 0.f));
 	}
+	if (const AActor* Ship = GetOwner())
+	{
+		PrevShipXf = Ship->GetActorTransform();
+		bHasPrevShipXf = true;
+	}
+	bWasFalling = false;
 }
 
 void UShipWalkComponent::ToggleWalk()
@@ -576,10 +584,50 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 	if (!bWalking || !Walker)
 	{
+		bHasPrevShipXf = false;
+		bWasFalling = false;
 		return;
 	}
 	const double T0 = FPlatformTime::Seconds();
 	++TickCount;
+	if (const AActor* Ship = GetOwner())
+	{
+		const FTransform CurrShipXf = Ship->GetActorTransform();
+		UCharacterMovementComponent* Move = Walker->GetCharacterMovement();
+		const bool bFalling = Move && Move->IsFalling();
+		// When the walker started this frame airborne (bWasFalling), CharacterMovement's UpdateBasedMovement
+		// did not run for this frame's ship displacement; carry the walker by the exact ship frame delta.
+		if (bHasPrevShipXf && bWasFalling)
+		{
+			const FVector CurLoc = Walker->GetActorLocation();
+			const FVector Rel = PrevShipXf.InverseTransformPosition(CurLoc);
+			const FVector Carried = CurrShipXf.TransformPosition(Rel);
+			FVector Delta = Carried - CurLoc;
+			Delta.Z = 0.f;
+			if (!Delta.IsNearlyZero())
+			{
+				const bool bTeleport = Delta.SizeSquared() > FMath::Square(50000.f);
+				Walker->AddActorWorldOffset(Delta, !bTeleport, nullptr,
+					bTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
+			}
+			const float DeltaYaw = FMath::FindDeltaAngleDegrees(PrevShipXf.Rotator().Yaw, CurrShipXf.Rotator().Yaw);
+			if (!FMath::IsNearlyZero(DeltaYaw))
+			{
+				const FRotator YawRot(0.f, DeltaYaw, 0.f);
+				if (Move)
+				{
+					Move->Velocity = YawRot.RotateVector(Move->Velocity);
+				}
+				if (AController* C = Walker->GetController())
+				{
+					C->SetControlRotation(C->GetControlRotation() + YawRot);
+				}
+			}
+		}
+		PrevShipXf = CurrShipXf;
+		bHasPrevShipXf = true;
+		bWasFalling = bFalling;
+	}
 	WalkerLocal = BodyXf().InverseTransformPosition(Walker->GetActorLocation());
 	CollisionTimer -= DeltaTime;
 	if (CollisionTimer <= 0.f)
