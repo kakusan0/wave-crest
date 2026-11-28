@@ -29,7 +29,9 @@ AShipWalker::AShipWalker()
 	// by the exact ship frame delta so jumping never inherits inflated base/pitch velocity and lands on the exact spot
 	M->bImpartBaseVelocityX = M->bImpartBaseVelocityY = M->bImpartBaseVelocityZ = false;
 	M->bImpartBaseAngularVelocity = false;
-	M->bIgnoreBaseRotation = false;
+	// ignore ShipBody's wave pitch/roll rotation so Euler coupling cannot jitter camera yaw;
+	// UShipWalkComponent applies the ship's pure steering DeltaYaw each frame instead
+	M->bIgnoreBaseRotation = true;
 	M->bUseFlatBaseForFloorChecks = true;
 	M->bCanWalkOffLedges = true;
 	M->bMaintainHorizontalGroundVelocity = true;

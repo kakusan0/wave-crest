@@ -612,26 +612,27 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		const FTransform CurrShipXf = Ship->GetActorTransform();
 		UCharacterMovementComponent* Move = Walker->GetCharacterMovement();
 		const bool bFalling = Move && Move->IsFalling();
-		// When the walker started this frame airborne (bWasFalling), CharacterMovement's UpdateBasedMovement
-		// did not run for this frame's ship displacement; carry the walker by the exact ship frame delta.
-		if (bHasPrevShipXf && bWasFalling)
+		if (bHasPrevShipXf)
 		{
 			const FVector CurLoc = Walker->GetActorLocation();
 			const FVector Rel = PrevShipXf.InverseTransformPosition(CurLoc);
 			const FVector Carried = CurrShipXf.TransformPosition(Rel);
 			FVector Delta = Carried - CurLoc;
 			Delta.Z = 0.f;
-			if (!Delta.IsNearlyZero())
+			const bool bTeleport = Delta.SizeSquared() > FMath::Square(50000.f);
+			// Carry the walker on airborne frames (UpdateBasedMovement did not run) AND on large open-sea
+			// re-centring teleports (so walking at sea never drops the passenger overboard every 2 km).
+			if ((bWasFalling || bTeleport) && !Delta.IsNearlyZero())
 			{
-				const bool bTeleport = Delta.SizeSquared() > FMath::Square(50000.f);
 				Walker->AddActorWorldOffset(Delta, !bTeleport, nullptr,
 					bTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
 			}
+			// Apply pure steering yaw (without wave pitch/roll Euler coupling) every frame
 			const float DeltaYaw = FMath::FindDeltaAngleDegrees(PrevShipXf.Rotator().Yaw, CurrShipXf.Rotator().Yaw);
 			if (!FMath::IsNearlyZero(DeltaYaw))
 			{
 				const FRotator YawRot(0.f, DeltaYaw, 0.f);
-				if (Move)
+				if (Move && bWasFalling)
 				{
 					Move->Velocity = YawRot.RotateVector(Move->Velocity);
 				}

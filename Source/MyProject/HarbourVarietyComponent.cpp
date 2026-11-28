@@ -1,5 +1,6 @@
 ﻿#include "HarbourVarietyComponent.h"
 #include "HarbourSceneryActor.h"
+#include "ShipHarbourComponent.h"
 #include "ShipVoyageComponent.h"
 #include "VoyageSubsystem.h"
 #include "RoutePlanner.h"
@@ -204,7 +205,7 @@ void UHarbourVarietyComponent::ApplyRoutePlannerLayout(const HarbourVarietyMath:
 	for (TActorIterator<ARoutePlanner> It(W); It; ++It)
 	{
 		It->SuggestHarbor = RoutePts;
-		It->Evaluate();
+		It->ResetToSuggestedHarborRoute();
 		break;
 	}
 }
@@ -219,7 +220,7 @@ void UHarbourVarietyComponent::RestoreRoutePlannerDefaults()
 	for (TActorIterator<ARoutePlanner> It(W); It; ++It)
 	{
 		It->SuggestHarbor = DefaultSuggestHarbor;
-		It->Evaluate();
+		It->ResetToSuggestedHarborRoute();
 		break;
 	}
 }
@@ -277,6 +278,12 @@ void UHarbourVarietyComponent::ApplyStyle(HarbourVarietyMath::EHarbourStyle Styl
 	SetShipVec(TEXT("DestinationLocation"), BerthCm);
 	SetShipNum(TEXT("BerthHeading"), float(Layout.BerthHeadingDeg));
 	SetShipVec(TEXT("QuayB"), FVector(Layout.BerthM.X * 100.0, Layout.QuayFaceYM * 100.0, Layout.QuayHalfLenM * 100.0));
+
+	if (UShipHarbourComponent* Harbour = GetOwner() ? GetOwner()->FindComponentByClass<UShipHarbourComponent>() : nullptr)
+	{
+		// Open-water side is opposite to QuaySideSign (+1 quay on starboard -> open water on -1 port)
+		Harbour->RelocateTugHomeNearBerth(BerthCm, float(Layout.BerthHeadingDeg), -float(Layout.QuaySideSign));
+	}
 
 	if (UShipVoyageComponent* Voy = GetOwner() ? GetOwner()->FindComponentByClass<UShipVoyageComponent>() : nullptr)
 	{

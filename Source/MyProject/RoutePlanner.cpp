@@ -663,6 +663,12 @@ void ARoutePlanner::Suggest()
 	Evaluate();
 }
 
+void ARoutePlanner::ResetToSuggestedHarborRoute()
+{
+	Mode = 0;
+	ApplySuggestion(0);
+}
+
 void ARoutePlanner::ToggleMode()
 {
 	if (!bOpen || bStarted)

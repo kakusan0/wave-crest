@@ -402,6 +402,32 @@ void UShipHarbourComponent::SetAtSea(bool bInAtSea)
 	}
 }
 
+void UShipHarbourComponent::RelocateTugHomeNearBerth(const FVector& BerthCm, float BerthHeadingDeg, float OpenWaterSideSign)
+{
+	const FRotator YawRot(0.f, BerthHeadingDeg, 0.f);
+	const FVector Fwd = YawRot.Vector();
+	const FVector Right = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
+	const float Side = OpenWaterSideSign >= 0.f ? 1.f : -1.f;
+	for (int32 I = 0; I < 2; ++I)
+	{
+		HomePos[I] = BerthCm + Fwd * (-14000.f - I * 6000.f) + Right * Side * 11000.f;
+		HomePos[I].Z = WaveZ(HomePos[I]);
+	}
+	HomeYaw = BerthHeadingDeg;
+	if (!bAtSea && Phase == ETugPhase::Home)
+	{
+		for (int32 I = 0; I < Tugs.Num() && I < 2; ++I)
+		{
+			if (IsValid(Tugs[I]))
+			{
+				Tugs[I]->ShowLine(false);
+				Tugs[I]->Velocity = FVector::ZeroVector;
+				Tugs[I]->SetActorLocationAndRotation(HomePos[I], FRotator(0.f, HomeYaw, 0.f));
+			}
+		}
+	}
+}
+
 void UShipHarbourComponent::ResetForNextLeg()
 {
 	bArrivalDone = false;

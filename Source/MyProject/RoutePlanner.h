@@ -117,6 +117,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Route") void NoteStart(bool bTried, bool bBegan);
 	/** Called when docked, before the reward is paid. Sets RouteBonus and ResultText. */
 	UFUNCTION(BlueprintCallable, Category = "Route") void FinishVoyage();
+	/** Phase 18: rebuild active Waypoints/sea guides immediately from the updated SuggestHarbor points. */
+	void ResetToSuggestedHarborRoute();
 	UFUNCTION(BlueprintPure, Category = "Route") bool CanDepart() const;
 	UFUNCTION(BlueprintPure, Category = "Route") float DepthAt(FVector2D PosCm) const;
 	/** Seconds since departure (0 before departure). */

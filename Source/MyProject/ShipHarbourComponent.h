@@ -73,6 +73,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Harbour") void ResetForNextLeg();
 	/** Open sea (world voyage): the tugs stay home, hidden, and cannot be called. Back in a harbour they show again at home. */
 	void SetAtSea(bool bInAtSea);
+	/** Phase 18: move tug home positions near a custom harbour's arrival berth (open-water side). */
+	void RelocateTugHomeNearBerth(const FVector& BerthCm, float BerthHeadingDeg, float OpenWaterSideSign);
 	bool IsAtSea() const { return bAtSea; }
 
 	/** Sideways speed from the bow + stern thrusters at zero speed (m/s). Real large ships: about 0.3-0.5 kn. */
