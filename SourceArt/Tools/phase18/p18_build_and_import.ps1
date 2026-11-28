@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Package,
     [switch]$SkipBlender,
     [string]$BlenderExe = "D:\software\steamapps\common\Blender\blender.exe",

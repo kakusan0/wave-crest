@@ -7,7 +7,7 @@
 
 class AHarbourSceneryActor;
 class AStaticMeshActor;
-struct IConsoleObject;
+class IConsoleObject;
 
 /**
  * Runtime harbour variety manager for Phase 18 (Stage 2).
