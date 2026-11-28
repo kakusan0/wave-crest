@@ -3,6 +3,8 @@
 #include "ShipHarbourComponent.h"
 #include "WorldMapWidget.h"
 #include "ShipVoyageComponent.h"
+#include "ShipTrafficComponent.h"
+#include "RadarWidget.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "InputModifiers.h"
@@ -262,10 +264,20 @@ void UShipKeyGuideComponent::SetupInput()
 		UShipVoyageComponent* VC = NewObject<UShipVoyageComponent>(GetOwner(), TEXT("Voyage"));
 		VC->RegisterComponent();
 	}
+	// Phase 17: open-sea 3D AI traffic pool (no Blueprint edits required)
+	if (!GetOwner()->FindComponentByClass<UShipTrafficComponent>())
+	{
+		UShipTrafficComponent* TC = NewObject<UShipTrafficComponent>(GetOwner(), TEXT("Traffic"));
+		TC->RegisterComponent();
+	}
 	WorldMapAction = NewObject<UInputAction>(this, TEXT("IA_WorldMap"));
 	WorldMapAction->ValueType = EInputActionValueType::Boolean;
 	WorldMapAction->bConsumeInput = false;
 	Mapping->MapKey(WorldMapAction, EKeys::O);
+	RadarAction = NewObject<UInputAction>(this, TEXT("IA_Radar"));
+	RadarAction->ValueType = EInputActionValueType::Boolean;
+	RadarAction->bConsumeInput = false;
+	Mapping->MapKey(RadarAction, EKeys::Tab);
 	Sub->AddMappingContext(Mapping, 210);
 	EI->BindAction(TugAction, ETriggerEvent::Started, Harbour.Get(), &UShipHarbourComponent::ToggleTugs);
 	EI->BindAction(CrabAction, ETriggerEvent::Triggered, this, &UShipKeyGuideComponent::OnCrab);
@@ -274,8 +286,14 @@ void UShipKeyGuideComponent::SetupInput()
 	EI->BindAction(ToggleAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleGuide);
 	EI->BindAction(WeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::CycleWeatherAtSea);
 	EI->BindAction(WorldMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleWorldMap);
+	EI->BindAction(RadarAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleRadar);
 	GetWorld()->GetTimerManager().ClearTimer(InputTimer);
 
+	Radar = CreateWidget<URadarWidget>(PC, URadarWidget::StaticClass());
+	if (Radar)
+	{
+		Radar->AddToViewport(36);
+	}
 	Panel = CreateWidget<UKeyGuideWidget>(PC, UKeyGuideWidget::StaticClass());
 	if (Panel)
 	{
@@ -337,6 +355,14 @@ void UShipKeyGuideComponent::ToggleWorldMap()
 	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this); V && V->State == EVoyageState::None)
 	{
 		WorldMap->FocusOn(140.0, 30.0, 1.f);
+	}
+}
+
+void UShipKeyGuideComponent::ToggleRadar()
+{
+	if (Radar)
+	{
+		Radar->Toggle();
 	}
 }
 
@@ -440,6 +466,7 @@ void UShipKeyGuideComponent::Refresh()
 		K({TEXT("N")}, TEXT("航路ガイドの表示")),
 		K({TEXT("M")}, TEXT("電子海図（航路計画）")),
 		K({TEXT("O")}, TEXT("世界の航海（世界地図）")),
+		K({TEXT("Tab")}, TEXT("PPI レーダー表示の切替")),
 		K({TEXT("V")}, TEXT("船内を歩く")),
 	};
 	const FKeyGuideLine Crab = K({TEXT("←"), TEXT("→")}, TEXT("真横に動く（4 kn 以下）"));

@@ -19,11 +19,17 @@
 
 ## 1. 次にやること
 
-フェーズ15（VFX）とフェーズ16（世界の航海）は終わった。次に何をするかは、`Prompts/NEXT_AI_PROMPT.md` の「作業計画」の順に進める。ただし、優先順位を変える前・大きな方針を決める前には、ユーザーに相談する。
+フェーズ17（段階 1：世界の航海の仕上げ）の設計書・C++ 実装・Blender／UE スクリプト・Linux 単体／E2E テスト一式はブランチ `phase17-voyage-polish` 上で完了した（コミット・プッシュはユーザー指示待ち）。
 
-すぐやること（確認だけ）：
-- 世界の航海で、着岸して「航海完了」になるところを通しで確かめる（エディタ版の -game。操船が要る）。
-- exe の世界地図のマウス操作（港のクリック・ホイール・ドラッグ）は、本物のカーソルが要るので、ユーザーに試してもらう。
+**Windows 実機での未確認事項（最優先）**：
+1. Blender で AI 船 3 船種の FBX を生成：`blender.exe -b --factory-startup --python SourceArt/Tools/build_traffic_ships.py`
+2. UE 5.8 コマンドレットで `/Game/CruiseShip/Meshes/Traffic` へ取り込み：`UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4`
+3. UE 5.8（`Build.bat MyProjectEditor Win64 Development`）で C++ ビルドとリンクを確認。
+4. エディタ版の `-game` およびパッケージ版 `MyProject.exe` で以下を通し確認（すべて未確認）：
+   - 世界地図（`O`）のマウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と予想燃料表示・近隣 AI 船表示
+   - 寄港地への入港 → 着岸 → 小計報酬支給（★・`VoyageRewardMul`）→ 自動満タン補給 → 次区間再出港 → 最終到着「航海完了」
+   - 外洋の燃料消費（3 乗則・機関室連動・15%/0% 警告と 46% 非常低速）、早送り（×10 以上）中の 3D 船自動追従、外洋 AI 船 3D 表示・`Tab` の PPI レーダー HUD
+5. 上記の実機確認後、`README.md`・`Docs/WAVE_CREST_取扱説明書.md`（共有版含む）へフェーズ 17 の操作を追記し、段階 2（港の見た目）へ進む前にユーザーへ相談する。
 
 ## 2. 現在の状態（できているもの）
 
@@ -38,17 +44,19 @@
 | 波面カメラ | B キーで、船首の斜め前 → 船尾の斜め後ろ → 船体のすぐ横 → 元のカメラ | `ShipWaveCamComponent.*` |
 | 内装 | 完成（`Prompts/Phase12c_InteriorRealism.md`） | `SourceArt/Tools/build_interior.py` |
 | 動画 | `Movies/WaveCrest_Sailing.mp4`（1080p）と `_720p.mp4` | `SourceArt/Tools/session_tools/rec.ps1` |
-| 世界の航海 | 完成（フェーズ16）。O で世界地図、実在の約 250 港、航路網の最短経路、×1000 までの早送り、Open-Meteo の実際の天気、外洋への切り替えと入港、自動セーブと R での再開 | `Source/MyProject/VoyageSubsystem.*`, `VoyageWeatherSubsystem.*`, `ShipVoyageComponent.*`, `WorldMapWidget.*`, `SourceArt/Tools/phase16/`, `Content/CruiseShip/World/` |
-| exe | `Packaged/Windows/MyProject.exe`。2026-11-27 版（世界の航海まで）：雲・航跡・しぶき・雨の波紋・夜空・稲妻・雨の寿命の修正を入れた。嵐の上からのカメラで 144 fps | — |
+| 世界の航海（フェーズ16） | 完成。O で世界地図、実在の約 250 港、航路網の最短経路、×1000 までの早送り、Open-Meteo の実際の天気、外洋への切り替えと入港、自動セーブと R での再開 | `Source/MyProject/VoyageSubsystem.*`, `VoyageWeatherSubsystem.*`, `ShipVoyageComponent.*`, `WorldMapWidget.*`, `SourceArt/Tools/phase16/`, `Content/CruiseShip/World/` |
+| 世界の航海の仕上げ（フェーズ17） | **コード・設計書・スクリプト作成済み（ブランチ `phase17-voyage-polish`、Linux VM で E2E テスト確認済み／Windows UE 5.8 ビルド・Blender 実行・exe 実機動作は未確認）**。最大 7 港寄港地、区間評価と寄港地ごとの小計報酬、外洋 3 乗則燃料＆自動補給、早送り 3D 追従、外洋 AI 船 300 隻（30 km 圏内最大 12 隻 3D 表示・3 船種）・`Tab` PPI レーダー HUD・世界地図 AI 船表示 | `Prompts/Phase17_VoyagePolish.md`, `Source/MyProject/VoyageMath.h`, `VoyageTrafficMath.h`, `VoyageTrafficSubsystem.*`, `AIShipActor.*`, `ShipTrafficComponent.*`, `RadarWidget.*`, `RoutePlanner.cpp`, `ShipAutopilotComponent.cpp`, `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Tools/phase17/p17_import_traffic_ships.py`, `SourceArt/Tools/phase17/tests/` |
+| exe | `Packaged/Windows/MyProject.exe`。2026-11-27 版（フェーズ16 まで。フェーズ17 は未パッケージ） | — |
 
 実行時に船へ付くコンポーネント（BP を変えずに `ShipKeyGuideComponent` が付ける）：
 
 - `ShipWaveCamComponent`（B）
 - `ShipHarbourComponent`（H・←→）
-- `ShipVoyageComponent`（世界の航海：港 → 外洋 → 入港。O の世界地図は `ShipKeyGuideComponent` が開く）
+- `ShipVoyageComponent`（世界の航海：港 → 外洋 → 入港・寄港。O の世界地図は `ShipKeyGuideComponent` が開く）
+- `ShipTrafficComponent`（外洋 AI 船 3D プール。`Tab` の PPI レーダー `URadarWidget` も `ShipKeyGuideComponent` が生成・切替）
 - 細部のメッシュ（ShipDetail）
 
-GameInstance のサブシステム（レベルを変えても残る）：`UVoyageSubsystem`（航路・位置・早送り・セーブ）、`UVoyageWeatherSubsystem`（Open-Meteo）。
+GameInstance のサブシステム（レベルを変えても残る）：`UVoyageSubsystem`（航路・寄港地・位置・早送り・セーブ）、`UVoyageWeatherSubsystem`（Open-Meteo）、`UVoyageTrafficSubsystem`（外洋 AI 船 300 隻シミュレーション）。
 
 ## 3. 作業の手順（ここが一番大事）
 

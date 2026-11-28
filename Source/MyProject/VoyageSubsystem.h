@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -58,6 +58,17 @@ public:
 	UPROPERTY() FDateTime UtcNow;
 	UPROPERTY() FDateTime UtcDeparted;
 	UPROPERTY() double CruiseKn = 18.0;
+	// Phase 17: multi-port itinerary, per-leg telemetry, and open-sea fuel persistence
+	UPROPERTY() TArray<int32> ItineraryPorts;
+	UPROPERTY() int32 CurrentLeg = 0;
+	UPROPERTY() double PlannedLegHours = 0.0;
+	UPROPERTY() double LegMaxWindKn = 0.0;
+	UPROPERTY() double LegMaxWaveM = 0.0;
+	UPROPERTY() bool bLegHadStorm = false;
+	UPROPERTY() bool bLegHadFog = false;
+	UPROPERTY() double LegComfortSum = 0.0;
+	UPROPERTY() double LegComfortWeight = 0.0;
+	UPROPERTY() float SavedFuelPct = 100.f;
 };
 
 /**
@@ -90,12 +101,27 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Voyage") const TArray<FVoyagePort>& GetPorts() const { return Ports; }
 	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 FindPort(const FString& Name) const;
 
-	// ---- planning
+	// ---- planning & multi-port itinerary (Phase 17: 2..7 ports = 1..6 legs)
 	/** Shortest sea route between two ports (A* on the lane graph). Returns false if none. */
 	UFUNCTION(BlueprintCallable, Category = "Voyage") bool PlanRoute(int32 FromPort, int32 ToPort, FVoyageRoute& OutRoute) const;
-	/** Plan and make it the current voyage (state Planned, position at the departure port, time = real UTC now). */
+	/** Plan a multi-port itinerary (2..7 ports) without mutating subsystem state. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool PlanItinerary(const TArray<int32>& PortIndices, TArray<FVoyageRoute>& OutLegs, double& OutTotalKm) const;
+	/** Plan and make a multi-port itinerary (2..7 ports) the current voyage. */
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool SetItinerary(const TArray<int32>& PortIndices);
+	/** Plan and make it the current voyage (2-port backwards-compatible wrapper around SetItinerary). */
 	UFUNCTION(BlueprintCallable, Category = "Voyage") bool SetVoyage(int32 FromPort, int32 ToPort);
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool HasNextLeg() const;
+	UFUNCTION(BlueprintCallable, Category = "Voyage") bool AdvanceToNextLeg();
+	UFUNCTION(BlueprintCallable, Category = "Voyage") double TotalItineraryKm() const;
+	UFUNCTION(BlueprintCallable, Category = "Voyage") double ItineraryRemainingKm() const;
 	UFUNCTION(BlueprintCallable, Category = "Voyage") void Depart();
+
+	// ---- read-only sea-lane graph API (Phase 17: used by UVoyageTrafficSubsystem)
+	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetSeaNodeCount() const { return Nodes.Num(); }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetSeaEdgeCount() const { return Edges.Num(); }
+	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetPortCount() const { return Ports.Num(); }
+	bool GetSeaEdgeEndpoints(int32 EdgeIndex, FVector2D& OutLonLatA, FVector2D& OutLonLatB, double& OutKm, FString& OutPassage) const;
+	bool GetSeaEdgePolyline(int32 EdgeIndex, TArray<FVector2D>& OutLonLatPts) const;
 
 	// ---- sailing
 	/** Live mode: advance by the 3D ship's motion. SpeedKn through the water, YawDeg = the actor's yaw. */
@@ -109,6 +135,9 @@ public:
 	// ---- state
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") EVoyageState State = EVoyageState::None;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") FVoyageRoute Route;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") TArray<int32> ItineraryPorts;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") TArray<FVoyageRoute> Legs;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 CurrentLeg = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lon = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lat = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double HeadingDeg = 0.0;
@@ -122,6 +151,17 @@ public:
 	UPROPERTY(BlueprintReadWrite, Category = "Voyage") float SkipThreshold = 10.f;
 	/** Skip mode drops back to x1 this far (km) from the arrival port. */
 	UPROPERTY(BlueprintReadWrite, Category = "Voyage") double ApproachKm = 20.0;
+
+	// ---- per-leg telemetry & open-sea fuel persistence (Phase 17)
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double PlannedLegHours = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegMaxWindKn = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegMaxWaveM = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bLegHadStorm = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bLegHadFog = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegComfortSum = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegComfortWeight = 0.0;
+	UPROPERTY(BlueprintReadWrite, Category = "Voyage") float SavedFuelPct = 100.f;
+	void ResetLegTelemetry();
 
 	/** Open-sea re-centring (Phase 16e): the "real" sea position of a world point is world + origin.
 	 *  FFT origin in metres, kept modulo 36 km (a whole number of every FFT patch: 1000, 180 and 32 m) so floats stay exact;

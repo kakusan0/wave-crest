@@ -1,4 +1,6 @@
 ﻿#include "ShipVoyageComponent.h"
+#include "ShipHarbourComponent.h"
+#include "ShipAutopilotComponent.h"
 #include "VoyageSubsystem.h"
 #include "VoyageWeatherSubsystem.h"
 #include "SeaStateDirector.h"
@@ -75,6 +77,12 @@ UShipVoyageComponent::UShipVoyageComponent()
 void UShipVoyageComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	if (const AActor* S = GetOwner())
+	{
+		DepartStartLoc = S->GetActorLocation();
+		DepartStartYaw = S->GetActorRotation().Yaw;
+		bHasDepartStart = true;
+	}
 	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
 	{
 		Banner = CreateWidget<UVoyageBannerWidget>(PC, UVoyageBannerWidget::StaticClass());
@@ -115,6 +123,236 @@ void UShipVoyageComponent::SetShipNum(const TCHAR* Name, float Value)
 	void* V = P->ContainerPtrToValuePtr<void>(S);
 	if (P->IsFloatingPoint()) { P->SetFloatingPointPropertyValue(V, Value); }
 	else { P->SetIntPropertyValue(V, int64(FMath::RoundToInt(Value))); }
+}
+
+bool UShipVoyageComponent::ShipBool(const TCHAR* Name, bool Default) const
+{
+	const AActor* S = GetOwner();
+	const FBoolProperty* P = S ? CastField<FBoolProperty>(S->GetClass()->FindPropertyByName(Name)) : nullptr;
+	return P ? P->GetPropertyValue_InContainer(S) : Default;
+}
+
+void UShipVoyageComponent::SetShipBool(const TCHAR* Name, bool Value)
+{
+	AActor* S = GetOwner();
+	FBoolProperty* P = S ? CastField<FBoolProperty>(S->GetClass()->FindPropertyByName(Name)) : nullptr;
+	if (P)
+	{
+		P->SetPropertyValue_InContainer(S, Value);
+	}
+}
+
+void UShipVoyageComponent::ResetShipForDeparture()
+{
+	AActor* S = GetOwner();
+	if (!S)
+	{
+		return;
+	}
+	if (UShipAutopilotComponent* AP = S->FindComponentByClass<UShipAutopilotComponent>())
+	{
+		AP->AllOff();
+		AP->bAutoDockUsed = false;
+		AP->RewardMul = 1.1f;
+	}
+	SetShipNum(TEXT("MissionState"), 0.f);
+	SetShipBool(TEXT("Rewarded"), false);
+	SetShipBool(TEXT("RewardDue"), false);
+	SetShipNum(TEXT("NextGate"), 0.f);
+	SetShipNum(TEXT("Fuel"), 100.f);
+	SetShipNum(TEXT("Comfort"), 100.f);
+	SetShipNum(TEXT("CurrentSpeed"), 0.f);
+	SetShipNum(TEXT("SpeedKnots"), 0.f);
+	SetShipNum(TEXT("OrderL"), 2.f);
+	SetShipNum(TEXT("OrderR"), 2.f);
+	SetShipNum(TEXT("ExecL"), 2.f);
+	SetShipNum(TEXT("ExecR"), 2.f);
+	SetShipNum(TEXT("RpmL"), 0.f);
+	SetShipNum(TEXT("RpmR"), 0.f);
+	SetShipNum(TEXT("YawRate"), 0.f);
+	SetShipNum(TEXT("OrderRudder"), 0.f);
+	SetShipNum(TEXT("ExecRudder"), 0.f);
+	SetShipNum(TEXT("RudderAngle"), 0.f);
+	SetShipNum(TEXT("RudderInput"), 0.f);
+	SetShipNum(TEXT("ThrusterInput"), 0.f);
+	FuelAtSea = 100.f;
+	LastAlongKm = 0.0;
+	bLowFuelWarned = false;
+	bEmptyFuelWarned = false;
+	bWasSkipping = false;
+
+	ShowHarbour(true);
+	if (bHasDepartStart)
+	{
+		// Teleport directly without wake-texel rounding so the hull never clips the quay wall
+		S->SetActorLocationAndRotation(DepartStartLoc, FRotator(0.f, DepartStartYaw, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	if (UShipHarbourComponent* Harbour = S->FindComponentByClass<UShipHarbourComponent>())
+	{
+		Harbour->ResetForNextLeg();
+	}
+}
+
+bool UShipVoyageComponent::IsSkipping() const
+{
+	if (Stage != EVoyageStage::OpenSea)
+	{
+		return false;
+	}
+	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	return V && V->State == EVoyageState::AtSea && V->GetWarp() >= V->SkipThreshold;
+}
+
+bool UShipVoyageComponent::EvaluateCurrentLeg(VoyageMath::FLegEvaluation& OutEval, FString& OutSummary) const
+{
+	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V || !V->Route.IsValid())
+	{
+		return false;
+	}
+	VoyageMath::FLegMetrics M;
+	M.DistanceKm = V->Route.TotalKm;
+	M.PlannedHours = V->PlannedLegHours > 0.0
+		? V->PlannedLegHours
+		: (V->Route.TotalKm / (FMath::Max(V->CruiseKn, 1.0) * VoyageMath::kKmPerNm));
+	M.ActualHours = FMath::Max(0.0, (V->UtcNow - V->UtcDeparted).GetTotalHours());
+	M.MaxWindKn = V->LegMaxWindKn;
+	M.MaxWaveM = V->LegMaxWaveM;
+	M.bHadStorm = V->bLegHadStorm;
+	M.bHadFog = V->bLegHadFog;
+	M.AvgComfort = V->LegComfortWeight > 1e-6
+		? (V->LegComfortSum / V->LegComfortWeight)
+		: double(ShipNum(TEXT("Comfort"), 100.f));
+
+	OutEval = VoyageMath::EvaluateLeg(M);
+
+	const FString FromName = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("?");
+	const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("?");
+	const double EtaDiffH = M.ActualHours - M.PlannedHours;
+	const TCHAR* EtaLabel = FMath::Abs(EtaDiffH) < 0.5 ? TEXT("ほぼ定刻") : (EtaDiffH > 0.0 ? TEXT("遅れ") : TEXT("早着"));
+	FString WxDesc = FString::Printf(TEXT("最大風 %.0f kn・波 %.1f m"), M.MaxWindKn, M.MaxWaveM);
+	if (M.bHadStorm) { WxDesc += TEXT("（嵐）"); }
+	else if (M.bHadFog) { WxDesc += TEXT("（霧）"); }
+	const TCHAR* StarStr = OutEval.Stars >= 3 ? TEXT("★★★") : (OutEval.Stars == 2 ? TEXT("★★") : TEXT("★"));
+	const FString LegTag = V->Legs.Num() > 1
+		? FString::Printf(TEXT("区間 %d/%d "), V->CurrentLeg + 1, V->Legs.Num())
+		: FString();
+
+	OutSummary = FString::Printf(
+		TEXT("%s%s → %s（%.0f 海里） %s  ETA %s %.1f h  %s  快適度 %.0f%% → 航海倍率 ×%.2f"),
+		*LegTag, *FromName, *ToName, M.DistanceKm / VoyageMath::kKmPerNm, StarStr,
+		EtaLabel, FMath::Abs(EtaDiffH), *WxDesc, M.AvgComfort, OutEval.CombinedRewardMul);
+	return true;
+}
+
+void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyageSubsystem* V)
+{
+	if (!V || DeltaTime <= 0.f)
+	{
+		return;
+	}
+	const bool bSkip = V->GetWarp() >= V->SkipThreshold;
+	const double AlongDeltaKm = FMath::Max(0.0, V->AlongKm - LastAlongKm);
+	LastAlongKm = V->AlongKm;
+
+	// Live mode measures actual ship speed through water; Skip mode uses distance progressed along the route
+	const double LiveSpeedKn = FMath::Max(0.0, double(ShipNum(TEXT("SpeedKnots"), 0.f)));
+	const double DistNm = bSkip
+		? (AlongDeltaKm / VoyageMath::kKmPerNm)
+		: (LiveSpeedKn * double(DeltaTime) / 3600.0);
+	const double SpeedKn = bSkip
+		? FMath::Max(1.0, V->CruiseKn)
+		: LiveSpeedKn;
+
+	const double EngineFuelFactor = FMath::Clamp(
+		double(ShipNum(TEXT("FuelUsePerMin"), BaseFuelUsePerMin)) / FMath::Max(double(BaseFuelUsePerMin), 0.1),
+		0.25, 3.0);
+	const double BurnPct = VoyageMath::ComputeOpenSeaFuelBurnPct(
+		DistNm, SpeedKn, VoyageMath::kDefaultRefCruiseKn, FullTankRangeNm, EngineFuelFactor);
+
+	FuelAtSea = FMath::Clamp(FuelAtSea - float(BurnPct), 0.f, 100.f);
+	SetShipNum(TEXT("Fuel"), FuelAtSea);
+	V->SavedFuelPct = FuelAtSea;
+
+	if (FuelAtSea <= 0.f && !bEmptyFuelWarned)
+	{
+		bEmptyFuelWarned = true;
+		bLowFuelWarned = true;
+		Notice = TEXT("警告：燃料が 0% になりました。非常低速（46%）で航行します。最寄りの寄港地で補給してください");
+		NoticeTime = 12.f;
+	}
+	else if (FuelAtSea <= 15.f && !bLowFuelWarned)
+	{
+		bLowFuelWarned = true;
+		Notice = TEXT("注意：燃料残り 15% 以下（速度上限 79%）。寄港地に着岸すると満タン補給されます");
+		NoticeTime = 10.f;
+	}
+
+	// Per-leg telemetry: worst weather and time-weighted passenger comfort
+	if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
+	{
+		if (WS->Now.bValid)
+		{
+			V->LegMaxWindKn = FMath::Max(V->LegMaxWindKn, double(WS->Now.WindKn));
+			V->LegMaxWaveM = FMath::Max(V->LegMaxWaveM, double(WS->Now.WaveHeightM));
+			if (WS->Now.WindKn >= 34.f || WS->Now.WaveHeightM >= 4.f || WS->Now.WeatherCode >= 95)
+			{
+				V->bLegHadStorm = true;
+			}
+			if (WS->Now.VisibilityM > 0.f && WS->Now.VisibilityM <= 2000.f)
+			{
+				V->bLegHadFog = true;
+			}
+		}
+	}
+	const double Comfort = FMath::Clamp(double(ShipNum(TEXT("Comfort"), 100.f)), 0.0, 100.0);
+	const double Weight = double(DeltaTime) * double(FMath::Max(1.f, V->GetWarp()));
+	V->LegComfortSum += Comfort * Weight;
+	V->LegComfortWeight += Weight;
+}
+
+void UShipVoyageComponent::UpdateSkipSteering(float DeltaTime, UVoyageSubsystem* V)
+{
+	AActor* S = GetOwner();
+	if (!S || !V || DeltaTime <= 0.f)
+	{
+		return;
+	}
+	if (!bWasSkipping)
+	{
+		if (UShipAutopilotComponent* AP = S->FindComponentByClass<UShipAutopilotComponent>())
+		{
+			AP->AllOff();
+		}
+		bWasSkipping = true;
+	}
+
+	FRotator Rot = S->GetActorRotation();
+	const double NextYaw = VoyageMath::ComputeSkipYawDeg(
+		double(Rot.Yaw), V->HeadingDeg, double(DeltaTime), double(SkipMaxTurnDegPerSec));
+	Rot.Yaw = float(NextYaw);
+	S->SetActorRotation(Rot, ETeleportType::None);
+
+	// Zero manual/autopilot steering inputs so the ship tracks the route cleanly without fighting BP rudder physics
+	SetShipNum(TEXT("YawRate"), 0.f);
+	SetShipNum(TEXT("RudderInput"), 0.f);
+	SetShipNum(TEXT("OrderRudder"), 0.f);
+	SetShipNum(TEXT("ExecRudder"), 0.f);
+	SetShipNum(TEXT("RudderAngle"), 0.f);
+	SetShipNum(TEXT("ThrusterInput"), 0.f);
+
+	const float MaxKn = FMath::Max(8.f, ShipNum(TEXT("MaxSpeedKnots"), 22.f));
+	const float FuelCap = FuelAtSea <= 0.f ? 0.46f : (FuelAtSea <= 15.f ? 0.79f : 1.f);
+	const float TargetKn = FMath::Clamp(
+		float(V->CruiseKn > 1.0 ? V->CruiseKn : double(SkipCruiseKn)),
+		4.f, MaxKn * FuelCap);
+	const float CruiseOrder = (TargetKn >= MaxKn * 0.75f) ? 5.f : 4.f;
+	SetShipNum(TEXT("OrderL"), CruiseOrder);
+	SetShipNum(TEXT("OrderR"), CruiseOrder);
+	SetShipNum(TEXT("ExecL"), CruiseOrder);
+	SetShipNum(TEXT("ExecR"), CruiseOrder);
+	SetShipNum(TEXT("SpeedKnots"), TargetKn);
+	SetShipNum(TEXT("CurrentSpeed"), TargetKn * 51.444f);
 }
 
 void UShipVoyageComponent::ShowHarbour(bool bShow)
@@ -179,7 +417,12 @@ void UShipVoyageComponent::GoToSea()
 	ShowHarbour(false);
 	const float Yaw = float(V->HeadingDeg);
 	MoveShip(SeaCentre, &Yaw);
-	FuelAtSea = ShipNum(TEXT("Fuel"), 100.f);
+	FuelAtSea = FMath::Clamp(ShipNum(TEXT("Fuel"), 100.f), 0.f, 100.f);
+	V->SavedFuelPct = FuelAtSea;
+	LastAlongKm = V->AlongKm;
+	bLowFuelWarned = FuelAtSea <= 15.f;
+	bEmptyFuelWarned = FuelAtSea <= 0.f;
+	bWasSkipping = false;
 	Stage = EVoyageStage::OpenSea;
 	Notice = FString::Printf(TEXT("外洋に出ました。針路 %03.0f° で %s へ（O：世界地図・早送り）"), V->HeadingDeg, *V->GetPorts()[V->Route.ToPort].Name);
 	NoticeTime = 10.f;
@@ -189,12 +432,24 @@ void UShipVoyageComponent::EnterHarbour()
 {
 	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	V->SetWarp(1.f);
+	bWasSkipping = false;
 	ShowHarbour(true);
 	const float Yaw = 0.f;   // +X: in through the gates
 	MoveShip(ArrivalStart, &Yaw);
 	SetShipNum(TEXT("NextGate"), 0.f);
+	SetShipBool(TEXT("Rewarded"), false);
+	SetShipBool(TEXT("RewardDue"), false);
 	Stage = EVoyageStage::Arriving;
-	Notice = FString::Printf(TEXT("%s に入港します。3 つのゲートを通って、北東ターミナルに着岸してください"), *V->GetPorts()[V->Route.ToPort].Name);
+	const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+	if (V->HasNextLeg())
+	{
+		Notice = FString::Printf(TEXT("寄港地 %s に入港します（第 %d/%d 区間）。3 つのゲートを通って、北東ターミナルに着岸してください"),
+			*ToName, V->CurrentLeg + 1, FMath::Max(1, V->Legs.Num()));
+	}
+	else
+	{
+		Notice = FString::Printf(TEXT("%s に入港します。3 つのゲートを通って、北東ターミナルに着岸してください"), *ToName);
+	}
 	NoticeTime = 12.f;
 }
 
@@ -214,6 +469,10 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	case EVoyageStage::Done:
 		if (V->State == EVoyageState::Planned)
 		{
+			if (Stage == EVoyageStage::Done && FMath::RoundToInt(ShipNum(TEXT("MissionState"), 0.f)) == 2)
+			{
+				ResetShipForDeparture();
+			}
 			Stage = EVoyageStage::Leaving;
 		}
 		else if (V->State == EVoyageState::AtSea && Stage == EVoyageStage::Off)
@@ -222,10 +481,24 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			ShowHarbour(false);
 			const float Yaw = float(V->HeadingDeg);
 			MoveShip(SeaCentre, &Yaw);
-			FuelAtSea = ShipNum(TEXT("Fuel"), 100.f);
+			FuelAtSea = FMath::Clamp(V->SavedFuelPct, 0.f, 100.f);
+			SetShipNum(TEXT("Fuel"), FuelAtSea);
 			SetShipNum(TEXT("MissionState"), 1.f);
+			LastAlongKm = V->AlongKm;
+			bLowFuelWarned = FuelAtSea <= 15.f;
+			bEmptyFuelWarned = FuelAtSea <= 0.f;
+			bWasSkipping = false;
 			Stage = EVoyageStage::OpenSea;
-			Notice = FString::Printf(TEXT("航海を再開しました：%s へ 残り %.0f 海里"), *V->GetPorts()[V->Route.ToPort].Name, V->RemainingKm() / 1.852);
+			const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+			if (V->Legs.Num() > 1)
+			{
+				Notice = FString::Printf(TEXT("航海を再開しました（第 %d/%d 区間）：%s へ 残り %.0f 海里"),
+					V->CurrentLeg + 1, V->Legs.Num(), *ToName, V->RemainingKm() / 1.852);
+			}
+			else
+			{
+				Notice = FString::Printf(TEXT("航海を再開しました：%s へ 残り %.0f 海里"), *ToName, V->RemainingKm() / 1.852);
+			}
 			NoticeTime = 10.f;
 		}
 		break;
@@ -243,19 +516,25 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		if (V->State != EVoyageState::AtSea && V->State != EVoyageState::Arrived)
 		{
+			bWasSkipping = false;
 			ShowHarbour(true);
 			Stage = EVoyageStage::Off;
 			break;
 		}
 		if (V->GetWarp() < V->SkipThreshold)
 		{
+			bWasSkipping = false;
 			V->IntegrateLive(DeltaTime, ShipNum(TEXT("SpeedKnots"), 0.f), float(S->GetActorRotation().Yaw));
 		}
+		else
+		{
+			UpdateSkipSteering(DeltaTime, V);
+		}
+		UpdateOpenSeaTelemetryAndFuel(DeltaTime, V);
 		if (FVector2D(Loc.X - SeaCentre.X, Loc.Y - SeaCentre.Y).Size() > RecentreCm)
 		{
 			MoveShip(SeaCentre, nullptr);
 		}
-		SetShipNum(TEXT("Fuel"), FMath::Max(ShipNum(TEXT("Fuel"), 100.f), FuelAtSea));
 		if (V->RemainingKm() < ArriveKm || V->State == EVoyageState::Arrived)
 		{
 			EnterHarbour();
@@ -263,15 +542,84 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		break;
 	}
 	case EVoyageStage::Arriving:
+		if (V->State == EVoyageState::None)
+		{
+			Stage = EVoyageStage::Off;
+			break;
+		}
 		if (FMath::RoundToInt(ShipNum(TEXT("MissionState"), 0.f)) == 2)
 		{
-			V->State = EVoyageState::Arrived;
-			V->ClearSavedVoyage();
-			Stage = EVoyageStage::Done;
-			const double Days = (V->UtcNow - V->UtcDeparted).GetTotalDays();
-			Notice = FString::Printf(TEXT("航海完了：%s → %s  %.0f 海里・%.1f 日"), *V->GetPorts()[V->Route.FromPort].Name,
-				*V->GetPorts()[V->Route.ToPort].Name, V->Route.TotalKm / 1.852, Days);
-			NoticeTime = 30.f;
+			if (V->HasNextLeg())
+			{
+				PortCallPortName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+				PortCallCompletedLeg = V->CurrentLeg + 1;
+				PortCallTotalLegs = FMath::Max(1, V->Legs.Num());
+				PortCallTimer = PortCallPauseSec;
+				RewardWaitTimer = 0.f;
+				bPortCallAdvanced = false;
+				Stage = EVoyageStage::PortCall;
+				Notice = FString::Printf(TEXT("寄港地 %s に着岸しました（第 %d/%d 区間完了）。小計報酬を精算中…"),
+					*PortCallPortName, PortCallCompletedLeg, PortCallTotalLegs);
+				NoticeTime = PortCallPauseSec + 4.f;
+			}
+			else
+			{
+				V->State = EVoyageState::Arrived;
+				V->ClearSavedVoyage();
+				Stage = EVoyageStage::Done;
+				const double Days = (V->UtcNow - V->UtcDeparted).GetTotalDays();
+				const double TotalKm = V->Legs.Num() > 1 ? V->TotalItineraryKm() : V->Route.TotalKm;
+				const int32 StartPort = (V->ItineraryPorts.Num() >= 2) ? V->ItineraryPorts[0] : V->Route.FromPort;
+				const FString FromName = V->GetPorts().IsValidIndex(StartPort) ? V->GetPorts()[StartPort].Name : TEXT("");
+				const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+				Notice = FString::Printf(TEXT("航海完了：%s → %s  %.0f 海里・%.1f 日"), *FromName, *ToName, TotalKm / 1.852, Days);
+				NoticeTime = 30.f;
+			}
+		}
+		break;
+	case EVoyageStage::PortCall:
+		if (V->State == EVoyageState::None)
+		{
+			Stage = EVoyageStage::Off;
+			break;
+		}
+		if (!bPortCallAdvanced)
+		{
+			RewardWaitTimer += DeltaTime;
+			if (ShipBool(TEXT("Rewarded"), false) || RewardWaitTimer >= 1.5f)
+			{
+				SetShipNum(TEXT("Fuel"), 100.f);
+				FuelAtSea = 100.f;
+				V->SavedFuelPct = 100.f;
+				bLowFuelWarned = false;
+				bEmptyFuelWarned = false;
+				if (V->AdvanceToNextLeg())
+				{
+					V->SaveVoyage();
+				}
+				bPortCallAdvanced = true;
+				const FString NextTo = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+				Notice = FString::Printf(TEXT("寄港地 %s：小計報酬を受領・燃料を満タン補給しました。次は %s へ出港します（F で機関室）"),
+					*PortCallPortName, *NextTo);
+				NoticeTime = PortCallPauseSec + 4.f;
+			}
+		}
+		else
+		{
+			if (!ShipBool(TEXT("InWorkshop"), false))
+			{
+				PortCallTimer -= DeltaTime;
+			}
+			if (PortCallTimer <= 0.f)
+			{
+				ResetShipForDeparture();
+				Stage = EVoyageStage::Leaving;
+				const FString FromName = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("");
+				const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+				Notice = FString::Printf(TEXT("第 %d/%d 区間：%s → %s（%.0f 海里）  Space で出港してください"),
+					V->CurrentLeg + 1, FMath::Max(1, V->Legs.Num()), *FromName, *ToName, V->Route.TotalKm / 1.852);
+				NoticeTime = 15.f;
+			}
 		}
 		break;
 	}
@@ -292,16 +640,25 @@ void UShipVoyageComponent::UpdateBanner()
 	}
 	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	FString L1, L2;
-	if (V && V->Route.IsValid() && Stage != EVoyageStage::Off)
+	if (V && V->Route.IsValid() && Stage != EVoyageStage::Off &&
+		V->GetPorts().IsValidIndex(V->Route.FromPort) && V->GetPorts().IsValidIndex(V->Route.ToPort))
 	{
-		const FString From = V->GetPorts()[V->Route.FromPort].Name, To = V->GetPorts()[V->Route.ToPort].Name;
-		if (Stage == EVoyageStage::Leaving)
+		const FString From = V->GetPorts()[V->Route.FromPort].Name;
+		const FString To = V->GetPorts()[V->Route.ToPort].Name;
+		const FString LegTag = V->Legs.Num() > 1 ? FString::Printf(TEXT("[%d/%d] "), V->CurrentLeg + 1, V->Legs.Num()) : FString();
+		if (Stage == EVoyageStage::PortCall)
 		{
-			L1 = FString::Printf(TEXT("航海：%s → %s（%.0f 海里）  港を出ると外洋へ"), *From, *To, V->Route.TotalKm / 1.852);
+			L1 = FString::Printf(TEXT("寄港中：%s（%d/%d 区間完了）  次の目的地：%s（%.0f 海里）"),
+				*PortCallPortName, PortCallCompletedLeg, PortCallTotalLegs, *To, V->Route.TotalKm / 1.852);
+		}
+		else if (Stage == EVoyageStage::Leaving)
+		{
+			L1 = FString::Printf(TEXT("航海 %s%s → %s（%.0f 海里）  港を出ると外洋へ"), *LegTag, *From, *To, V->Route.TotalKm / 1.852);
 		}
 		else
 		{
-			L1 = FString::Printf(TEXT("%s → %s  残り %.0f 海里  %.2f°%s %.2f°%s  UTC %s  早送り ×%.0f"), *From, *To, V->RemainingKm() / 1.852,
+			L1 = FString::Printf(TEXT("%s%s → %s  残り %.0f 海里  %.2f°%s %.2f°%s  UTC %s  早送り ×%.0f"),
+				*LegTag, *From, *To, V->RemainingKm() / 1.852,
 				FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"),
 				*V->UtcNow.ToString(TEXT("%m/%d %H:%M")), V->GetWarp());
 		}

@@ -300,10 +300,11 @@ void UVoyageWeatherSubsystem::Tick(float DeltaTime)
 			Fft->ClearExternalSea();   // back to the Y presets
 		}
 		LastPlan = INDEX_NONE;
+		RouteKey.Reset();
 		return;
 	}
-	// (re)fetch: a new route, an hour old, or the ship far from every point
-	const int32 Key = V->Route.FromPort * 100000 + V->Route.ToPort;
+	// (re)fetch: a new route/leg, an hour old, or the ship far from every point
+	const FString Key = FString::Printf(TEXT("%d:%d:%d:%d"), V->CurrentLeg, V->Route.FromPort, V->Route.ToPort, V->ItineraryPorts.Num());
 	bool bNeed = Key != RouteKey || (FDateTime::UtcNow() - FetchedAt).GetTotalMinutes() > 60.0;
 	if (!bNeed && Data.Num())
 	{

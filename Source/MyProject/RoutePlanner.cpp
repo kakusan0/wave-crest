@@ -744,6 +744,35 @@ void ARoutePlanner::NoteStart(bool bTried, bool bBegan)
 
 void ARoutePlanner::FinishVoyage()
 {
+	if (Ship)
+	{
+		if (const UShipVoyageComponent* VC = Ship->FindComponentByClass<UShipVoyageComponent>())
+		{
+			if (VC->Stage == EVoyageStage::Arriving)
+			{
+				VoyageMath::FLegEvaluation Eval;
+				FString Summary;
+				if (VC->EvaluateCurrentLeg(Eval, Summary))
+				{
+					if (FNumericProperty* P = CastField<FNumericProperty>(Ship->GetClass()->FindPropertyByName(TEXT("VoyageRewardMul"))))
+					{
+						void* Ptr = P->ContainerPtrToValuePtr<void>(Ship);
+						if (P->IsFloatingPoint())
+						{
+							P->SetFloatingPointPropertyValue(Ptr, Eval.CombinedRewardMul);
+						}
+						else
+						{
+							P->SetIntPropertyValue(Ptr, int64(FMath::RoundToInt(Eval.CombinedRewardMul)));
+						}
+					}
+					RouteBonus = 1.f;
+					ResultText = Summary;
+					return;
+				}
+			}
+		}
+	}
 	const float Elapsed = GetWorld()->GetTimeSeconds() - StartTime;
 	const float Err = Elapsed - TotalTimeS;
 	RouteBonus = FMath::Max(0.8f, 1.f + (FMath::Abs(Err) < 60.f ? 0.1f : 0.f) - 0.05f * IgnoredCautions);

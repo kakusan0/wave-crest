@@ -1,4 +1,5 @@
 ﻿#include "VoyageSubsystem.h"
+#include "VoyageMath.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -105,18 +106,46 @@ void UVoyageSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		Nodes.Num(), Edges.Num(), Ports.Num(), (FPlatformTime::Seconds() - T0) * 1000.0);
 	UtcNow = FDateTime::UtcNow();
 	RegisterCommands();
-	// a voyage left at sea earlier: remember it, the player resumes it from the world map (R)
+	// a voyage left at sea (or at an intermediate port call) earlier: remember it, the player resumes it from the world map (R)
 	if (bLoaded)
 	{
 		if (const UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("Voyage"), 0)))
 		{
-			if (S->State == EVoyageState::AtSea && Ports.IsValidIndex(S->FromPort) && Ports.IsValidIndex(S->ToPort))
+			const bool bResumable = (S->State == EVoyageState::AtSea) || (S->State == EVoyageState::Planned && S->CurrentLeg > 0);
+			if (bResumable)
 			{
-				bHasSaved = true;
-				FVoyageRoute R;
-				const double Total = PlanRoute(S->FromPort, S->ToPort, R) ? R.TotalKm : 0.0;
-				SavedText = FString::Printf(TEXT("%s → %s  残り %.0f 海里（UTC %s）"), *Ports[S->FromPort].Name, *Ports[S->ToPort].Name,
-					FMath::Max(0.0, Total - S->AlongKm) / 1.852, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
+				TArray<int32> SavedPorts = S->ItineraryPorts.Num() >= 2
+					? S->ItineraryPorts
+					: TArray<int32>({ S->FromPort, S->ToPort });
+				bool bPortsValid = SavedPorts.Num() >= 2 && SavedPorts.Num() <= VoyageMath::kMaxItineraryPorts;
+				for (int32 Pid : SavedPorts)
+				{
+					bPortsValid = bPortsValid && Ports.IsValidIndex(Pid);
+				}
+				TArray<FVoyageRoute> SavedLegs;
+				double SavedTotalKm = 0.0;
+				if (bPortsValid && PlanItinerary(SavedPorts, SavedLegs, SavedTotalKm) && SavedLegs.Num() > 0)
+				{
+					bHasSaved = true;
+					const int32 LegIdx = FMath::Clamp(S->CurrentLeg, 0, SavedLegs.Num() - 1);
+					double RemKm = FMath::Max(0.0, SavedLegs[LegIdx].TotalKm - S->AlongKm);
+					for (int32 k = LegIdx + 1; k < SavedLegs.Num(); ++k)
+					{
+						RemKm += SavedLegs[k].TotalKm;
+					}
+					if (SavedPorts.Num() > 2)
+					{
+						SavedText = FString::Printf(TEXT("%s → … → %s（区間 %d/%d）  残り %.0f 海里（UTC %s）"),
+							*Ports[SavedPorts[0]].Name, *Ports[SavedPorts.Last()].Name,
+							LegIdx + 1, SavedLegs.Num(), RemKm / KmPerNm, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
+					}
+					else
+					{
+						SavedText = FString::Printf(TEXT("%s → %s  残り %.0f 海里（UTC %s）"),
+							*Ports[SavedPorts[0]].Name, *Ports[SavedPorts[1]].Name,
+							RemKm / KmPerNm, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
+					}
+				}
 			}
 		}
 	}
@@ -129,7 +158,7 @@ bool UVoyageSubsystem::ResumeSavedVoyage()
 		return false;
 	}
 	bHasSaved = false;
-	return State == EVoyageState::AtSea;
+	return State == EVoyageState::AtSea || (State == EVoyageState::Planned && CurrentLeg > 0);
 }
 
 void UVoyageSubsystem::ClearSavedVoyage()
@@ -140,7 +169,7 @@ void UVoyageSubsystem::ClearSavedVoyage()
 
 void UVoyageSubsystem::Deinitialize()
 {
-	if (State == EVoyageState::AtSea)
+	if (State == EVoyageState::AtSea || (State == EVoyageState::Planned && CurrentLeg > 0))
 	{
 		SaveVoyage();
 	}
@@ -356,14 +385,61 @@ bool UVoyageSubsystem::PlanRoute(int32 FromPort, int32 ToPort, FVoyageRoute& Out
 	return true;
 }
 
-bool UVoyageSubsystem::SetVoyage(int32 FromPort, int32 ToPort)
+void UVoyageSubsystem::ResetLegTelemetry()
 {
-	FVoyageRoute R;
-	if (!PlanRoute(FromPort, ToPort, R))
+	LegMaxWindKn = 0.0;
+	LegMaxWaveM = 0.0;
+	bLegHadStorm = false;
+	bLegHadFog = false;
+	LegComfortSum = 0.0;
+	LegComfortWeight = 0.0;
+	PlannedLegHours = Route.IsValid() ? (Route.TotalKm / (FMath::Max(CruiseKn, 1.0) * KmPerNm)) : 0.0;
+}
+
+bool UVoyageSubsystem::PlanItinerary(const TArray<int32>& PortIndices, TArray<FVoyageRoute>& OutLegs, double& OutTotalKm) const
+{
+	OutLegs.Reset();
+	OutTotalKm = 0.0;
+	if (!bLoaded || PortIndices.Num() < 2 || PortIndices.Num() > VoyageMath::kMaxItineraryPorts)
 	{
 		return false;
 	}
-	Route = MoveTemp(R);
+	OutLegs.Reserve(PortIndices.Num() - 1);
+	for (int32 i = 0; i + 1 < PortIndices.Num(); ++i)
+	{
+		const int32 A = PortIndices[i];
+		const int32 B = PortIndices[i + 1];
+		if (A == B)
+		{
+			OutLegs.Reset();
+			OutTotalKm = 0.0;
+			return false;
+		}
+		FVoyageRoute Leg;
+		if (!PlanRoute(A, B, Leg))
+		{
+			OutLegs.Reset();
+			OutTotalKm = 0.0;
+			return false;
+		}
+		OutTotalKm += Leg.TotalKm;
+		OutLegs.Add(MoveTemp(Leg));
+	}
+	return true;
+}
+
+bool UVoyageSubsystem::SetItinerary(const TArray<int32>& PortIndices)
+{
+	TArray<FVoyageRoute> NewLegs;
+	double TotalKm = 0.0;
+	if (!PlanItinerary(PortIndices, NewLegs, TotalKm) || NewLegs.Num() == 0)
+	{
+		return false;
+	}
+	ItineraryPorts = PortIndices;
+	Legs = MoveTemp(NewLegs);
+	CurrentLeg = 0;
+	Route = Legs[0];
 	State = EVoyageState::Planned;
 	if (bHasSaved)
 	{
@@ -375,7 +451,103 @@ bool UVoyageSubsystem::SetVoyage(int32 FromPort, int32 ToPort)
 	HeadingDeg = InitialBearingDeg(Lon, Lat, Route.Points[1].X, Route.Points[1].Y);
 	UtcNow = FDateTime::UtcNow();
 	Warp = 1.f;
+	SavedFuelPct = 100.f;
+	ResetLegTelemetry();
 	return true;
+}
+
+bool UVoyageSubsystem::SetVoyage(int32 FromPort, int32 ToPort)
+{
+	return SetItinerary({ FromPort, ToPort });
+}
+
+bool UVoyageSubsystem::HasNextLeg() const
+{
+	return Legs.Num() > 0 && CurrentLeg >= 0 && CurrentLeg + 1 < Legs.Num();
+}
+
+bool UVoyageSubsystem::AdvanceToNextLeg()
+{
+	if (!HasNextLeg())
+	{
+		return false;
+	}
+	++CurrentLeg;
+	Route = Legs[CurrentLeg];
+	State = EVoyageState::Planned;
+	AlongKm = 0.0;
+	Lon = Route.Points[0].X;
+	Lat = Route.Points[0].Y;
+	HeadingDeg = InitialBearingDeg(Lon, Lat, Route.Points[1].X, Route.Points[1].Y);
+	Warp = 1.f;
+	ResetLegTelemetry();
+	return true;
+}
+
+double UVoyageSubsystem::TotalItineraryKm() const
+{
+	if (Legs.Num() == 0)
+	{
+		return Route.TotalKm;
+	}
+	double Sum = 0.0;
+	for (const FVoyageRoute& L : Legs)
+	{
+		Sum += L.TotalKm;
+	}
+	return Sum;
+}
+
+double UVoyageSubsystem::ItineraryRemainingKm() const
+{
+	if (Legs.Num() == 0)
+	{
+		return RemainingKm();
+	}
+	double Rem = RemainingKm();
+	for (int32 k = FMath::Max(0, CurrentLeg + 1); k < Legs.Num(); ++k)
+	{
+		Rem += Legs[k].TotalKm;
+	}
+	return Rem;
+}
+
+bool UVoyageSubsystem::GetSeaEdgeEndpoints(int32 EdgeIndex, FVector2D& OutLonLatA, FVector2D& OutLonLatB, double& OutKm, FString& OutPassage) const
+{
+	if (!Edges.IsValidIndex(EdgeIndex))
+	{
+		return false;
+	}
+	const FEdge& E = Edges[EdgeIndex];
+	if (!Nodes.IsValidIndex(E.A) || !Nodes.IsValidIndex(E.B))
+	{
+		return false;
+	}
+	OutLonLatA = Nodes[E.A];
+	OutLonLatB = Nodes[E.B];
+	OutKm = double(E.Km);
+	OutPassage = (E.Pass >= 0 && PassNames.IsValidIndex(E.Pass)) ? PassNames[E.Pass] : FString();
+	return true;
+}
+
+bool UVoyageSubsystem::GetSeaEdgePolyline(int32 EdgeIndex, TArray<FVector2D>& OutLonLatPts) const
+{
+	OutLonLatPts.Reset();
+	if (!Edges.IsValidIndex(EdgeIndex))
+	{
+		return false;
+	}
+	const FEdge& E = Edges[EdgeIndex];
+	if (E.NumPts < 2 || E.FirstPt < 0 || E.FirstPt + E.NumPts > EdgePts.Num())
+	{
+		return false;
+	}
+	OutLonLatPts.Reserve(E.NumPts);
+	for (int32 k = 0; k < E.NumPts; ++k)
+	{
+		OutLonLatPts.Add(EdgePts[E.FirstPt + k]);
+	}
+	return OutLonLatPts.Num() >= 2;
 }
 
 void UVoyageSubsystem::Depart()
@@ -384,6 +556,7 @@ void UVoyageSubsystem::Depart()
 	{
 		State = EVoyageState::AtSea;
 		UtcDeparted = UtcNow;
+		ResetLegTelemetry();
 	}
 }
 
@@ -472,9 +645,14 @@ FString UVoyageSubsystem::StatusString() const
 	double El, Az;
 	GetSun(El, Az);
 	const TCHAR* St = State == EVoyageState::None ? TEXT("none") : State == EVoyageState::Planned ? TEXT("planned") : State == EVoyageState::AtSea ? TEXT("at sea") : TEXT("arrived");
-	const FString Leg = Route.IsValid() ? FString::Printf(TEXT("%s -> %s"), *Ports[Route.FromPort].Name, *Ports[Route.ToPort].Name) : TEXT("-");
-	return FString::Printf(TEXT("[%s] %s  pos %.4f, %.4f  hdg %03.0f  %.1f / %.1f km (%.1f nm left, ETA %.1f h at %.0f kn)  UTC %s  sun el %.1f az %.0f  warp x%.0f"),
-		St, *Leg, Lat, Lon, HeadingDeg, AlongKm, Route.TotalKm, RemainingKm() / KmPerNm, EtaHours(), CruiseKn,
+	const FString Leg = (Route.IsValid() && Ports.IsValidIndex(Route.FromPort) && Ports.IsValidIndex(Route.ToPort))
+		? FString::Printf(TEXT("%s -> %s"), *Ports[Route.FromPort].Name, *Ports[Route.ToPort].Name)
+		: TEXT("-");
+	const FString Multi = Legs.Num() > 1
+		? FString::Printf(TEXT(" (leg %d/%d, total left %.1f nm)"), CurrentLeg + 1, Legs.Num(), ItineraryRemainingKm() / KmPerNm)
+		: FString();
+	return FString::Printf(TEXT("[%s] %s%s  pos %.4f, %.4f  hdg %03.0f  %.1f / %.1f km (%.1f nm left, ETA %.1f h at %.0f kn)  UTC %s  sun el %.1f az %.0f  warp x%.0f"),
+		St, *Leg, *Multi, Lat, Lon, HeadingDeg, AlongKm, Route.TotalKm, RemainingKm() / KmPerNm, EtaHours(), CruiseKn,
 		*UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")), El, Az, Warp);
 }
 
@@ -492,6 +670,16 @@ bool UVoyageSubsystem::SaveVoyage(const FString& Slot)
 	S->UtcNow = UtcNow;
 	S->UtcDeparted = UtcDeparted;
 	S->CruiseKn = CruiseKn;
+	S->ItineraryPorts = ItineraryPorts;
+	S->CurrentLeg = CurrentLeg;
+	S->PlannedLegHours = PlannedLegHours;
+	S->LegMaxWindKn = LegMaxWindKn;
+	S->LegMaxWaveM = LegMaxWaveM;
+	S->bLegHadStorm = bLegHadStorm;
+	S->bLegHadFog = bLegHadFog;
+	S->LegComfortSum = LegComfortSum;
+	S->LegComfortWeight = LegComfortWeight;
+	S->SavedFuelPct = SavedFuelPct;
 	return UGameplayStatics::SaveGameToSlot(S, Slot, 0);
 }
 
@@ -502,9 +690,21 @@ bool UVoyageSubsystem::LoadVoyage(const FString& Slot)
 	{
 		return false;
 	}
-	if (S->State != EVoyageState::None && !SetVoyage(S->FromPort, S->ToPort))
+	if (S->State != EVoyageState::None)
 	{
-		return false;
+		if (S->ItineraryPorts.Num() >= 2)
+		{
+			if (!SetItinerary(S->ItineraryPorts))
+			{
+				return false;
+			}
+			CurrentLeg = FMath::Clamp(S->CurrentLeg, 0, Legs.Num() - 1);
+			Route = Legs[CurrentLeg];
+		}
+		else if (!SetVoyage(S->FromPort, S->ToPort))
+		{
+			return false;
+		}
 	}
 	State = S->State;
 	Lon = S->Lon;
@@ -515,6 +715,16 @@ bool UVoyageSubsystem::LoadVoyage(const FString& Slot)
 	UtcDeparted = S->UtcDeparted;
 	CruiseKn = S->CruiseKn;
 	Warp = 1.f;
+	PlannedLegHours = S->PlannedLegHours > 0.0
+		? S->PlannedLegHours
+		: (Route.IsValid() ? Route.TotalKm / (FMath::Max(CruiseKn, 1.0) * KmPerNm) : 0.0);
+	LegMaxWindKn = S->LegMaxWindKn;
+	LegMaxWaveM = S->LegMaxWaveM;
+	bLegHadStorm = S->bLegHadStorm;
+	bLegHadFog = S->bLegHadFog;
+	LegComfortSum = S->LegComfortSum;
+	LegComfortWeight = S->LegComfortWeight;
+	SavedFuelPct = FMath::Clamp(S->SavedFuelPct, 0.f, 100.f);
 	return true;
 }
 
@@ -542,14 +752,23 @@ void UVoyageSubsystem::RegisterCommands()
 		}
 		UE_LOG(LogVoyage, Log, TEXT("Voyage.Ports: %d"), N);
 	});
-	Add(TEXT("Voyage.Plan"), TEXT("Voyage.Plan <from port> <to port>: plan and set the voyage"), [this](const TArray<FString>& A)
+	Add(TEXT("Voyage.Plan"), TEXT("Voyage.Plan <port1> <port2> [port3..port7]: plan and set the voyage (2..7 ports)"), [this](const TArray<FString>& A)
 	{
-		if (A.Num() < 2) { UE_LOG(LogVoyage, Warning, TEXT("usage: Voyage.Plan <from> <to>")); return; }
-		const int32 F = FindPort(A[0].Replace(TEXT("_"), TEXT(" "))), T = FindPort(A[1].Replace(TEXT("_"), TEXT(" ")));
+		if (A.Num() < 2 || A.Num() > VoyageMath::kMaxItineraryPorts)
+		{
+			UE_LOG(LogVoyage, Warning, TEXT("usage: Voyage.Plan <from> <to> [via...] (2..%d ports)"), VoyageMath::kMaxItineraryPorts);
+			return;
+		}
+		TArray<int32> Ids;
+		Ids.Reserve(A.Num());
+		for (const FString& Arg : A)
+		{
+			Ids.Add(FindPort(Arg.Replace(TEXT("_"), TEXT(" "))));
+		}
 		const double T0 = FPlatformTime::Seconds();
-		const bool bOk = SetVoyage(F, T);
-		UE_LOG(LogVoyage, Log, TEXT("Voyage.Plan %s -> %s: %s (%.1f ms) %d points, %.1f km, passages: %s"), *A[0], *A[1], bOk ? TEXT("ok") : TEXT("FAILED"),
-			(FPlatformTime::Seconds() - T0) * 1000.0, Route.Points.Num(), Route.TotalKm, *FString::Join(Route.Passages, TEXT(",")));
+		const bool bOk = SetItinerary(Ids);
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Plan (%d ports): %s (%.1f ms) %d legs, total %.1f km"), A.Num(), bOk ? TEXT("ok") : TEXT("FAILED"),
+			(FPlatformTime::Seconds() - T0) * 1000.0, Legs.Num(), TotalItineraryKm());
 		if (bOk) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); }
 	});
 	Add(TEXT("Voyage.Depart"), TEXT("Leave port"), [this](const TArray<FString>&) { Depart(); UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
@@ -569,7 +788,7 @@ void UVoyageSubsystem::RegisterCommands()
 	{
 		UE_LOG(LogVoyage, Log, TEXT("Voyage.Load %d %s"), LoadVoyage() ? 1 : 0, *StatusString());
 	});
-	Add(TEXT("Voyage.SelfTest"), TEXT("Check the maths and a few routes"), [this](const TArray<FString>&)
+	Add(TEXT("Voyage.SelfTest"), TEXT("Check the maths, multi-leg itinerary, sea-lane graph API, and a few routes"), [this](const TArray<FString>&)
 	{
 		// Tokyo -> London great circle ~9,560 km; bearing ~ 330
 		UE_LOG(LogVoyage, Log, TEXT("SelfTest gc Tokyo-London %.0f km (expect ~9560), bearing %.1f (expect ~336)"),
@@ -592,5 +811,21 @@ void UVoyageSubsystem::RegisterCommands()
 			UE_LOG(LogVoyage, Log, TEXT("SelfTest route %s -> %s: %s %.1f km %d pts [%s] %.1f ms"), P[0], P[1], bOk ? TEXT("ok") : TEXT("FAIL"), R.TotalKm,
 				R.Points.Num(), *FString::Join(R.Passages, TEXT(",")), (FPlatformTime::Seconds() - T0) * 1000.0);
 		}
+		// Phase 17: multi-leg itinerary & sea-lane graph read-only API check
+		TArray<FVoyageRoute> MultiLegs;
+		double MultiKm = 0.0;
+		const TArray<int32> MultiIds = { FindPort(TEXT("Yokohama")), FindPort(TEXT("Busan")), FindPort(TEXT("Shanghai")) };
+		const bool bMultiOk = PlanItinerary(MultiIds, MultiLegs, MultiKm);
+		const double SumKm = (MultiLegs.Num() == 2) ? (MultiLegs[0].TotalKm + MultiLegs[1].TotalKm) : -1.0;
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest multi-leg Yokohama->Busan->Shanghai: %s legs=%d total=%.1f km sum=%.1f km"),
+			bMultiOk ? TEXT("ok") : TEXT("FAIL"), MultiLegs.Num(), MultiKm, SumKm);
+		FVector2D EdgeA, EdgeB;
+		double EdgeKm = 0.0;
+		FString EdgePass;
+		TArray<FVector2D> EdgePoly;
+		const bool bEpOk = GetSeaEdgeEndpoints(0, EdgeA, EdgeB, EdgeKm, EdgePass);
+		const bool bPolyOk = GetSeaEdgePolyline(0, EdgePoly);
+		UE_LOG(LogVoyage, Log, TEXT("SelfTest graph API: nodes=%d edges=%d ports=%d edge0_ep=%d (%.1f km) edge0_poly=%d (%d pts)"),
+			GetSeaNodeCount(), GetSeaEdgeCount(), GetPortCount(), bEpOk ? 1 : 0, EdgeKm, bPolyOk ? 1 : 0, EdgePoly.Num());
 	});
 }

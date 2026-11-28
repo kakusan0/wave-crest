@@ -5,14 +5,18 @@
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "VoyageWeatherSubsystem.h"
+#include "VoyageTrafficSubsystem.h"
+#include "VoyageMath.h"
 
 namespace
 {
 	const FLinearColor ColPort(1.f, 0.82f, 0.45f, 0.9f);
 	const FLinearColor ColPortHot(1.f, 1.f, 1.f, 1.f);
 	const FLinearColor ColFrom(0.35f, 1.f, 0.55f, 1.f);
+	const FLinearColor ColVia(0.35f, 0.82f, 1.f, 1.f);
 	const FLinearColor ColTo(1.f, 0.4f, 0.35f, 1.f);
 	const FLinearColor ColRoute(1.f, 0.42f, 0.3f, 0.95f);
+	const FLinearColor ColUpcoming(1.f, 0.72f, 0.35f, 0.72f);
 	const FLinearColor ColDone(1.f, 1.f, 1.f, 0.8f);
 	const FLinearColor ColText(1.f, 0.96f, 0.86f, 1.f);
 	const FLinearColor ColPanel(0.02f, 0.05f, 0.09f, 0.82f);
@@ -34,11 +38,87 @@ namespace
 		const FString* S = N.Find(P);
 		return S ? *S : P;
 	}
+
+	void AppendPortChainLines(const UVoyageSubsystem* V, const TArray<int32>& PortIds, TArray<FString>& OutLines)
+	{
+		if (!V || PortIds.Num() == 0)
+		{
+			return;
+		}
+		FString Cur;
+		int32 CountOnLine = 0;
+		for (int32 i = 0; i < PortIds.Num(); ++i)
+		{
+			const int32 Id = PortIds[i];
+			const FString Name = V->GetPorts().IsValidIndex(Id) ? V->GetPorts()[Id].Name : TEXT("?");
+			if (CountOnLine == 0)
+			{
+				Cur = (i > 0) ? (TEXT("→ ") + Name) : Name;
+			}
+			else
+			{
+				Cur += TEXT(" → ") + Name;
+			}
+			++CountOnLine;
+			if (CountOnLine >= 4 && i + 1 < PortIds.Num())
+			{
+				OutLines.Add(Cur);
+				Cur.Reset();
+				CountOnLine = 0;
+			}
+		}
+		if (!Cur.IsEmpty())
+		{
+			OutLines.Add(Cur);
+		}
+	}
+
+	TArray<FString> CollectPassages(const TArray<FVoyageRoute>& InLegs)
+	{
+		TArray<FString> Out;
+		for (const FVoyageRoute& Leg : InLegs)
+		{
+			for (const FString& P : Leg.Passages)
+			{
+				Out.AddUnique(PassName(P));
+			}
+		}
+		return Out;
+	}
 }
 
 UVoyageSubsystem* UWorldMapWidget::Voy() const
 {
 	return UVoyageSubsystem::Get(this);
+}
+
+void UWorldMapWidget::SyncFromSubsystem(const UVoyageSubsystem* V)
+{
+	SelPorts.Reset();
+	PreviewLegs.Reset();
+	PreviewTotalKm = 0.0;
+	if (!V)
+	{
+		return;
+	}
+	if (V->ItineraryPorts.Num() >= 2 && V->Legs.Num() == V->ItineraryPorts.Num() - 1)
+	{
+		SelPorts = V->ItineraryPorts;
+		PreviewLegs = V->Legs;
+		PreviewTotalKm = V->TotalItineraryKm();
+	}
+	else if (V->Route.IsValid())
+	{
+		SelPorts = { V->Route.FromPort, V->Route.ToPort };
+		PreviewLegs = { V->Route };
+		PreviewTotalKm = V->Route.TotalKm;
+	}
+}
+
+bool UWorldMapWidget::MatchesActiveItinerary(const UVoyageSubsystem* V) const
+{
+	return V && V->State != EVoyageState::None && V->ItineraryPorts.Num() >= 2 &&
+		V->Legs.Num() == V->ItineraryPorts.Num() - 1 && SelPorts == V->ItineraryPorts;
 }
 
 void UWorldMapWidget::NativeConstruct()
@@ -51,11 +131,9 @@ void UWorldMapWidget::NativeConstruct()
 	SetIsFocusable(true);
 	if (const UVoyageSubsystem* V = Voy())
 	{
-		if (V->Route.IsValid())
+		if (V->ItineraryPorts.Num() >= 2 || V->Route.IsValid())
 		{
-			SelFrom = V->Route.FromPort;
-			SelTo = V->Route.ToPort;
-			Preview = V->Route;
+			SyncFromSubsystem(V);
 			FocusOn(V->Lon, V->Lat, 3.f);
 		}
 	}
@@ -105,17 +183,27 @@ int32 UWorldMapWidget::PortAt(const FVector2D& Local, const FVector2D& Size) con
 	return Best;
 }
 
-void UWorldMapWidget::UpdatePreview()
+bool UWorldMapWidget::UpdatePreview()
 {
-	Preview = FVoyageRoute();
+	PreviewLegs.Reset();
+	PreviewTotalKm = 0.0;
 	Message.Reset();
-	if (UVoyageSubsystem* V = Voy(); V && SelFrom != INDEX_NONE && SelTo != INDEX_NONE)
+	if (SelPorts.Num() < 2)
 	{
-		if (!V->PlanRoute(SelFrom, SelTo, Preview))
-		{
-			Message = TEXT("この 2 港を結ぶ航路が見つかりません");
-		}
+		return true;
 	}
+	if (UVoyageSubsystem* V = Voy())
+	{
+		if (!V->PlanItinerary(SelPorts, PreviewLegs, PreviewTotalKm) || PreviewLegs.Num() != SelPorts.Num() - 1)
+		{
+			PreviewLegs.Reset();
+			PreviewTotalKm = 0.0;
+			Message = TEXT("この区間を結ぶ航路が見つかりません");
+			return false;
+		}
+		return true;
+	}
+	return false;
 }
 
 // ------------------------------------------------------------------ input
@@ -144,23 +232,48 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 	{
 		const UVoyageSubsystem* V = Voy();
 		const bool bLocked = V && (V->State == EVoyageState::AtSea);
-		const int32 P = PortAt(L, Geo.GetLocalSize());
-		if (E.GetEffectingButton() == EKeys::RightMouseButton)
+		if (!bLocked)
 		{
-			if (!bLocked) { SelFrom = SelTo = INDEX_NONE; Preview = FVoyageRoute(); Message.Reset(); }
-		}
-		else if (P != INDEX_NONE && !bLocked)
-		{
-			if (SelFrom == INDEX_NONE || (SelFrom != INDEX_NONE && SelTo != INDEX_NONE))
+			if (E.GetEffectingButton() == EKeys::RightMouseButton)
 			{
-				SelFrom = P;
-				SelTo = INDEX_NONE;
-				Preview = FVoyageRoute();
+				if (E.IsShiftDown())
+				{
+					SelPorts.Reset();
+					PreviewLegs.Reset();
+					PreviewTotalKm = 0.0;
+					Message.Reset();
+				}
+				else if (SelPorts.Num() > 0)
+				{
+					SelPorts.Pop();
+					UpdatePreview();
+				}
 			}
-			else if (P != SelFrom)
+			else if (E.GetEffectingButton() == EKeys::LeftMouseButton)
 			{
-				SelTo = P;
-				UpdatePreview();
+				const int32 P = PortAt(L, Geo.GetLocalSize());
+				if (P != INDEX_NONE)
+				{
+					if (SelPorts.Num() > 0 && SelPorts.Last() == P)
+					{
+						// ignore consecutive duplicate click on the same port
+					}
+					else if (SelPorts.Num() >= VoyageMath::kMaxItineraryPorts)
+					{
+						Message = FString::Printf(TEXT("最大 %d 港まで選択できます（右クリック／BackSpace で 1 港戻す）"), VoyageMath::kMaxItineraryPorts);
+					}
+					else
+					{
+						SelPorts.Add(P);
+						if (SelPorts.Num() >= 2 && !UpdatePreview())
+						{
+							SelPorts.Pop();
+							UpdatePreview();
+							const FString PortName = (V && V->GetPorts().IsValidIndex(P)) ? V->GetPorts()[P].Name : TEXT("選択した港");
+							Message = FString::Printf(TEXT("「%s」への航路が見つかりません"), *PortName);
+						}
+					}
+				}
 			}
 		}
 	}
@@ -211,11 +324,35 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		OnClose.ExecuteIfBound();
 		return FReply::Handled();
 	}
-	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && V && Preview.IsValid() && V->State != EVoyageState::AtSea)
+	if (K == EKeys::BackSpace && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > 0)
 	{
-		if (V->SetVoyage(SelFrom, SelTo))
+		SelPorts.Pop();
+		UpdatePreview();
+		return FReply::Handled();
+	}
+	if (K == EKeys::Delete && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > 0)
+	{
+		SelPorts.Reset();
+		PreviewLegs.Reset();
+		PreviewTotalKm = 0.0;
+		Message.Reset();
+		return FReply::Handled();
+	}
+	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && V && V->State != EVoyageState::AtSea &&
+		SelPorts.Num() >= 2 && PreviewLegs.Num() == SelPorts.Num() - 1)
+	{
+		if (V->SetItinerary(SelPorts))
 		{
-			Message = FString::Printf(TEXT("航海を決めました：%s → %s（港の出入りは今後の版で）"), *V->GetPorts()[SelFrom].Name, *V->GetPorts()[SelTo].Name);
+			const FString FromName = V->GetPorts().IsValidIndex(SelPorts[0]) ? V->GetPorts()[SelPorts[0]].Name : TEXT("");
+			const FString ToName = V->GetPorts().IsValidIndex(SelPorts.Last()) ? V->GetPorts()[SelPorts.Last()].Name : TEXT("");
+			if (PreviewLegs.Num() > 1)
+			{
+				Message = FString::Printf(TEXT("航海を決めました：%s → … → %s（全 %d 区間）"), *FromName, *ToName, PreviewLegs.Num());
+			}
+			else
+			{
+				Message = FString::Printf(TEXT("航海を決めました：%s → %s"), *FromName, *ToName);
+			}
 			FocusOn(V->Lon, V->Lat, 4.f);
 		}
 		return FReply::Handled();
@@ -233,11 +370,11 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 	{
 		if (V->ResumeSavedVoyage())
 		{
-			SelFrom = V->Route.FromPort;
-			SelTo = V->Route.ToPort;
-			Preview = V->Route;
+			SyncFromSubsystem(V);
 			FocusOn(V->Lon, V->Lat, 4.f);
-			Message = TEXT("航海を再開しました。地図を閉じると外洋に出ます");
+			Message = (V->State == EVoyageState::AtSea)
+				? TEXT("航海を再開しました。地図を閉じると外洋に出ます")
+				: TEXT("保存した寄港地から再開します。地図を閉じて出港してください");
 		}
 		return FReply::Handled();
 	}
@@ -318,22 +455,55 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		return L;
 	}
 
-	// route preview / current route, with the part already sailed in white
-	const FVoyageRoute& R = (V->State != EVoyageState::None && V->Route.IsValid() && SelFrom == V->Route.FromPort && SelTo == V->Route.ToPort) ? V->Route : Preview;
-	if (R.IsValid())
+	// route preview / active multi-leg itinerary, with completed/active/upcoming states
+	const bool bShowActive = (V->State == EVoyageState::AtSea) || MatchesActiveItinerary(V);
+	const TArray<int32>& DisplayPorts = bShowActive ? V->ItineraryPorts : SelPorts;
+	const TArray<FVoyageRoute>& DisplayLegs = bShowActive ? V->Legs : PreviewLegs;
+	const bool bTrackProgress = bShowActive && (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived ||
+		(V->State == EVoyageState::Planned && V->CurrentLeg > 0));
+
+	for (int32 LegIdx = 0; LegIdx < DisplayLegs.Num(); ++LegIdx)
 	{
-		DrawPolyline(Out, L, Geo, R.Points, ColRoute, 2.5f);
-		if (&R == &V->Route && V->AlongKm > 0.0)
+		const FVoyageRoute& Leg = DisplayLegs[LegIdx];
+		if (!Leg.IsValid())
 		{
-			const int32 Done = FMath::Clamp(int32(Algo::UpperBound(R.CumKm, V->AlongKm)) - 1, 0, R.Points.Num() - 1);
-			TArray<FVector2D> Sailed;
-			Sailed.Append(R.Points.GetData(), Done + 1);
-			Sailed.Add(FVector2D(V->Lon, V->Lat));
-			DrawPolyline(Out, L + 1, Geo, Sailed, ColDone, 3.f);
+			continue;
+		}
+		if (bTrackProgress)
+		{
+			if (LegIdx < V->CurrentLeg || (V->State == EVoyageState::Arrived && LegIdx == V->CurrentLeg))
+			{
+				DrawPolyline(Out, L + 1, Geo, Leg.Points, ColDone, 3.f);
+			}
+			else if (LegIdx == V->CurrentLeg)
+			{
+				DrawPolyline(Out, L, Geo, Leg.Points, ColRoute, 2.5f);
+				if (V->AlongKm > 0.0 && Leg.CumKm.Num() == Leg.Points.Num())
+				{
+					const int32 Done = FMath::Clamp(int32(Algo::UpperBound(Leg.CumKm, V->AlongKm)) - 1, 0, Leg.Points.Num() - 1);
+					TArray<FVector2D> Sailed;
+					Sailed.Append(Leg.Points.GetData(), Done + 1);
+					Sailed.Add(FVector2D(V->Lon, V->Lat));
+					DrawPolyline(Out, L + 1, Geo, Sailed, ColDone, 3.f);
+				}
+			}
+			else
+			{
+				DrawPolyline(Out, L, Geo, Leg.Points, ColUpcoming, 2.2f);
+			}
+		}
+		else
+		{
+			DrawPolyline(Out, L, Geo, Leg.Points, ColRoute, 2.5f);
 		}
 	}
 
-	// ports (dots get bigger as you zoom in); names of the selected / hovered ones and, when zoomed in, of all big ports
+	// ports (dots get bigger as you zoom in); numbered waypoint markers [1]..[7] for selected ports
+	TMap<int32, TArray<int32>> PortStops;
+	for (int32 i = 0; i < DisplayPorts.Num(); ++i)
+	{
+		PortStops.FindOrAdd(DisplayPorts[i]).Add(i + 1);
+	}
 	const float Dot = FMath::Clamp(2.f + Zoom * 0.4f, 3.f, 8.f);
 	for (const FVoyagePort& P : V->GetPorts())
 	{
@@ -342,15 +512,71 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		{
 			continue;
 		}
-		const bool bFrom = P.Id == SelFrom, bTo = P.Id == SelTo, bHot = P.Id == Hover;
-		const FLinearColor C = bFrom ? ColFrom : bTo ? ColTo : bHot ? ColPortHot : ColPort;
-		const float S = (bFrom || bTo || bHot) ? Dot * 1.8f : Dot;
+		const TArray<int32>* Stops = PortStops.Find(P.Id);
+		const bool bSelected = (Stops && Stops->Num() > 0);
+		const bool bHot = (P.Id == Hover);
+		FLinearColor C = bHot ? ColPortHot : ColPort;
+		if (bSelected)
+		{
+			const bool bStart = (*Stops)[0] == 1;
+			const bool bEnd = (DisplayPorts.Num() >= 2) && (Stops->Last() == DisplayPorts.Num());
+			C = bStart ? ColFrom : bEnd ? ColTo : ColVia;
+		}
+		const float S = bSelected ? Dot * 2.0f : bHot ? Dot * 1.8f : Dot;
 		FSlateDrawElement::MakeBox(Out, L + 2, Geo.ToPaintGeometry(FVector2f(S, S), FSlateLayoutTransform(FVector2f(Pt - FVector2D(S, S) * 0.5))), White,
 			ESlateDrawEffect::None, C);
-		if (bFrom || bTo || bHot || (Zoom >= 6.f && P.Rank <= 4) || Zoom >= 12.f)
+		if (bSelected)
+		{
+			TArray<FString> Nums;
+			Nums.Reserve(Stops->Num());
+			for (int32 St : *Stops) { Nums.Add(FString::FromInt(St)); }
+			const FString Label = FString::Printf(TEXT("[%s] %s"), *FString::Join(Nums, TEXT(",")), *P.Name);
+			FSlateDrawElement::MakeText(Out, L + 3, Geo.ToPaintGeometry(FVector2f(360, 24), FSlateLayoutTransform(FVector2f(Pt + FVector2D(S * 0.7f + 3.f, -10.f)))),
+				Label, Font(13, true), ESlateDrawEffect::None, C);
+		}
+		else if (bHot || (Zoom >= 6.f && P.Rank <= 4) || Zoom >= 12.f)
 		{
 			FSlateDrawElement::MakeText(Out, L + 3, Geo.ToPaintGeometry(FVector2f(300, 24), FSlateLayoutTransform(FVector2f(Pt + FVector2D(S, -10)))),
-				P.Name, Font(bHot || bFrom || bTo ? 13 : 10, bFrom || bTo), ESlateDrawEffect::None, C);
+				P.Name, Font(bHot ? 13 : 10, false), ESlateDrawEffect::None, C);
+		}
+	}
+
+	// nearby AI ships (Phase 17: radar-range contacts within 30 km, shown even in dense fog)
+	if (V->State == EVoyageState::AtSea)
+	{
+		const UVoyageTrafficSubsystem* Traffic = UVoyageTrafficSubsystem::Get(this);
+		if (Traffic)
+		{
+			double SunEl = 30.0, SunAz = 180.0;
+			V->GetSun(SunEl, SunAz);
+			double VisM = 20000.0;
+			if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
+			{
+				if (WS->Now.bValid)
+				{
+					VisM = double(WS->Now.VisibilityM);
+				}
+			}
+			TArray<VoyageTrafficMath::FNearbyShip> NearbyShips;
+			Traffic->GetNearbyShips(V->Lon, V->Lat, V->HeadingDeg, V->CruiseKn, VisM, SunEl, NearbyShips);
+			const double CosLat = FMath::Max(0.1, FMath::Cos(FMath::DegreesToRadians(V->Lat)));
+			const FLinearColor ColAIShip(0.35f, 1.f, 0.55f, 0.95f);
+			for (const VoyageTrafficMath::FNearbyShip& S : NearbyShips)
+			{
+				const double ShipLat = V->Lat + (S.RelNorthKm / VoyageTrafficMath::kEarthRadiusKm) * (180.0 / PI);
+				const double ShipLon = V->Lon + (S.RelEastKm / (VoyageTrafficMath::kEarthRadiusKm * CosLat)) * (180.0 / PI);
+				const FVector2D Pt = LonLatToLocal(FVector2D(ShipLon, ShipLat), Size);
+				if (Pt.X < -20 || Pt.Y < -20 || Pt.X > Size.X + 20 || Pt.Y > Size.Y + 20)
+				{
+					continue;
+				}
+				FSlateDrawElement::MakeBox(Out, L + 3,
+					Geo.ToPaintGeometry(FVector2f(6.f, 6.f), FSlateLayoutTransform(FVector2f(Pt - FVector2D(3.f, 3.f)))),
+					White, ESlateDrawEffect::None, ColAIShip);
+				const FVector2D Dir(FMath::Sin(FMath::DegreesToRadians(S.HeadingDeg)), -FMath::Cos(FMath::DegreesToRadians(S.HeadingDeg)));
+				FSlateDrawElement::MakeLines(Out, L + 3, Geo.ToPaintGeometry(),
+					{ Pt, Pt + Dir * 10.0 }, ESlateDrawEffect::None, ColAIShip, true, 1.5f);
+			}
 		}
 	}
 
@@ -365,56 +591,120 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	}
 
 	// info panel
+	const double SpeedKmh = FMath::Max(V->CruiseKn, 1.0) * 1.852;
 	TArray<FString> Lines;
 	Lines.Add(TEXT("世界の航海"));
 	if (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived)
 	{
 		double El, Az;
 		V->GetSun(El, Az);
-		const FVoyagePort& F = V->GetPorts()[V->Route.FromPort];
-		const FVoyagePort& T = V->GetPorts()[V->Route.ToPort];
-		Lines.Add(FString::Printf(TEXT("%s → %s"), *F.Name, *T.Name));
+		const FString FromName = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("?");
+		const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("?");
+		if (V->Legs.Num() > 1)
+		{
+			Lines.Add(FString::Printf(TEXT("区間 %d/%d：%s → %s"), V->CurrentLeg + 1, V->Legs.Num(), *FromName, *ToName));
+			AppendPortChainLines(V, V->ItineraryPorts, Lines);
+		}
+		else
+		{
+			Lines.Add(FString::Printf(TEXT("%s → %s"), *FromName, *ToName));
+		}
 		Lines.Add(FString::Printf(TEXT("位置  %.2f°%s  %.2f°%s   針路 %03.0f°"), FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"),
 			FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"), V->HeadingDeg));
-		Lines.Add(FString::Printf(TEXT("残り %.0f 海里（%.0f km）  到着まで %s（%.0f kn）"), V->RemainingKm() / 1.852, V->RemainingKm(), *Hours(V->EtaHours()), V->CruiseKn));
+		if (V->Legs.Num() > 1)
+		{
+			Lines.Add(FString::Printf(TEXT("この区間 残り %.0f 海里（%.0f km）  到着まで %s（%.0f kn）"),
+				V->RemainingKm() / 1.852, V->RemainingKm(), *Hours(V->EtaHours()), V->CruiseKn));
+			const double RemAllKm = V->ItineraryRemainingKm();
+			Lines.Add(FString::Printf(TEXT("全行程 残り %.0f 海里（%.0f km）  全到着まで %s"),
+				RemAllKm / 1.852, RemAllKm, *Hours(RemAllKm / SpeedKmh)));
+		}
+		else
+		{
+			Lines.Add(FString::Printf(TEXT("残り %.0f 海里（%.0f km）  到着まで %s（%.0f kn）"), V->RemainingKm() / 1.852, V->RemainingKm(), *Hours(V->EtaHours()), V->CruiseKn));
+		}
 		Lines.Add(FString::Printf(TEXT("日時（UTC） %s   太陽の高さ %.0f°"), *V->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")), El));
 		Lines.Add(FString::Printf(TEXT("早送り ×%.0f   （1：×1  2：×10  3：×100  4：×1000）"), V->GetWarp()));
+		const double RemFuelEst = VoyageMath::EstimateLegFuelPct(V->RemainingKm(), V->CruiseKn);
+		Lines.Add(FString::Printf(TEXT("燃料 残 %.0f%%   この区間 残り予想消費 %.0f%%%s"),
+			V->SavedFuelPct, RemFuelEst,
+			RemFuelEst > double(V->SavedFuelPct) ? TEXT("（⚠ 寄港補給・減速推奨）") : TEXT("")));
 		if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
 		{
 			Lines.Add(TEXT("天気  ") + WS->Describe());
 		}
 	}
-	else if (R.IsValid())
+	else if (DisplayLegs.Num() > 0)
 	{
-		const FVoyagePort& F = V->GetPorts()[R.FromPort];
-		const FVoyagePort& T = V->GetPorts()[R.ToPort];
-		Lines.Add(FString::Printf(TEXT("%s → %s"), *F.Name, *T.Name));
-		Lines.Add(FString::Printf(TEXT("距離 %.0f 海里（%.0f km）"), R.TotalKm / 1.852, R.TotalKm));
-		Lines.Add(FString::Printf(TEXT("所要 %s（%.0f kn）"), *Hours(R.TotalKm / (V->CruiseKn * 1.852)), V->CruiseKn));
-		if (R.Passages.Num())
+		AppendPortChainLines(V, DisplayPorts, Lines);
+		const double TotalKm = bShowActive ? V->TotalItineraryKm() : PreviewTotalKm;
+		if (DisplayLegs.Num() > 1)
 		{
-			TArray<FString> N;
-			for (const FString& P : R.Passages) { N.Add(PassName(P)); }
-			Lines.Add(TEXT("経由 ") + FString::Join(N, TEXT("・")));
+			Lines.Add(FString::Printf(TEXT("全 %d 区間（寄港 %d 港）  合計 %.0f 海里（%.0f km）"),
+				DisplayLegs.Num(), FMath::Max(0, DisplayPorts.Num() - 2), TotalKm / 1.852, TotalKm));
 		}
-		const bool bSet = V->State == EVoyageState::Planned && V->Route.FromPort == R.FromPort && V->Route.ToPort == R.ToPort;
-		Lines.Add(bSet ? TEXT("この航海に決まっています") : TEXT("Enter：この航海に決める"));
+		else
+		{
+			Lines.Add(FString::Printf(TEXT("距離 %.0f 海里（%.0f km）"), TotalKm / 1.852, TotalKm));
+		}
+		Lines.Add(FString::Printf(TEXT("合計所要 %s（%.0f kn）"), *Hours(TotalKm / SpeedKmh), V->CruiseKn));
+		double MaxLegFuelPct = 0.0;
+		double TotalFuelPct = 0.0;
+		for (const FVoyageRoute& Leg : DisplayLegs)
+		{
+			const double LegFuel = VoyageMath::EstimateLegFuelPct(Leg.TotalKm, V->CruiseKn);
+			MaxLegFuelPct = FMath::Max(MaxLegFuelPct, LegFuel);
+			TotalFuelPct += LegFuel;
+		}
+		if (DisplayLegs.Num() > 1)
+		{
+			Lines.Add(FString::Printf(TEXT("予想燃料：最長区間 %.0f%%（寄港地で満タン補給・全区間計 %.0f%%）%s"),
+				MaxLegFuelPct, TotalFuelPct,
+				MaxLegFuelPct > 95.0 ? TEXT(" ⚠ 寄港追加推奨") : TEXT("")));
+		}
+		else
+		{
+			Lines.Add(FString::Printf(TEXT("予想燃料消費：約 %.0f%%%s"),
+				MaxLegFuelPct,
+				MaxLegFuelPct > 95.0 ? TEXT("（⚠ 無寄港では不足の可能性・寄港地を追加推奨）") : TEXT("")));
+		}
+		const TArray<FString> Passages = CollectPassages(DisplayLegs);
+		if (Passages.Num())
+		{
+			Lines.Add(TEXT("経由 ") + FString::Join(Passages, TEXT("・")));
+		}
+		const bool bSet = (V->State == EVoyageState::Planned) && MatchesActiveItinerary(V);
 		if (bSet)
 		{
+			if (V->Legs.Num() > 1 && V->CurrentLeg > 0)
+			{
+				Lines.Add(FString::Printf(TEXT("寄港中（次：区間 %d/%d 出港待ち）"), V->CurrentLeg + 1, V->Legs.Num()));
+			}
+			else
+			{
+				Lines.Add(TEXT("この航海に決まっています"));
+			}
 			if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
 			{
 				Lines.Add(TEXT("いまの天気  ") + WS->Describe());
 			}
 		}
+		else
+		{
+			const int32 RemSlots = VoyageMath::kMaxItineraryPorts - DisplayPorts.Num();
+			Lines.Add(RemSlots > 0
+				? FString::Printf(TEXT("Enter：この航海に決める  （あと %d 港追加可）"), RemSlots)
+				: TEXT("Enter：この航海に決める  （上限 7 港）"));
+		}
 	}
-	else if (SelFrom != INDEX_NONE)
+	else if (SelPorts.Num() == 1 && V->GetPorts().IsValidIndex(SelPorts[0]))
 	{
-		Lines.Add(FString::Printf(TEXT("出発：%s"), *V->GetPorts()[SelFrom].Name));
-		Lines.Add(TEXT("到着する港をクリック"));
+		Lines.Add(FString::Printf(TEXT("出発：%s"), *V->GetPorts()[SelPorts[0]].Name));
+		Lines.Add(TEXT("次の寄港地・到着港をクリック（最大 7 港）"));
 	}
 	else
 	{
-		Lines.Add(TEXT("出発する港をクリック"));
+		Lines.Add(TEXT("出発する港をクリック（連続クリックで最大 7 港）"));
 	}
 	if (V->HasSavedVoyage() && V->State != EVoyageState::AtSea)
 	{
@@ -440,7 +730,7 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	}
 
 	// key help and attribution
-	const FString Help = TEXT("クリック：港を選ぶ（出発→到着）  右クリック：選び直す  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
+	const FString Help = TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
 	FSlateDrawElement::MakeBox(Out, L + 5, Geo.ToPaintGeometry(FVector2f(Size.X, 58), FSlateLayoutTransform(FVector2f(0, Size.Y - 58))), White,
 		ESlateDrawEffect::None, ColPanel);
 	FSlateDrawElement::MakeText(Out, L + 6, Geo.ToPaintGeometry(FVector2f(Size.X - 40, 24), FSlateLayoutTransform(FVector2f(24, Size.Y - 52))),

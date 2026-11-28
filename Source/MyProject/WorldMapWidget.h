@@ -8,11 +8,12 @@
 class UTexture2D;
 
 /**
- * Phase 16c: the world map. Drawn entirely in NativePaint (no Blueprint):
+ * Phase 16c / 17: the world map. Drawn entirely in NativePaint (no Blueprint):
  *  - the baked map (T_WorldMap, equirectangular), zoom with the wheel, drag to pan
- *  - ports as dots; hover shows the name; click = departure, click again = arrival -> the route and its length / time
- *  - Enter sets the voyage (UVoyageSubsystem::SetVoyage); the ship's position and the route travelled are drawn on it
- *  - 1..4 = time warp x1 / x10 / x100 / x1000 while at sea; O or Esc closes
+ *  - ports as dots; hover shows the name; sequential click adds departure -> up to 5 waypoints -> arrival (max 7 ports)
+ *  - right-click / BackSpace removes last port; Shift+right-click / Delete clears all
+ *  - Enter / Space sets the itinerary (UVoyageSubsystem::SetItinerary); ship position and leg progress are drawn on it
+ *  - 1..4 = time warp x1 / x10 / x100 / x1000 while at sea; R resumes saved voyage; Home centres; O or Esc closes
  */
 UCLASS()
 class MYPROJECT_API UWorldMapWidget : public UUserWidget
@@ -41,7 +42,9 @@ private:
 	FVector2D LonLatToLocal(const FVector2D& LonLat, const FVector2D& Size) const;
 	FVector2D LocalToLonLat(const FVector2D& P, const FVector2D& Size) const;
 	int32 PortAt(const FVector2D& Local, const FVector2D& Size) const;
-	void UpdatePreview();
+	bool UpdatePreview();
+	void SyncFromSubsystem(const UVoyageSubsystem* V);
+	bool MatchesActiveItinerary(const UVoyageSubsystem* V) const;
 	void DrawPolyline(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const TArray<FVector2D>& LonLat,
 		const FLinearColor& Color, float Thickness, int32 First = 0, int32 Last = -1) const;
 
@@ -58,8 +61,8 @@ private:
 	FVector2D LastSize = FVector2D(1920, 1080);
 
 	int32 Hover = INDEX_NONE;
-	int32 SelFrom = INDEX_NONE;
-	int32 SelTo = INDEX_NONE;
-	FVoyageRoute Preview;
+	TArray<int32> SelPorts;
+	TArray<FVoyageRoute> PreviewLegs;
+	double PreviewTotalKm = 0.0;
 	FString Message;
 };

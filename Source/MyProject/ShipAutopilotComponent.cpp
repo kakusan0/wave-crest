@@ -1,6 +1,8 @@
 ﻿#include "ShipAutopilotComponent.h"
 
 #include "RoutePlanner.h"
+#include "ShipVoyageComponent.h"
+#include "VoyageSubsystem.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/Actor.h"
 #include "Kismet/GameplayStatics.h"
@@ -211,6 +213,19 @@ void UShipAutopilotComponent::TickComponent(float DeltaTime, ELevelTick TickType
 	{
 		// manual docking pays more; automatic docking is rated lower
 		RewardMul = bAutoDockUsed ? 0.8f : 1.1f;
+	}
+
+	if (const AActor* O = GetOwner())
+	{
+		const UShipVoyageComponent* VC = O->FindComponentByClass<UShipVoyageComponent>();
+		const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+		if (VC && VC->Stage == EVoyageStage::OpenSea && V && V->GetWarp() >= V->SkipThreshold)
+		{
+			ReleaseRudder();
+			WarnText.Reset();
+			UpdateHud();
+			return;
+		}
 	}
 
 	DetectOverride();

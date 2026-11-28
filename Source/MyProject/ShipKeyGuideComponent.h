@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -53,6 +53,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void CycleWeatherAtSea();
 	/** O: the world map of real voyages (Phase 16). */
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleWorldMap();
+	/** Tab: toggle the marine PPI radar HUD (Phase 17). */
+	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleRadar();
 
 	/** Shown when a game starts (F1 hides it). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "KeyGuide") bool bOpenAtStart = true;
@@ -83,6 +85,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> TugAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WorldMapAction;
 	UPROPERTY(Transient) TObjectPtr<class UWorldMapWidget> WorldMap;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RadarAction;
+	UPROPERTY(Transient) TObjectPtr<class URadarWidget> Radar;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> CrabAction;
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> Mapping;
 	FTimerHandle InputTimer;

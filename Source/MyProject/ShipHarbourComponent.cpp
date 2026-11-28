@@ -364,6 +364,54 @@ void UShipHarbourComponent::ToggleTugs()
 	Say(TEXT("タグボートを呼びました。まもなく船に付きます"));
 }
 
+void UShipHarbourComponent::ResetForNextLeg()
+{
+	bArrivalDone = false;
+	bDepartureDone = false;
+	DockedTimer = 0.f;
+	LastMission = -1;
+	AssistTime = 0.f;
+	MovedOffM = 0.f;
+	LateralMs = 0.f;
+	Crab = 0.f;
+	DepartStart = FVector::ZeroVector;
+	Notice.Reset();
+	NoticeTimer = 0.f;
+	if (NoticeUi)
+	{
+		NoticeUi->SetLine(TEXT(""));
+	}
+
+	if (!GetOwner() || !GetWorld())
+	{
+		Phase = ETugPhase::Home;
+		return;
+	}
+
+	const float Q = QuaySide();
+	TugSide = Q != 0.f ? -Q : 1.f;
+	Phase = Q != 0.f ? ETugPhase::Departure : ETugPhase::Home;
+
+	for (int32 I = 0; I < Tugs.Num(); ++I)
+	{
+		ATugBoat* T = Tugs[I];
+		if (!IsValid(T))
+		{
+			continue;
+		}
+		T->ShowLine(false);
+		T->Velocity = FVector::ZeroVector;
+		FVector Pos = (I < 2) ? HomePos[I] : FVector::ZeroVector;
+		float Yaw = HomeYaw;
+		if (Phase == ETugPhase::Departure)
+		{
+			Slot(I, true, Pos, Yaw);
+		}
+		Pos.Z = WaveZ(Pos);
+		T->SetActorLocationAndRotation(Pos, FRotator(0.f, Yaw, 0.f));
+	}
+}
+
 // ------------------------------------------------------------------ every frame
 void UShipHarbourComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {

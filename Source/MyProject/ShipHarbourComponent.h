@@ -69,6 +69,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Harbour") void ToggleTugs();
 	/** ←/→ held: -1 .. 1 (port .. starboard). */
 	UFUNCTION(BlueprintCallable, Category = "Harbour") void SetCrabInput(float Value);
+	/** Phase 17: reset harbour arrival/departure flags and tug state for the next leg of a multi-port voyage. */
+	UFUNCTION(BlueprintCallable, Category = "Harbour") void ResetForNextLeg();
 
 	/** Sideways speed from the bow + stern thrusters at zero speed (m/s). Real large ships: about 0.3-0.5 kn. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Harbour") float CrabMaxMs = 0.25f;

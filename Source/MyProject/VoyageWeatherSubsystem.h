@@ -87,7 +87,7 @@ private:
 
 	TArray<FPoint> Data;
 	FDateTime FetchedAt;
-	int32 RouteKey = INDEX_NONE;
+	FString RouteKey;
 	int32 Pending = 0;
 	FString LastError;
 	float ApplyTimer = 0.f;
