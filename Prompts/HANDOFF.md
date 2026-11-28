@@ -1,6 +1,6 @@
 # 引き継ぎ書（別のセッションで作業を続けるために）
 
-最終更新：2026-11-28（フェーズ17 を Windows 実機でビルド・パッケージし、寄港地の流れを確認した時点）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
+最終更新：2026-11-28（フェーズ17 の残課題修正と README／取扱説明書の更新まで完了。次は段階 2「港の見た目」等の相談および Windows 実機での残り確認）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
 
 この文書だけで、新しいセッションが作業を続けられるように書いています。各フェーズの詳しい設計は `Prompts/Phase*.md` にあります。
 
@@ -19,38 +19,27 @@
 
 ## 1. 次にやること
 
-### 2026-11-28 の Windows 実機確認の結果（フェーズ17）
+### フェーズ17（世界の航海の仕上げ）の状況
 
-- **済み**：
+- **済み（`main` コミット `e4ebe88` ＋ 同日追加修正）**：
   - Blender の FBX（`SourceArt/Traffic/`）→ コマンドレットで `/Game/CruiseShip/Meshes/Traffic` に取り込み（3 船種＋マテリアル 12 個）。
-  - C++ ビルド：最初は失敗。全ファイルがコミットされて Unity ビルドに入り、既存ファイルの無名名前空間の定数（`G`・`KnToMs`・`DataDir` など）がぶつかった。`MyProject.Build.cs` に `bUseUnity = false` を入れて成功。
-  - Shipping パッケージ成功、exe 起動（港で 133 fps）。新しい世界地図（7 港の連続クリック案内）が出る。
-  - エディタ版 -game：`Voyage.Plan Yokohama Busan Shanghai` → 外洋で `[1/2]` 表示、地図の番号 [1]〜[3]、区間の予想燃料。`Voyage.Skip 37.4`（到着の 15 km 手前）→ 入港 → `3`（航路追従）`4`（自動着岸）`9`（×8）で Busan に着岸 → 「区間 1/2 ★★★ … 航海倍率 ×1.78」→ 小計報酬・満タン補給 → 「航海 [2/2] Busan → Shanghai」で出港待ち、まで確認（`Saved/Shots/game/p17port3_*.png`）。
-- **直したこと（同日、ユーザーの了承済み）**：
-  1. **AI 船が来ない** → `UVoyageTrafficSubsystem` に「自船の航路の上の 11 隻」を足した（世界の 300 隻はそのまま）。航路の前後 ±28 km に置き、同航船（自船より遅い・右側 1.2〜4 km）と反航船（左側）。30 km より後ろに離れた船は前方 14〜28 km に出し直す。港の前後 6 km には出さない。航路の上なので陸に乗らない。確認：レーダー「30 km 11 隻」、昼の外洋で 3D の船が水平線に見える（`Saved/Shots/game/p17day_*`）。
-  2. **レーダー** → 左端の速度パネルの上に移した。外洋（Stage OpenSea）でだけ描く（港・入港中は出ない）。
-  3. **外洋のタグボート** → `UShipHarbourComponent::SetAtSea`。外洋では家（HomePos）で隠し、H でも呼べない。入港すると家に現れ、着岸の手伝いに来る。
-  4. **早送りに入ると快適度が 12% に落ちる**（0 → 18 kn を一気に変えていた）→ `SkipAccelKnPerSec`（0.3 kn/秒）で徐々に上げる。快適度 91〜94% を保つ。
-- **残っている問題**：
-  1. `Voyage.Skip` で到着点を飛び越すと、船が港のスタート画面のまま止まる（Stage Off で State Arrived を拾わない）。コンソールの試験でだけ起きる。
-  2. 区間評価の天気が「最大風 0 kn・波 0 m」になることがある：コンソールの Skip で天気を取る前に区間が進んだため（試験の都合）。
-  3. AI 船は航路のすぐ横を走るので、自分で航路を大きく外れて操船すると、まわりに船がいなくなる。
-- **未確認**：燃料 15%／0% の警告と 46% 非常低速、最終港の「航海完了」、exe の世界地図のマウス操作（ユーザーに頼む）。
-- 未コミット：`MyProject.Build.cs`、`wincap2.ps1`（Tab・Back・Delete キーを追加）、C++ の修正（`VoyageTrafficSubsystem.*`・`RadarWidget.*`・`ShipHarbourComponent.*`・`ShipVoyageComponent.*`・`ShipKeyGuideComponent.cpp`）、`SourceArt/Traffic/*.fbx`（LFS）、`Content/CruiseShip/Meshes/Traffic/`。
-
-### 前の AI の書いた手順（参考）
-
-フェーズ17（段階 1：世界の航海の仕上げ）の設計書・C++ 実装・Blender／UE スクリプト・Linux 単体／E2E テスト一式はブランチ `phase17-voyage-polish` 上で完了した（コミット・プッシュはユーザー指示待ち）。
-
-**Windows 実機での未確認事項（1〜3 は 2026-11-28 に済み）**：
-1. Blender で AI 船 3 船種の FBX を生成：`blender.exe -b --factory-startup --python SourceArt/Tools/build_traffic_ships.py`
-2. UE 5.8 コマンドレットで `/Game/CruiseShip/Meshes/Traffic` へ取り込み：`UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4`
-3. UE 5.8（`Build.bat MyProjectEditor Win64 Development`）で C++ ビルドとリンクを確認。
-4. エディタ版の `-game` およびパッケージ版 `MyProject.exe` で以下を通し確認（すべて未確認）：
-   - 世界地図（`O`）のマウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と予想燃料表示・近隣 AI 船表示
-   - 寄港地への入港 → 着岸 → 小計報酬支給（★・`VoyageRewardMul`）→ 自動満タン補給 → 次区間再出港 → 最終到着「航海完了」
-   - 外洋の燃料消費（3 乗則・機関室連動・15%/0% 警告と 46% 非常低速）、早送り（×10 以上）中の 3D 船自動追従、外洋 AI 船 3D 表示・`Tab` の PPI レーダー HUD
-5. 上記の実機確認後、`README.md`・`Docs/WAVE_CREST_取扱説明書.md`（共有版含む）へフェーズ 17 の操作を追記し、段階 2（港の見た目）へ進む前にユーザーへ相談する。
+  - C++ ビルド（`MyProject.Build.cs` に `bUseUnity = false`）・Shipping パッケージ成功・exe 起動（港で 133〜136 fps）。
+  - エディタ版 `-game`：`Voyage.Plan Yokohama Busan Shanghai` → 外洋 `[1/2]`・予想燃料・入港・Busan 着岸 → 「区間 1/2 ★★★ … 航海倍率 ×1.78」・小計報酬・満タン補給 → 「航海 [2/2] Busan → Shanghai」出港待ち、を確認。
+  - AI 船（自船航路上の 11 隻追加・レーダー「30 km 11 隻」・昼の外洋 3D 表示）、レーダー配置（速度パネル上・外洋のみ）、外洋タグボート非表示（`SetAtSea`）、早送り速度ランプ（`SkipAccelKnPerSec`、快適度 91〜94% 維持）を修正・確認済み。
+  - **追加修正（未コミット・Linux VM で 120/120 テスト通過、Windows 再ビルドは未確認）**：
+    - `Source/MyProject/ShipVoyageComponent.cpp`：`Stage == EVoyageStage::Off` で `V->State == EVoyageState::Arrived` を拾って `EnterHarbour()` へ進むように修正（コンソール `Voyage.Skip` で到着点を飛び越したときに港のスタート画面で止まる問題を解消）。
+    - `README.md`・`Docs/WAVE_CREST_取扱説明書.md` にフェーズ 17 の操作・仕様・フォルダ構成を追記（共有版 `claude.ai/artifact/...` は別途反映が必要）。
+- **残っている仕様上の注意点（既知）**：
+  1. 区間評価の天気が「最大風 0 kn・波 0 m」になることがある：コンソールの `Voyage.Skip` で Open-Meteo の応答が戻る前に区間が進んだ場合（試験の都合）。
+  2. AI 船の近隣枠（11 隻）は陸に乗り上げないよう自船の航路沿いに置く設計のため、航路を大きく外れて手動操船すると周囲の船が少なくなる。
+- **Windows 実機での未確認事項**：
+  - 上記 `ShipVoyageComponent.cpp` 修正後の `Build.bat` 再ビルド・パッケージ
+  - 燃料 15%／0% の警告と 46% 非常低速の挙動
+  - 最終到着港での「航海完了」とセーブ消去
+  - パッケージ版 `MyProject.exe` での世界地図マウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と外洋通し確認
+- **次のフェーズ（ユーザーに相談してから進める）**：
+  - **段階 2：港の見た目**（港を 3〜5 種類に増やす設計：`L_Harbor` 内で組み替えるか別レベルか等、必ず相談）
+  - **段階 3：残りの VFX**（船首 5 点突っ込み計測 `ShipWaveMotionComponent`、嵐の船首水塊の撮影・調整、夕方→夜の地平線オレンジ）
 
 ## 2. 現在の状態（できているもの）
 
@@ -61,13 +50,13 @@
 | 航跡（軌跡に沿う） | 船を中心に 8 km 四方・1024² の泡のマップを 2 枚、交互に描く。描くたびに、前のマップを船の移動分（テクセル単位）ずらし、少し広げて薄くし（寿命は WakeLifeS＝70 秒）、船尾に泡の帯（半径 25 m）を足す。船が 2 km 以上飛んだら消す。計算の V 字は、旋回中は短くする | `SourceArt/Tools/phase13/p23_wake_rt.py`（RT・`M_WakeUpdate`・水への配線）、`SeaStateDirector.cpp`（UpdateWakeTrail） |
 | 雲（天気ごと） | 完成（2D の形テクスチャはミップ 3 で読む。侵食は Cloud_Detail＝0.3）。`M_CloudsWeather`（Volume、Used with Volumetric Cloud）を `MI_Clouds` の親にした。雲の層は 1.2〜12.2 km。快晴は積雲、曇りは雲が増え、雨・雪・嵐は一面の雲。積乱雲（〜11.5 km と金床）は StormClouds が 0.4 を超えたときだけ出る。多重散乱と Conservative Density（空の場所を飛ばす）を使うので、雲の負荷はほぼ 0（-game で雲なし 134 fps に対し 121〜125 fps） | `SourceArt/Tools/phase13/p22_clouds.py`（作り直して差し替える）、`p22_revert.py`（エンジンの雲に戻す）、`p22_dumpweather.py`（DA_Weather_* の値を出す） |
 | 船の細部 | `SM_CruiseShip_Detail`（約 13 万面、コリジョンなし）。中身はバルコニー 781、舷窓 620、手すり、デッキチェア 360、レドーム、アンテナ、排気管、錨。実行時に ShipBody へ付く | `SourceArt/Tools/build_ship_detail.py`, `phase13/p21_ship_detail_import.py`, `ShipKeyGuideComponent.cpp`（AttachShipDetail） |
-| タグボート・横移動 | 完成（`Prompts/Phase14_HarbourTugs.md`）。H でタグ、←→ で横移動 | `ShipHarbourComponent.*`, `SourceArt/Tools/build_tug.py` |
+| タグボート・横移動 | 完成（`Prompts/Phase14_HarbourTugs.md`）。H でタグ、←→ で横移動。外洋では非表示・呼出し不可 | `ShipHarbourComponent.*`, `SourceArt/Tools/build_tug.py` |
 | 波面カメラ | B キーで、船首の斜め前 → 船尾の斜め後ろ → 船体のすぐ横 → 元のカメラ | `ShipWaveCamComponent.*` |
 | 内装 | 完成（`Prompts/Phase12c_InteriorRealism.md`） | `SourceArt/Tools/build_interior.py` |
 | 動画 | `Movies/WaveCrest_Sailing.mp4`（1080p）と `_720p.mp4` | `SourceArt/Tools/session_tools/rec.ps1` |
 | 世界の航海（フェーズ16） | 完成。O で世界地図、実在の約 250 港、航路網の最短経路、×1000 までの早送り、Open-Meteo の実際の天気、外洋への切り替えと入港、自動セーブと R での再開 | `Source/MyProject/VoyageSubsystem.*`, `VoyageWeatherSubsystem.*`, `ShipVoyageComponent.*`, `WorldMapWidget.*`, `SourceArt/Tools/phase16/`, `Content/CruiseShip/World/` |
-| 世界の航海の仕上げ（フェーズ17） | **ブランチ `phase17-voyage-polish`。2026-11-28 に Windows でビルド・パッケージ・寄港地の流れを確認。AI 船がほぼ現れない・レーダーの重なりなどの問題あり（1 章）**。最大 7 港寄港地、区間評価と寄港地ごとの小計報酬、外洋 3 乗則燃料＆自動補給、早送り 3D 追従、外洋 AI 船 300 隻（30 km 圏内最大 12 隻 3D 表示・3 船種）・`Tab` PPI レーダー HUD・世界地図 AI 船表示 | `Prompts/Phase17_VoyagePolish.md`, `Source/MyProject/VoyageMath.h`, `VoyageTrafficMath.h`, `VoyageTrafficSubsystem.*`, `AIShipActor.*`, `ShipTrafficComponent.*`, `RadarWidget.*`, `RoutePlanner.cpp`, `ShipAutopilotComponent.cpp`, `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Tools/phase17/p17_import_traffic_ships.py`, `SourceArt/Tools/phase17/tests/` |
-| exe | `Packaged/Windows/MyProject.exe`。2026-11-28 版（フェーズ17 と AI 船・レーダー・タグボート・早送りの修正入り。港で起動・136 fps を確認。外洋は exe ではまだ試していない） | — |
+| 世界の航海の仕上げ（フェーズ17） | **`main` コミット済み（`e4ebe88`）。Windows ビルド・パッケージ・寄港地・AI 船 3D・レーダー・タグ非表示・早送り確認済み。`Voyage.Skip` 到着飛び越し修正と README／取扱説明書更新を追加（未コミット・要 Windows 再ビルド）**。最大 7 港寄港地、区間評価と寄港地ごとの小計報酬、外洋 3 乗則燃料＆自動補給、早送り 3D 追従、外洋 AI 船（世界 300 隻＋航路近隣 11 隻・30 km 圏内最大 12 隻 3D 表示・3 船種）・`Tab` PPI レーダー HUD・世界地図 AI 船表示 | `Prompts/Phase17_VoyagePolish.md`, `Source/MyProject/VoyageMath.h`, `VoyageTrafficMath.h`, `VoyageTrafficSubsystem.*`, `AIShipActor.*`, `ShipTrafficComponent.*`, `RadarWidget.*`, `RoutePlanner.cpp`, `ShipAutopilotComponent.cpp`, `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Tools/phase17/p17_import_traffic_ships.py`, `SourceArt/Tools/phase17/tests/` |
+| exe | `Packaged/Windows/MyProject.exe`。2026-11-28 版（`e4ebe88` 時点。港で起動・136 fps 確認。外洋と `Voyage.Skip` 修正分は未確認） | — |
 
 実行時に船へ付くコンポーネント（BP を変えずに `ShipKeyGuideComponent` が付ける）：
 

@@ -509,6 +509,14 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			}
 			NoticeTime = 10.f;
 		}
+		else if (V->State == EVoyageState::Arrived && Stage == EVoyageStage::Off && V->Route.IsValid())
+		{
+			// e.g. console Voyage.Skip overshot arrival before entering OpenSea: go straight to harbour approach
+			FuelAtSea = FMath::Clamp(V->SavedFuelPct, 0.f, 100.f);
+			SetShipNum(TEXT("Fuel"), FuelAtSea);
+			SetShipNum(TEXT("MissionState"), 1.f);
+			EnterHarbour();
+		}
 		break;
 	case EVoyageStage::Leaving:
 		if (V->State != EVoyageState::Planned)
