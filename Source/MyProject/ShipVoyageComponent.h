@@ -64,8 +64,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") FVector SeaCentre = FVector(-300000.0, -500000.0, 0.0);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") float RecentreCm = 200000.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") double ArriveKm = 20.0;
-	/** Where the ship is put when it arrives (outside gate 1, heading +X into the harbour). */
+	/** Where the ship is put when it arrives (outside gate 1, heading ArrivalYaw into the harbour). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") FVector ArrivalStart = FVector(30000.0, 0.0, 0.0);
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") float ArrivalYaw = 0.f;
 	/** Seconds paused at an intermediate port call after subtotal reward before moving to the departure berth. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage") float PortCallPauseSec = 6.f;
 	/** Baseline FuelUsePerMin of the stock engine (used to scale open-sea fuel burn with engine upgrades). */

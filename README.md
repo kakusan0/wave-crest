@@ -297,11 +297,12 @@ DataAsset の主な項目：WindDir（風が吹いてくる方角、北=0°・�
   - インターネットにつながっていないときは、最後に取れた天気を使います。それも無いときは、Y で選んだ天気です。
   - 送るのは船の緯度・経度だけです。
 - **セーブ**：外洋にいる間は、1 分ごとと終了時に、航海（寄港地・現在区間・残燃料・区間テレメトリを含む）を自動で保存します。次に起動したとき、世界地図に「保存した航海」が出て、**R** で再開できます。
+- **港の見た目（フェーズ18）**：寄港地・到着港の規模や地域（緯度・経度）に応じて、国際ハブ港・南国リゾート港・北欧フィヨルド港・地中海丘陵港・工業海峡港の **5 種類の架空港** へ `L_Harbor` 内でシームレスに切り替わります（地形・ターミナル・街並み・防波堤に加え、3 ゲートの並びや右舷／左舷着岸・180° 逆向き進入などのアプローチも変化します）。
 - **出典**：
   - 航路網：Eurostat SeaRoute（EUPL-1.2）
   - 地図と港：Natural Earth（パブリックドメイン）
   - 天気：Open-Meteo.com（CC BY 4.0、非商用の無料枠）
-- 詳しくは `Prompts/Phase16_RealVoyage.md` と `Prompts/Phase17_VoyagePolish.md` を見てください。
+- 詳しくは `Prompts/Phase16_RealVoyage.md`・`Prompts/Phase17_VoyagePolish.md`・`Prompts/Phase18_HarbourVariety.md` を見てください。
 ## exe（Windows 版）の作り方
 
 - 出力先：`Packaged/Windows/MyProject.exe`（フォルダごと配布。約 740MB）。起動すると港（L_Harbor）から始まり、1920×1080 のウィンドウで開きます。
@@ -373,6 +374,8 @@ DataAsset の主な項目：WindDir（風が吹いてくる方角、北=0°・�
 | `Content/CruiseShip/Meshes/Traffic` | 外洋 AI 船の 3 船種（`SM_AI_Container`・`SM_AI_Tanker`・`SM_AI_Cruise`）とマテリアル |
 | `SourceArt/Tools/phase16`, `SourceArt/Data/World` | 航路網・港・世界地図を作る Blender スクリプト（build_world.py）と、元データ・出典（SOURCES.md） |
 | `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Traffic`, `SourceArt/Tools/phase17` | 外洋 AI 船 3 船種を作る Blender スクリプト・FBX、UE 取り込み・ビルド補助スクリプト、単体／E2E テスト一式（フェーズ17） |
+| `Source/MyProject/HarbourVarietyMath.h`, `HarbourSceneryActor.*`, `HarbourVarietyComponent.*` | C++：港の見た目 5 種類の分類・動的景観切替・アプローチ同期（フェーズ18） |
+| `SourceArt/Tools/build_harbour_styles.py`, `SourceArt/Tools/phase18` | 5 種類の架空港（25 FBX）を作る Blender スクリプト、UE 取り込み・一括ビルドスクリプト、単体検証（フェーズ18） |
 | `Prompts/CruiseShipGame_Prompt.md` | 制作プロンプト（フェーズ1〜13） |
 
 ## 既知の制限

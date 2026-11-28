@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
@@ -92,6 +92,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float OvercastRayleighCut = 0.5f;
 	/** Volumetric fog in wet weather (rain, fog, storm): light shafts and a thicker air near the sea. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") bool bWetVolumetricFog = true;
+	/** Fade the directional sun light smoothly to zero as it drops below the horizon (prevents a lingering orange band at night). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") bool bFadeSunBelowHorizon = true;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky", meta = (ClampMin = 1, ClampMax = 15)) float TwilightEndDeg = 6.f;
 	/** Cloud glow of the current lightning strike (0..1), synced to the weather manager's Flash. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sea|State") float LightningFlash = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sea|State") float Night = 0.f;

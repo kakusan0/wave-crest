@@ -1,4 +1,4 @@
-﻿#include "SeaStateDirector.h"
+#include "SeaStateDirector.h"
 #include "OceanFFTSubsystem.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -437,6 +437,9 @@ void ASeaStateDirector::UpdateSky(float DeltaSeconds)
 		// a strike flickers: three pulses over ~0.7 s
 		auto Pulse = [](float T, float At, float Len) { const float X = (T - At) / Len; return X > 0.f && X < 1.f ? FMath::Sin(X * PI) : 0.f; };
 		LightningFlash = FMath::Max3(Pulse(StrikeAge, 0.f, 0.12f), 0.6f * Pulse(StrikeAge, 0.2f, 0.1f), 0.9f * Pulse(StrikeAge, 0.42f, 0.25f));
+		const float SunTwilightFade = (bFadeSunBelowHorizon && SunElev < 0.f)
+			? (1.f - Smooth01(0.f, FMath::Max(TwilightEndDeg, 1.f), -SunElev))
+			: 1.f;
 		// the weather manager adds Flash^2 x FlashLux to the sun and Flash^2 x 2 to the sky light. With the eye adapted to a
 		// dark night that whites out the whole screen; redo it after the Blueprint (this ticks later) with less at night.
 		if (BpFlash > 0.f && WeatherNum(TEXT("CLight"), 0.f) > 0.5f)
@@ -444,12 +447,19 @@ void ASeaStateDirector::UpdateSky(float DeltaSeconds)
 			const float Fl = BpFlash * BpFlash, Damp = FMath::Lerp(1.f, 0.12f, Night);
 			if (UDirectionalLightComponent* S = Sun.Get())
 			{
-				S->SetIntensity(WeatherNum(TEXT("CSun"), S->Intensity) + Fl * WeatherNum(TEXT("FlashLux"), 0.f) * Damp);
+				S->SetIntensity(WeatherNum(TEXT("CSun"), S->Intensity) * SunTwilightFade + Fl * WeatherNum(TEXT("FlashLux"), 0.f) * Damp);
 			}
 			for (TActorIterator<ASkyLight> It(W); It; ++It)
 			{
 				It->GetLightComponent()->SetIntensity(WeatherNum(TEXT("CSky"), 1.f) + Fl * 2.f * Damp);
 				break;
+			}
+		}
+		else if (SunTwilightFade < 1.f && Weather.IsValid())
+		{
+			if (UDirectionalLightComponent* S = Sun.Get())
+			{
+				S->SetIntensity(WeatherNum(TEXT("CSun"), S->Intensity) * SunTwilightFade);
 			}
 		}
 		if (UVolumetricCloudComponent* C = CloudComp.Get())

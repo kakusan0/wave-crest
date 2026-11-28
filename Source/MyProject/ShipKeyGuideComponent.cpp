@@ -4,6 +4,7 @@
 #include "WorldMapWidget.h"
 #include "ShipVoyageComponent.h"
 #include "ShipTrafficComponent.h"
+#include "HarbourVarietyComponent.h"
 #include "RadarWidget.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -269,6 +270,12 @@ void UShipKeyGuideComponent::SetupInput()
 	{
 		UShipTrafficComponent* TC = NewObject<UShipTrafficComponent>(GetOwner(), TEXT("Traffic"));
 		TC->RegisterComponent();
+	}
+	// Phase 18: runtime harbour style variety inside L_Harbor (no Blueprint edits required)
+	if (!GetOwner()->FindComponentByClass<UHarbourVarietyComponent>())
+	{
+		UHarbourVarietyComponent* HV = NewObject<UHarbourVarietyComponent>(GetOwner(), TEXT("HarbourVariety"));
+		HV->RegisterComponent();
 	}
 	WorldMapAction = NewObject<UInputAction>(this, TEXT("IA_WorldMap"));
 	WorldMapAction->ValueType = EInputActionValueType::Boolean;

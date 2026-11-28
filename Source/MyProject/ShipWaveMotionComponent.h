@@ -98,5 +98,7 @@ private:
 	float RetryTimer = 0.f;
 	float DepthTimer = 0.f;
 	TArray<float> Depths;
+	float LastBowImmersions[5] = { 0.f, 0.f, 0.f, 0.f, 0.f };
+	bool bBowPrimed = false;
 	bool bPrimed = false;
 };

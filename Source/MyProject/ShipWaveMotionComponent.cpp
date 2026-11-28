@@ -1,4 +1,4 @@
-﻿#include "ShipWaveMotionComponent.h"
+#include "ShipWaveMotionComponent.h"
 #include "OceanFFTSubsystem.h"
 #include "EngineUtils.h"
 #include "WaterBodyActor.h"
@@ -169,13 +169,14 @@ void UShipWaveMotionComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 	double SumH = 0, SumXH = 0, SumYH = 0, SumXX = 0, SumYY = 0;
 	int32 N = 0;
 	// water depth under each sample, refreshed once a second (the ship moves a few metres per second at most)
+	static constexpr int32 kBowSampleCount = 5;
 	DepthTimer -= DeltaTime;
 	const int32 NumSamples = SamplesAlong * SamplesAcross;
-	const bool bRefreshDepth = DepthTimer <= 0.f || Depths.Num() != NumSamples + 1;
+	const bool bRefreshDepth = DepthTimer <= 0.f || Depths.Num() != NumSamples + kBowSampleCount;
 	if (bRefreshDepth)
 	{
 		DepthTimer = 1.f;
-		Depths.SetNum(NumSamples + 1);
+		Depths.SetNum(NumSamples + kBowSampleCount);
 	}
 	for (int32 i = 0; i < SamplesAlong; ++i)
 	{
@@ -249,29 +250,50 @@ void UShipWaveMotionComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 		}
 	}
 
-	// how deep the stem is in the water relative to its resting draft: drives bow spray
-	const float StemRise = FMath::Sin(FMath::DegreesToRadians(WavePitch)) * HullLengthCm * 0.5f;
-	const FVector Stem = Loc + Fwd * HullLengthCm * 0.5f;
-	if (bRefreshDepth)
-	{
-		Depths[NumSamples] = WaterDepthAt(Stem);
-	}
-	HullWaterDepth = Depths[NumSamples / 2];
-	BowImmersion = SampleHeight(Stem, Depths[NumSamples]) - (WaveHeave + StemRise);
+	// 5-point bow immersion relative to the moving hull (stem, port/starboard flare, port/starboard bow shoulders)
+	static constexpr float BowFracX[kBowSampleCount] = { 0.50f, 0.44f, 0.44f, 0.36f, 0.36f };
+	static constexpr float BowFracY[kBowSampleCount] = { 0.00f, 0.22f, -0.22f, 0.42f, -0.42f };
+	const float SinPitch = FMath::Sin(FMath::DegreesToRadians(WavePitch));
+	const float SinRoll = FMath::Sin(FMath::DegreesToRadians(Roll));
+	const float Kn = FMath::Abs(Num(TEXT("SpeedKnots"), 0.f));
+	const float SpeedWaveFactor = FMath::Clamp(0.3f + Kn / 8.f, 0.f, 1.f);
+	const float SafeImmScale = FMath::Max(BowSprayImmersionCm, 1.f);
 
-	// bow spray: the Blueprint sets it from speed; add the spray thrown when the stem buries into a crest
+	HullWaterDepth = Depths[NumSamples / 2];
+	float MaxBowImm = -1e9f;
+	float MaxFromWaves = 0.f;
+	float MaxPlungeTarget = 0.f;
+	for (int32 k = 0; k < kBowSampleCount; ++k)
+	{
+		const float BX = BowFracX[k] * HullLengthCm;
+		const float BY = BowFracY[k] * HullBeamCm;
+		const FVector BP = Loc + Fwd * BX + Right * BY;
+		if (bRefreshDepth)
+		{
+			Depths[NumSamples + k] = WaterDepthAt(BP);
+		}
+		const float HullZ = WaveHeave + SinPitch * BX + RollSign * SinRoll * BY;
+		const float Imm = SampleHeight(BP, Depths[NumSamples + k]) - HullZ;
+		const float Sinking = (bBowPrimed && DeltaTime > 0.f) ? (Imm - LastBowImmersions[k]) / DeltaTime : 0.f;
+		LastBowImmersions[k] = Imm;
+		MaxBowImm = FMath::Max(MaxBowImm, Imm);
+		const float PtWaves = FMath::Clamp(Imm / SafeImmScale, 0.f, 1.f) * SpeedWaveFactor;
+		MaxFromWaves = FMath::Max(MaxFromWaves, PtWaves);
+		const float PtTarget = PtWaves * FMath::Clamp(0.5f + Sinking / 300.f, 0.f, 1.5f);
+		MaxPlungeTarget = FMath::Max(MaxPlungeTarget, PtTarget);
+	}
+	bBowPrimed = true;
+	BowImmersion = MaxBowImm;
+	LastBowImmersion = BowImmersion;
+
+	// bow spray: the Blueprint sets it from speed; add the spray thrown when the bow buries into a crest
 	if (UNiagaraComponent* Spray = Cast<UNiagaraComponent>(BowSpray.Get()))
 	{
-		const float Kn = FMath::Abs(Num(TEXT("SpeedKnots"), 0.f));
 		const float FromSpeed = FMath::Clamp((Kn - 2.f) * 0.05f, 0.f, 1.f);
-		const float FromWaves = FMath::Clamp(BowImmersion / BowSprayImmersionCm, 0.f, 1.f) * FMath::Clamp(0.3f + Kn / 8.f, 0.f, 1.f);
-		BowSprayIntensity = FMath::Max(FromSpeed, FromWaves);
+		BowSprayIntensity = FMath::Max(FromSpeed, MaxFromWaves);
 		Spray->SetVariableFloat(TEXT("Intensity"), BowSprayIntensity);
-		// plunge: the burst of water masses when the stem digs in. Rises at once, dies over ~1 s; stronger while still going down.
-		const float Sinking = DeltaTime > 0.f ? (BowImmersion - LastBowImmersion) / DeltaTime : 0.f;   // cm/s, + = digging in
-		LastBowImmersion = BowImmersion;
-		const float Target = FromWaves * FMath::Clamp(0.5f + Sinking / 300.f, 0.f, 1.5f);
-		BowPlunge = Target > BowPlunge ? FMath::Min(Target, 1.f) : FMath::FInterpTo(BowPlunge, Target, DeltaTime, 1.2f);
+		// plunge: the burst of water masses when the bow digs in. Rises at once, dies over ~1 s; stronger while still going down.
+		BowPlunge = MaxPlungeTarget > BowPlunge ? FMath::Min(MaxPlungeTarget, 1.f) : FMath::FInterpTo(BowPlunge, MaxPlungeTarget, DeltaTime, 1.2f);
 		Spray->SetVariableFloat(TEXT("Plunge"), BowPlunge);
 	}
 

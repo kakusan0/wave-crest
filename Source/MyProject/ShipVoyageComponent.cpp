@@ -1,5 +1,6 @@
 ﻿#include "ShipVoyageComponent.h"
 #include "ShipHarbourComponent.h"
+#include "HarbourVarietyComponent.h"
 #include "ShipAutopilotComponent.h"
 #include "VoyageSubsystem.h"
 #include "VoyageWeatherSubsystem.h"
@@ -365,6 +366,10 @@ void UShipVoyageComponent::ShowHarbour(bool bShow)
 	{
 		Harbour->SetAtSea(!bShow);
 	}
+	if (UHarbourVarietyComponent* Variety = GetOwner() ? GetOwner()->FindComponentByClass<UHarbourVarietyComponent>() : nullptr)
+	{
+		Variety->SetAtSea(!bShow);
+	}
 	if (bShow)
 	{
 		for (const TWeakObjectPtr<AActor>& A : Hidden)
@@ -442,7 +447,16 @@ void UShipVoyageComponent::EnterHarbour()
 	V->SetWarp(1.f);
 	bWasSkipping = false;
 	ShowHarbour(true);
-	const float Yaw = 0.f;   // +X: in through the gates
+	FString StyleTag;
+	if (UHarbourVarietyComponent* Variety = GetOwner() ? GetOwner()->FindComponentByClass<UHarbourVarietyComponent>() : nullptr)
+	{
+		Variety->ApplyPortStyle(V->Route.ToPort);
+		if (Variety->IsCustomStyleActive())
+		{
+			StyleTag = FString::Printf(TEXT("（%s）"), *Variety->GetActiveStyleNameJp());
+		}
+	}
+	const float Yaw = ArrivalYaw;
 	MoveShip(ArrivalStart, &Yaw);
 	SetShipNum(TEXT("NextGate"), 0.f);
 	SetShipBool(TEXT("Rewarded"), false);
@@ -451,12 +465,12 @@ void UShipVoyageComponent::EnterHarbour()
 	const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
 	if (V->HasNextLeg())
 	{
-		Notice = FString::Printf(TEXT("寄港地 %s に入港します（第 %d/%d 区間）。3 つのゲートを通って、北東ターミナルに着岸してください"),
-			*ToName, V->CurrentLeg + 1, FMath::Max(1, V->Legs.Num()));
+		Notice = FString::Printf(TEXT("寄港地 %s%s に入港します（第 %d/%d 区間）。3 つのゲートを通ってターミナルに着岸してください"),
+			*ToName, *StyleTag, V->CurrentLeg + 1, FMath::Max(1, V->Legs.Num()));
 	}
 	else
 	{
-		Notice = FString::Printf(TEXT("%s に入港します。3 つのゲートを通って、北東ターミナルに着岸してください"), *ToName);
+		Notice = FString::Printf(TEXT("%s%s に入港します。3 つのゲートを通ってターミナルに着岸してください"), *ToName, *StyleTag);
 	}
 	NoticeTime = 12.f;
 }
