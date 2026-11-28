@@ -351,12 +351,20 @@ void UShipVoyageComponent::UpdateSkipSteering(float DeltaTime, UVoyageSubsystem*
 	SetShipNum(TEXT("OrderR"), CruiseOrder);
 	SetShipNum(TEXT("ExecL"), CruiseOrder);
 	SetShipNum(TEXT("ExecR"), CruiseOrder);
-	SetShipNum(TEXT("SpeedKnots"), TargetKn);
-	SetShipNum(TEXT("CurrentSpeed"), TargetKn * 51.444f);
+	// ease to the cruise speed (a sudden 0 -> 18 kn jump reads as a violent surge and wrecks passenger comfort)
+	const float NowKn = ShipNum(TEXT("SpeedKnots"), TargetKn);
+	const float Kn = FMath::FInterpConstantTo(NowKn, TargetKn, DeltaTime, SkipAccelKnPerSec);
+	SetShipNum(TEXT("SpeedKnots"), Kn);
+	SetShipNum(TEXT("CurrentSpeed"), Kn * 51.444f);
 }
 
 void UShipVoyageComponent::ShowHarbour(bool bShow)
 {
+	// the tugs belong to the harbour: hidden at home while the ship is on the open sea
+	if (UShipHarbourComponent* Harbour = GetOwner() ? GetOwner()->FindComponentByClass<UShipHarbourComponent>() : nullptr)
+	{
+		Harbour->SetAtSea(!bShow);
+	}
 	if (bShow)
 	{
 		for (const TWeakObjectPtr<AActor>& A : Hidden)

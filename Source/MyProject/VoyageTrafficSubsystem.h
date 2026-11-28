@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -30,6 +30,9 @@ public:
 
 	int32 GetFleetCount() const { return Fleet.Num(); }
 
+	/** Ships kept on the player's route near the player (radar / 3D); the design target is 10-12 within 30 km. */
+	static constexpr int32 kLocalShipCount = 11;
+
 	/**
 	 * Find up to kMaxVisible3DShips (12) AI ships within kSpawnRadiusKm (30 km) of the player,
 	 * sorted by ascending range. Computes local tangent projection, CPA/TCPA, and lookout visibility.
@@ -53,6 +56,28 @@ private:
 	};
 
 	void SampleEdge(const FLaneCache& Lane, double EdgeT, int8 Dir, double& OutLon, double& OutLat, double& OutHeadingDeg) const;
+
+	/**
+	 * Local traffic: the global fleet is far too thin to meet (about one ship per 10,000 km of sea lane), so a few
+	 * ships are kept on the player's own route within ~30 km: same-direction ships (slower, overtaken) on the
+	 * starboard side of the lane, opposite ships on the port side (keep right). Staying on the route keeps them at sea.
+	 */
+	struct FLocalShip
+	{
+		VoyageTrafficMath::FAIShipState S;
+		double RouteKm = 0.0;    // position along the player's current route leg
+		double OffsetKm = 0.0;   // + right of the route direction, - left
+		bool bActive = false;
+	};
+	void UpdateLocalTraffic(const class UVoyageSubsystem* V, double SimHours);
+	bool PlaceLocalShip(FLocalShip& L, const class UVoyageSubsystem* V, bool bInitial);
+	void SampleLocalShip(FLocalShip& L, const class UVoyageSubsystem* V, double MaxTurnDeg) const;
+	static bool SampleRoute(const struct FVoyageRoute& R, double Km, double& OutLon, double& OutLat, double& OutBearingDeg);
+
+	TArray<FLocalShip> LocalShips;
+	FRandomStream LocalRng{ 170317 };
+	int32 NextLocalId = 100001;
+	FString LocalRouteKey;
 
 	TArray<VoyageTrafficMath::FAIShipState> Fleet;
 	TArray<FLaneCache> ActiveLanes;

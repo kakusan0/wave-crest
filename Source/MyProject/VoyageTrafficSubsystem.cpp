@@ -1,4 +1,4 @@
-#include "VoyageTrafficSubsystem.h"
+﻿#include "VoyageTrafficSubsystem.h"
 #include "VoyageSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -198,6 +198,7 @@ void UVoyageTrafficSubsystem::Tick(float DeltaTime)
 	{
 		bHasLastUtc = false;
 	}
+	UpdateLocalTraffic(V, FMath::Max(SimHours, 0.0));
 	if (SimHours <= 0.0)
 	{
 		return;
@@ -240,14 +241,24 @@ void UVoyageTrafficSubsystem::GetNearbyShips(
 	TArray<VoyageTrafficMath::FNearbyShip>& OutShips) const
 {
 	OutShips.Reset();
-	if (Fleet.Num() == 0)
-	{
-		return;
-	}
 	const double LookoutKm = VoyageTrafficMath::ComputeLookoutRangeKm(VisibilityM, SunElevDeg);
 
+	TArray<const VoyageTrafficMath::FAIShipState*> All;
+	All.Reserve(Fleet.Num() + LocalShips.Num());
 	for (const VoyageTrafficMath::FAIShipState& S : Fleet)
 	{
+		All.Add(&S);
+	}
+	for (const FLocalShip& L : LocalShips)
+	{
+		if (L.bActive)
+		{
+			All.Add(&L.S);
+		}
+	}
+	for (const VoyageTrafficMath::FAIShipState* SP : All)
+	{
+		const VoyageTrafficMath::FAIShipState& S = *SP;
 		double EastKm = 0.0;
 		double NorthKm = 0.0;
 		VoyageTrafficMath::ProjectLocalKm(PlayerLon, PlayerLat, S.Lon, S.Lat, EastKm, NorthKm);
@@ -280,5 +291,146 @@ void UVoyageTrafficSubsystem::GetNearbyShips(
 	if (OutShips.Num() > VoyageTrafficMath::kMaxVisible3DShips)
 	{
 		OutShips.SetNum(VoyageTrafficMath::kMaxVisible3DShips);
+	}
+}
+
+// ------------------------------------------------------------------ local traffic on the player's route
+bool UVoyageTrafficSubsystem::SampleRoute(const FVoyageRoute& R, double Km, double& OutLon, double& OutLat, double& OutBearingDeg)
+{
+	const int32 N = R.Points.Num();
+	if (N < 2 || R.CumKm.Num() != N)
+	{
+		return false;
+	}
+	const double D = FMath::Clamp(Km, 0.0, R.CumKm.Last());
+	int32 Lo = 0;
+	int32 Hi = N - 1;
+	while (Hi - Lo > 1)
+	{
+		const int32 Mid = (Lo + Hi) / 2;
+		if (R.CumKm[Mid] <= D) { Lo = Mid; } else { Hi = Mid; }
+	}
+	const FVector2D& P0 = R.Points[Lo];
+	const FVector2D& P1 = R.Points[Hi];
+	const double SegLen = FMath::Max(1e-6, R.CumKm[Hi] - R.CumKm[Lo]);
+	const double A = FMath::Clamp((D - R.CumKm[Lo]) / SegLen, 0.0, 1.0);
+	double Lon = P0.X + VoyageTrafficMath::WrapLonDeltaDeg(P1.X - P0.X) * A;
+	if (Lon > 180.0) { Lon -= 360.0; }
+	if (Lon < -180.0) { Lon += 360.0; }
+	OutLon = Lon;
+	OutLat = FMath::Lerp(P0.Y, P1.Y, A);
+	OutBearingDeg = UVoyageSubsystem::InitialBearingDeg(P0.X, P0.Y, P1.X, P1.Y);
+	return true;
+}
+
+void UVoyageTrafficSubsystem::SampleLocalShip(FLocalShip& L, const UVoyageSubsystem* V, double MaxTurnDeg) const
+{
+	double Lon = 0.0, Lat = 0.0, Brg = 0.0;
+	if (!SampleRoute(V->Route, L.RouteKm, Lon, Lat, Brg))
+	{
+		L.bActive = false;
+		return;
+	}
+	// offset to the side of the lane: right of the route direction = bearing + 90
+	const double R = FMath::DegreesToRadians(Brg);
+	const double EastKm = L.OffsetKm * FMath::Cos(R);
+	const double NorthKm = -L.OffsetKm * FMath::Sin(R);
+	constexpr double KmPerDegLat = 111.195;
+	const double CosLat = FMath::Max(0.05, FMath::Cos(FMath::DegreesToRadians(Lat)));
+	L.S.Lat = Lat + NorthKm / KmPerDegLat;
+	L.S.Lon = Lon + EastKm / (KmPerDegLat * CosLat);
+	const double Target = VoyageTrafficMath::NormalizeDeg360(L.S.Dir >= 0 ? Brg : Brg + 180.0);
+	if (MaxTurnDeg < 0.0)
+	{
+		L.S.HeadingDeg = Target;
+	}
+	else
+	{
+		// turn smoothly at the route's corners instead of snapping
+		const double Delta = FMath::UnwindDegrees(Target - L.S.HeadingDeg);
+		L.S.HeadingDeg = VoyageTrafficMath::NormalizeDeg360(L.S.HeadingDeg + FMath::Clamp(Delta, -MaxTurnDeg, MaxTurnDeg));
+	}
+}
+
+bool UVoyageTrafficSubsystem::PlaceLocalShip(FLocalShip& L, const UVoyageSubsystem* V, bool bInitial)
+{
+	const double Total = V->Route.TotalKm;
+	// first fill: anywhere within ~25 km ahead or behind; later: appear ahead (beyond 14 km) and come into view
+	double D = bInitial ? double(LocalRng.FRandRange(-24.f, 28.f)) : double(LocalRng.FRandRange(14.f, 28.f));
+	if (bInitial && FMath::Abs(D) < 3.0)
+	{
+		D = D < 0.0 ? D - 3.0 : D + 3.0;
+	}
+	const double Km = V->AlongKm + D;
+	// not in the port approaches (the harbour scene takes over there) and only on this leg's route
+	if (Km < 6.0 || Km > Total - 6.0)
+	{
+		L.bActive = false;
+		return false;
+	}
+	const bool bSame = LocalRng.FRand() < 0.5f;
+	const float Roll = LocalRng.FRand();
+	const VoyageTrafficMath::EShipClass Cls =
+		Roll < 0.50f ? VoyageTrafficMath::EShipClass::Container :
+		Roll < 0.85f ? VoyageTrafficMath::EShipClass::Tanker :
+		               VoyageTrafficMath::EShipClass::Cruise;
+	L.S = VoyageTrafficMath::FAIShipState();
+	L.S.Id = NextLocalId++;
+	L.S.ShipClass = Cls;
+	L.S.LengthM = VoyageTrafficMath::DefaultLengthM(Cls);
+	// same-direction ships are a little slower than a cruise ship at 18 kn, so they are overtaken
+	L.S.SpeedKn = bSame
+		? FMath::Min(VoyageTrafficMath::DefaultSpeedKn(Cls), 16.0) * double(LocalRng.FRandRange(0.78f, 0.95f))
+		: VoyageTrafficMath::DefaultSpeedKn(Cls) * double(LocalRng.FRandRange(0.9f, 1.1f));
+	L.S.Dir = bSame ? 1 : -1;
+	L.OffsetKm = (bSame ? 1.0 : -1.0) * double(LocalRng.FRandRange(1.2f, 4.0f));
+	L.RouteKm = Km;
+	L.bActive = true;
+	SampleLocalShip(L, V, -1.0);
+	return L.bActive;
+}
+
+void UVoyageTrafficSubsystem::UpdateLocalTraffic(const UVoyageSubsystem* V, double SimHours)
+{
+	if (!V || V->State != EVoyageState::AtSea || !V->Route.IsValid())
+	{
+		LocalShips.Reset();
+		LocalRouteKey.Reset();
+		return;
+	}
+	const FString Key = FString::Printf(TEXT("%d:%d:%.3f"), V->Route.FromPort, V->Route.ToPort, V->Route.TotalKm);
+	if (Key != LocalRouteKey)
+	{
+		// new leg (or new voyage): fill the neighbourhood afresh
+		LocalRouteKey = Key;
+		LocalShips.SetNum(kLocalShipCount);
+		for (FLocalShip& L : LocalShips)
+		{
+			PlaceLocalShip(L, V, true);
+		}
+	}
+	const double MaxTurnDeg = FMath::Max(0.5, 20.0 * SimHours * 60.0);   // about 20 degrees a minute
+	int32 Respawns = 0;
+	for (FLocalShip& L : LocalShips)
+	{
+		if (!L.bActive)
+		{
+			if (Respawns < 2 && PlaceLocalShip(L, V, false))
+			{
+				++Respawns;
+			}
+			continue;
+		}
+		L.RouteKm += double(L.S.Dir) * L.S.SpeedKn * VoyageTrafficMath::kKmPerNm * SimHours;
+		SampleLocalShip(L, V, MaxTurnDeg);
+		const double Behind = V->AlongKm - L.RouteKm;
+		const bool bGone = !L.bActive || Behind > VoyageTrafficMath::kSpawnRadiusKm
+			|| L.RouteKm - V->AlongKm > VoyageTrafficMath::kSpawnRadiusKm + 4.0
+			|| L.RouteKm < 0.0 || L.RouteKm > V->Route.TotalKm;
+		if (bGone && Respawns < 2)
+		{
+			PlaceLocalShip(L, V, false);
+			++Respawns;
+		}
 	}
 }

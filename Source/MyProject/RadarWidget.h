@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
@@ -19,6 +19,8 @@ public:
 	void Toggle();
 	void SetRadarVisible(bool bInVisible);
 	bool IsRadarVisible() const { return bRadarVisible; }
+	/** The ship's voyage component: the scope is drawn only while it sails the open sea (not in a harbour). */
+	void SetVoyage(class UShipVoyageComponent* InVoyage) { Voyage = InVoyage; }
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radar")
 	float MaxRangeKm = float(VoyageTrafficMath::kSpawnRadiusKm);
@@ -31,4 +33,5 @@ protected:
 private:
 	FSlateFontInfo MakeFont(int32 Size, bool bBold = false) const;
 	bool bRadarVisible = true;
+	TWeakObjectPtr<class UShipVoyageComponent> Voyage;
 };

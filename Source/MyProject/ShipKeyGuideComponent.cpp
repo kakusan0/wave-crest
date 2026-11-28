@@ -292,6 +292,7 @@ void UShipKeyGuideComponent::SetupInput()
 	Radar = CreateWidget<URadarWidget>(PC, URadarWidget::StaticClass());
 	if (Radar)
 	{
+		Radar->SetVoyage(GetOwner()->FindComponentByClass<UShipVoyageComponent>());
 		Radar->AddToViewport(36);
 	}
 	Panel = CreateWidget<UKeyGuideWidget>(PC, UKeyGuideWidget::StaticClass());

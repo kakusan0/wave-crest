@@ -18,7 +18,7 @@ $h = $p.MainWindowHandle
 if ([W]::IsIconic($h)) { [W]::ShowWindow($h, 4) | Out-Null; Start-Sleep -Milliseconds 800 }  # restore without activating
 foreach ($kk in ($Keys -split "," | Where-Object { $_ })) {
   $parts = $kk -split ":"; $k = $parts[0]; $hold = if ($parts.Count -gt 1) { [int]$parts[1] } else { 120 }
-  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "Home" { 0x24 } "Esc" { 0x1B } default { [int][char]$k.ToUpper() } }
+  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } default { [int][char]$k.ToUpper() } }
   $sc = [W]::MapVirtualKey($vk, 0)
   [W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16))) | Out-Null
   Start-Sleep -Milliseconds $hold

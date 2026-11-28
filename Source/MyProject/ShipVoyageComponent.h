@@ -76,6 +76,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage|Skip") float SkipMaxTurnDegPerSec = 12.f;
 	/** Fallback cruise speed (kn) for the 3D ship during Skip mode. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage|Skip") float SkipCruiseKn = 18.f;
+	/** How fast the 3D ship eases to the cruise speed in Skip mode (kn per real second). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage|Skip") float SkipAccelKnPerSec = 0.3f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Voyage") EVoyageStage Stage = EVoyageStage::Off;
 
 private:

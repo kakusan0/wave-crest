@@ -71,6 +71,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Harbour") void SetCrabInput(float Value);
 	/** Phase 17: reset harbour arrival/departure flags and tug state for the next leg of a multi-port voyage. */
 	UFUNCTION(BlueprintCallable, Category = "Harbour") void ResetForNextLeg();
+	/** Open sea (world voyage): the tugs stay home, hidden, and cannot be called. Back in a harbour they show again at home. */
+	void SetAtSea(bool bInAtSea);
+	bool IsAtSea() const { return bAtSea; }
 
 	/** Sideways speed from the bow + stern thrusters at zero speed (m/s). Real large ships: about 0.3-0.5 kn. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Harbour") float CrabMaxMs = 0.25f;
@@ -105,6 +108,7 @@ private:
 	void MoveTugs(float DeltaTime);
 	float GripFactor() const;
 
+	bool bAtSea = false;
 	UPROPERTY(Transient) TArray<TObjectPtr<ATugBoat>> Tugs;
 	UPROPERTY(Transient) TObjectPtr<UHarbourNoticeWidget> NoticeUi;
 	TWeakObjectPtr<UWaterBodyComponent> Water;

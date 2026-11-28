@@ -342,6 +342,11 @@ void UShipHarbourComponent::ToggleTugs()
 	{
 		return;
 	}
+	if (bAtSea)
+	{
+		Say(TEXT("外洋ではタグボートは呼べません（入港すると呼べます）"));
+		return;
+	}
 	const int32 M = FMath::RoundToInt(Num(TEXT("MissionState")));
 	if (Phase == ETugPhase::Departure || Phase == ETugPhase::Assist || Phase == ETugPhase::Coming)
 	{
@@ -362,6 +367,39 @@ void UShipHarbourComponent::ToggleTugs()
 	Phase = ETugPhase::Coming;
 	bArrivalDone = true;
 	Say(TEXT("タグボートを呼びました。まもなく船に付きます"));
+}
+
+void UShipHarbourComponent::SetAtSea(bool bInAtSea)
+{
+	if (bAtSea == bInAtSea)
+	{
+		return;
+	}
+	bAtSea = bInAtSea;
+	if (bAtSea)
+	{
+		Phase = ETugPhase::Home;
+		bDepartureDone = true;
+		bArrivalDone = false;   // the tugs come out again on arrival
+		LateralMs = 0.f;
+	}
+	for (int32 I = 0; I < Tugs.Num(); ++I)
+	{
+		ATugBoat* T = Tugs[I];
+		if (!IsValid(T))
+		{
+			continue;
+		}
+		T->ShowLine(false);
+		T->Velocity = FVector::ZeroVector;
+		T->SetActorHiddenInGame(bAtSea);
+		if (!bAtSea && I < 2)
+		{
+			FVector Pos = HomePos[I];
+			Pos.Z = WaveZ(Pos);
+			T->SetActorLocationAndRotation(Pos, FRotator(0.f, HomeYaw, 0.f));
+		}
+	}
 }
 
 void UShipHarbourComponent::ResetForNextLeg()
@@ -456,7 +494,7 @@ void UShipHarbourComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	{
 		TargetLat += Crab * CrabMaxMs * G;
 	}
-	switch (Phase)
+	switch (bAtSea ? ETugPhase::Home : Phase)
 	{
 	case ETugPhase::Departure:
 		if (M == 1)
@@ -530,7 +568,10 @@ void UShipHarbourComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	{
 		Ship->AddActorWorldOffset(R * LateralMs * 100.f * DeltaTime);
 	}
-	MoveTugs(DeltaTime);
+	if (!bAtSea)
+	{
+		MoveTugs(DeltaTime);
+	}
 
 	NoticeTimer -= DeltaTime;
 	if (NoticeUi)

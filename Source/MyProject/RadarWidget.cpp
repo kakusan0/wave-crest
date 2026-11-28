@@ -2,6 +2,7 @@
 #include "VoyageSubsystem.h"
 #include "VoyageTrafficSubsystem.h"
 #include "VoyageWeatherSubsystem.h"
+#include "ShipVoyageComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Rendering/DrawElements.h"
@@ -74,10 +75,19 @@ int32 URadarWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo, co
 	{
 		return Layer;
 	}
+	// open sea only: not in the departure harbour nor while coming in to the berth
+	if (const UShipVoyageComponent* VC = Voyage.Get())
+	{
+		if (VC->Stage != EVoyageStage::OpenSea)
+		{
+			return Layer;
+		}
+	}
 
 	const FVector2D Size = Geo.GetLocalSize();
 	const float ScopeR = 96.f;
-	const FVector2D Centre(ScopeR + 28.f, Size.Y - ScopeR - 92.f);
+	// left edge, above the speed panel (which takes the bottom ~250 px) and below the weather lines at the top left
+	const FVector2D Centre(ScopeR + 42.f, Size.Y - ScopeR - 312.f);
 	const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
 	const float RangeLimKm = FMath::Clamp(MaxRangeKm, 1.f, float(VoyageTrafficMath::kSpawnRadiusKm));
 
