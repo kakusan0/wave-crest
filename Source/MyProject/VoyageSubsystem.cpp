@@ -782,6 +782,11 @@ void UVoyageSubsystem::RegisterCommands()
 		AdvanceAlongRoute(A.Num() ? FCString::Atod(*A[0]) : 1.0);
 		UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString());
 	});
+	Add(TEXT("Voyage.Fuel"), TEXT("Voyage.Fuel <pct>: set the open-sea fuel (development; tests the 15% / 0% warnings)"), [this](const TArray<FString>& A)
+	{
+		PendingFuelPct = FMath::Clamp(A.Num() ? FCString::Atof(*A[0]) : 100.f, 0.f, 100.f);
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Fuel -> %.1f%%"), PendingFuelPct);
+	});
 	Add(TEXT("Voyage.Status"), TEXT("Print the voyage state"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
 	Add(TEXT("Voyage.Save"), TEXT("Save the voyage"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("Voyage.Save %d"), SaveVoyage() ? 1 : 0); });
 	Add(TEXT("Voyage.Load"), TEXT("Load the voyage"), [this](const TArray<FString>&)

@@ -100,6 +100,8 @@ private:
 	float BannerTimer = 0.f;
 	FString Notice;
 	float NoticeTime = 0.f;
+	/** Shown on the banner's first line for as long as the finished voyage stays on screen (Stage Done). */
+	FString DoneText;
 
 	// Phase 17: intermediate port-call departure reset & state
 	FVector DepartStartLoc = FVector::ZeroVector;

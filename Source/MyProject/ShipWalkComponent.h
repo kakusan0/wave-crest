@@ -136,4 +136,9 @@ private:
 	float NoticeTimer = 0.f;
 	float FpsAccum = 0.f;
 	int32 FpsFrames = 0;
+	/** Ship body transform of the previous walking tick: an airborne passenger (jump, fall) is carried by the ship's motion since then. */
+	FTransform LastBodyXf;
+	bool bHasLastBody = false;
+	int32 TicksSinceLanded = 1000;
+	int32 CarryAfterLandTicks = 1;
 };

@@ -1,12 +1,12 @@
 # 引き継ぎ書（別のセッションで作業を続けるために）
 
-最終更新：2026-11-28（フェーズ17 を Windows 実機でビルド・パッケージし、寄港地の流れを確認した時点）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
+最終更新：2026-11-28 午後（フェーズ17 の確認の続き：航海完了・燃料の警告・exe の外洋・README と取扱説明書。ブランチ `phase17-verify-docs`）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
 
 この文書だけで、新しいセッションが作業を続けられるように書いています。各フェーズの詳しい設計は `Prompts/Phase*.md` にあります。
 
 ---
 
-リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`（main、Git LFS）。コミットとプッシュはユーザーに言われたときだけ。
+リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`（main ＝ `e4ebe88`、フェーズ17 まで。Git LFS）。**次にやることの一覧は `Prompts/NEXT_AI_PROMPT.md` の「最新の状況」**。コミットとプッシュはユーザーに言われたときだけ。
 
 ## 0. ユーザーとの約束（必ず守る）
 
@@ -18,6 +18,70 @@
 - テストで画面を撮るときは、ゲームのウィンドウだけを撮る。画面全体は撮らない（ユーザーの他のアプリが写る）。
 
 ## 1. 次にやること
+
+### いちばん新しい状況（2026-11-28 午後、ブランチ `phase17-verify-docs`、未コミット）
+
+`main`（`e4ebe88`）から切ったブランチ。NEXT_AI_PROMPT.md の「次にやること」1〜6 を進めた。2 つのセッションで分担した（このセッション：燃料・exe・資料。別のセッション：航海完了の表示・着岸後の舵・船内のジャンプ・カジノの設計書）。
+
+**次にやること（ユーザーに頼む・相談する）**：
+1. コミットとプッシュ（言われてから）。
+2. exe の世界地図のマウス操作（港の連続クリック・右クリック／BackSpace・Shift＋右クリック／Delete・ホイール・ドラッグ・Enter）。本物のマウスを動かさない約束なので、AI は試していない。
+3. 段階 2（港の見た目）の相談。
+4. Tab でレーダーが消える／出るかを、実際のキーボードで試してもらう。
+5. カジノ（フェーズ18）：相談事項はユーザーがすべて決めた（`Prompts/Phase18_Casino.md` の 0.1 節：人のモデルは Blender で一から、ヨーロピアンルーレット、ディーラーと勝負するポーカー、チップは最初 1,000・出港と寄港で ＋500・上限 5,000、いつでも営業、7 甲板の船尾側、台ごとに 2〜4 人＋にぎわいの客 25 人、作る順番は 部屋 → スロット → 人 → 台のゲーム）。**18a（部屋と家具）はできた（2026-11-28 夕方、エディタ版 -game で確認。exe はまだ作り直していない）**。
+   - 作ったもの：
+     - Blender：`SourceArt/Tools/build_casino.py` → `SourceArt/Casino/SM_Casino_*.fbx`。スロット 3 台の列・ルーレット台とローター・ブラックジャック台・カリビアンスタッド台・バカラ台・両替所の 7 種類。
+     - 取り込み：`SourceArt/Tools/phase18/p18_import_casino.py`（エディタを閉じて、コマンドレットで実行）→ `/Game/CruiseShip/Interior/Casino/`、テーマ `DA_Theme_Casino`（MI は `Themes/Casino/`。照明 700 cd）、部屋 `DA_RoomType_ShipCasino`（24 m × 28 m）。
+   - C++：
+     - `URoomTypeData::Fixed`（決めた位置に置く家具。`FRoomFixedFurniture`）。`ARoomBuilder` が乱数の家具より先に置き、天井の照明の位置にもする。
+     - 7 甲板の船尾側（x −32〜−8 m）にカジノを追加。後ろの横通路の西の壁を外してカジノの扉につないだ。
+     - プールデッキへの出口を、カジノの後ろの壁の中央（x −31 m）に移した。
+     - 開発用の CVar `Walk.Start x:y:yaw`（歩くモードを始める位置。`-ExecCmds` ではコンマが区切りになるので `:` で書く）。
+   - 中身：
+     - スロット 16 列（48 台）。西の壁沿いに 8 列、背中合わせの島に 8 列。
+     - テーブル 4 台（通路の南にブラックジャックとルーレット、北にスタッドとバカラ。客は通路側を向く）。
+     - 東の壁に両替所とバー。
+   - 画像：`Saved/Shots/game/p18c_sheet.png`（扉から見た全体）、`p18d_0.png`（ブラックジャックとルーレット）。歩くモードで 26〜37 fps（エディタ版）。
+   - 未確認・気になる点：
+     - 客室から廊下を歩いてカジノに入る道。試験では `Walk.Start` でカジノの中から始めた。
+     - プールデッキとの行き来。
+     - 隣の客室の西の壁と、カジノの東の壁が 10 cm 重なる。
+     - ラシャの色は、目の高さからだと暗く見える。
+     - exe（Shipping）での見た目。
+   - 次は 18b（スロットとチップ。`UCasinoSubsystem`・座る操作・スロットの画面）。
+
+**確かめたこと**：
+1. **最後の港での「航海完了」**（エディタ版 -game。`-ExecCmds="Voyage.Plan Yokohama Busan,Voyage.Depart,Voyage.Skip 37.4"` → `3`・`4`・`9` を 3 回（×8））
+   - 着岸（自動着岸で約 7 分）→ MISSION CLEAR、報酬 ¥100,342〜100,345、上の行に「★★★ ETA ほぼ定刻 … 航海倍率 ×1.78」。`Saved/SaveGames/Voyage.sav` が消え、ShipLoadout.sav（所持金）が更新される。
+   - ログに `Voyage complete: 航海完了：Yokohama → Busan 681 海里・1.6 日`。
+   - 直したこと（別のセッション）：Done のあいだ、上の行に「航海完了：…」を出し続ける（前は 30 秒のお知らせだけで、上の行は「残り 7 海里 … 早送り ×1」のままだった）。お知らせには「O：世界地図で次の航海」を添える（`ShipVoyageComponent` の `DoneText`）。
+   - 画像：`Saved/Shots/game/p17done3_*.png`（直す前）、`p17done5_d1〜d3.png`（直した後）。
+2. **着岸後に船が回り続ける件**（別のセッションが直した）
+   - 原因：舵角保持の方式（RHold）のとき、`ReleaseRudder` が `OrderRudder` を中央に戻していなかった（着岸後も舵が左 33〜34°）。
+   - 修正：`ShipAutopilotComponent.cpp` の `ReleaseRudder` を直し、着岸完了（DockStage 4）に入った最初の 1 回にも呼ぶ。確認：RUDDER 0° MIDSHIPS、針路は 2 分間 358° のまま。
+3. **船内でジャンプすると後ろへ下がる件**（ユーザーの報告。別のセッションが直した）
+   - 原因：船は位置を直接動かすので足場の速度が 0。ジャンプの間、人が取り残される（17 kn で約 5.8 m）。
+   - 修正（`ShipWalkComponent`）：空中の間、船の移動分を人にも足して運ぶ。着地直後の 1 Tick も運ぶ（エンジンが新しい足場に追従し始めるのが 1 フレーム遅れるため。0 だと −30 cm、2 だと ＋30 cm）。Tick の順番は 船 → 運ぶ処理 → CharacterMovement。確認：17.4 kn でジャンプ 4 回、ずれ ±10 cm 以内。
+4. **燃料の警告と非常低速**（エディタ版 -game。開発用コマンド `Voyage.Fuel <％>` を足した）
+   - `Voyage.Fuel 15.3` → 世界地図で ×1000 → 15% をまたいだ所で「注意：燃料残り 15% 以下（速度上限 79%）。寄港地に着岸すると満タン補給されます」。速度は 17.4 kn（22 kn の 79%）で頭打ち。左上の FUEL が赤。
+   - `Voyage.Fuel 0.3` → ×1000 → 0% で「警告：燃料が 0% になりました。非常低速（46%）で航行します。最寄りの寄港地で補給してください」。速度は 10.1 kn（46%）。×1 に戻しても 10.1 kn のまま（BP の非常低速）。
+   - 画像：`Saved/Shots/game/p17fuelA_*`（15%）、`p17fuelB_*`（0%）、`p17fuel14_*`。警告は `LogTemp: Voyage fuel: low/empty warning` としてログにも出す。
+   - 注意：`Voyage.Skip` は燃料を減らさない（×1 の間は実際の速さで計算するため）。燃料を減らす試験は ×10 以上の早送りで行う。
+5. **exe で外洋**（16:18 に Shipping を作り直した。全員の修正入り）
+   - 手順：エディタ版 -game で `-ExecCmds="Voyage.Plan Yokohama Busan Shanghai,Voyage.Depart,Voyage.Skip 12,Voyage.Save"` → `Saved/SaveGames/Voyage.sav` を `%LOCALAPPDATA%\MyProject\Saved\SaveGames\` にコピー（元は無かった）→ exe の世界地図（O）に「保存した航海」が出る → R で再開 → O で閉じると外洋。
+   - 確認：`[1/2] Yokohama → Busan 残り 465 海里`、雨の外洋、レーダー「30 km 11 隻」、W で全速 18 kn まで加速（快適度 100%）、世界地図の早送り、B の波面カメラ（船体の横）、V で船内（ラウンジ）を歩く・Space。歩くモードで 55〜60 fps（1920×1080）。
+   - 画像：`Saved/Shots/game/p17exe_*.png`（一覧 `p17exe_sheetA.png`・`p17exe_sheetB.png`）。試験の後、exe 側の Voyage.sav は消して元に戻した。
+   - **確かめられなかったこと**：Tab でレーダーを消す操作（PostMessage で送った Tab では切り替わらなかった。Slate のフォーカス移動に取られた可能性。実際のキーボードで試してもらう）。exe での着岸・航海完了（エディタ版でだけ確認）。
+   - 気づいたこと：歩くモード（V）のときも、左下にレーダーが出たまま。
+6. **資料**：README（「世界の航海の仕上げ（フェーズ17）」の節・Tab キー・フォルダ構成・既知の制限）、取扱説明書のローカル版（`Docs/` と `Packaged/Windows/取扱説明書.md`）と共有版（https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA ）に、寄港地・区間の評価・外洋の燃料・早送り・AI の船・レーダー（Tab）・外洋のタグボートを書いた。
+
+**残っている問題・気づいたこと**：
+- RATING 1/3（港のミッションの BP の評価。岸壁への接触 1 回などで決まる）と ★★★（航海の区間の評価）は別のもので、見た目が食い違う。手は付けていない。
+- `-walkfps` で起動すると、fps の数字が上の行（「航海完了」など）に重なる（試験のときだけ）。
+- 燃料 14% の試験の終わりに、W を押した後、自動操船「速度保持 0.0 kn」が入って半速後進になっていた。原因は調べていない（キー送りの影響かもしれない）。
+- 前の「残っている問題」1〜3（下の節）はそのまま。
+
+**変更したファイル（未コミット）**：`Source/MyProject/VoyageSubsystem.h/.cpp`（`PendingFuelPct`・`Voyage.Fuel`）、`ShipVoyageComponent.h/.cpp`（燃料の開発用の適用・警告のログ・`DoneText`）、`ShipAutopilotComponent.cpp`、`ShipWalkComponent.*`、`README.md`、`Docs/WAVE_CREST_取扱説明書.md`、`Prompts/HANDOFF.md`、`Prompts/NEXT_AI_PROMPT.md`、`Prompts/Phase18_Casino.md`（新規）。18a で、`InteriorTypes.h`・`RoomBuilder.cpp`・`ShipWalkComponent.cpp`、新規の `SourceArt/Tools/build_casino.py`・`SourceArt/Tools/phase18/`・`SourceArt/Casino/`・`Content/CruiseShip/Interior/Casino/`・`Content/CruiseShip/Interior/Themes/Casino/`・`DA_Theme_Casino`・`DA_RoomType_ShipCasino`。
 
 ### 2026-11-28 の Windows 実機確認の結果（フェーズ17）
 
@@ -35,7 +99,7 @@
   1. `Voyage.Skip` で到着点を飛び越すと、船が港のスタート画面のまま止まる（Stage Off で State Arrived を拾わない）。コンソールの試験でだけ起きる。
   2. 区間評価の天気が「最大風 0 kn・波 0 m」になることがある：コンソールの Skip で天気を取る前に区間が進んだため（試験の都合）。
   3. AI 船は航路のすぐ横を走るので、自分で航路を大きく外れて操船すると、まわりに船がいなくなる。
-- **未確認**：燃料 15%／0% の警告と 46% 非常低速、最終港の「航海完了」、exe の世界地図のマウス操作（ユーザーに頼む）。
+- **未確認**（→ 燃料と航海完了は午後に確認済み。上の節）：燃料 15%／0% の警告と 46% 非常低速、最終港の「航海完了」、exe の世界地図のマウス操作（ユーザーに頼む）。
 - 未コミット：`MyProject.Build.cs`、`wincap2.ps1`（Tab・Back・Delete キーを追加）、C++ の修正（`VoyageTrafficSubsystem.*`・`RadarWidget.*`・`ShipHarbourComponent.*`・`ShipVoyageComponent.*`・`ShipKeyGuideComponent.cpp`）、`SourceArt/Traffic/*.fbx`（LFS）、`Content/CruiseShip/Meshes/Traffic/`。
 
 ### 前の AI の書いた手順（参考）
@@ -66,8 +130,8 @@
 | 内装 | 完成（`Prompts/Phase12c_InteriorRealism.md`） | `SourceArt/Tools/build_interior.py` |
 | 動画 | `Movies/WaveCrest_Sailing.mp4`（1080p）と `_720p.mp4` | `SourceArt/Tools/session_tools/rec.ps1` |
 | 世界の航海（フェーズ16） | 完成。O で世界地図、実在の約 250 港、航路網の最短経路、×1000 までの早送り、Open-Meteo の実際の天気、外洋への切り替えと入港、自動セーブと R での再開 | `Source/MyProject/VoyageSubsystem.*`, `VoyageWeatherSubsystem.*`, `ShipVoyageComponent.*`, `WorldMapWidget.*`, `SourceArt/Tools/phase16/`, `Content/CruiseShip/World/` |
-| 世界の航海の仕上げ（フェーズ17） | **ブランチ `phase17-voyage-polish`。2026-11-28 に Windows でビルド・パッケージ・寄港地の流れを確認。AI 船がほぼ現れない・レーダーの重なりなどの問題あり（1 章）**。最大 7 港寄港地、区間評価と寄港地ごとの小計報酬、外洋 3 乗則燃料＆自動補給、早送り 3D 追従、外洋 AI 船 300 隻（30 km 圏内最大 12 隻 3D 表示・3 船種）・`Tab` PPI レーダー HUD・世界地図 AI 船表示 | `Prompts/Phase17_VoyagePolish.md`, `Source/MyProject/VoyageMath.h`, `VoyageTrafficMath.h`, `VoyageTrafficSubsystem.*`, `AIShipActor.*`, `ShipTrafficComponent.*`, `RadarWidget.*`, `RoutePlanner.cpp`, `ShipAutopilotComponent.cpp`, `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Tools/phase17/p17_import_traffic_ships.py`, `SourceArt/Tools/phase17/tests/` |
-| exe | `Packaged/Windows/MyProject.exe`。2026-11-28 版（フェーズ17 と AI 船・レーダー・タグボート・早送りの修正入り。港で起動・136 fps を確認。外洋は exe ではまだ試していない） | — |
+| 世界の航海の仕上げ（フェーズ17） | **main（`e4ebe88`）に入っている。2026-11-28 午後に、航海完了・燃料の警告と非常低速・exe の外洋を確認し、航海完了の表示・着岸後の舵・船内のジャンプを直した（ブランチ `phase17-verify-docs`、未コミット。1 章）**。最大 7 港寄港地、区間評価と寄港地ごとの小計報酬、外洋 3 乗則燃料＆自動補給、早送り 3D 追従、外洋 AI 船 300 隻（30 km 圏内最大 12 隻 3D 表示・3 船種）・`Tab` PPI レーダー HUD・世界地図 AI 船表示 | `Prompts/Phase17_VoyagePolish.md`, `Source/MyProject/VoyageMath.h`, `VoyageTrafficMath.h`, `VoyageTrafficSubsystem.*`, `AIShipActor.*`, `ShipTrafficComponent.*`, `RadarWidget.*`, `RoutePlanner.cpp`, `ShipAutopilotComponent.cpp`, `SourceArt/Tools/build_traffic_ships.py`, `SourceArt/Tools/phase17/p17_import_traffic_ships.py`, `SourceArt/Tools/phase17/tests/` |
+| exe | `Packaged/Windows/MyProject.exe`。2026-11-28 16:18 版（フェーズ17 と、午後の修正（航海完了の表示・着岸後の舵・ジャンプ・`Voyage.Fuel`）入り。保存した航海を R で再開して外洋を確認。着岸は exe ではまだ） | — |
 
 実行時に船へ付くコンポーネント（BP を変えずに `ShipKeyGuideComponent` が付ける）：
 
@@ -198,7 +262,8 @@ GameInstance のサブシステム（レベルを変えても残る）：`UVoyag
   - Phase16_RealVoyage（世界の航海）
 - 次の作業計画（別の AI への引き継ぎプロンプト）：`Prompts/NEXT_AI_PROMPT.md`
 - 取扱説明書：`Docs/WAVE_CREST_取扱説明書.md`（共有版：https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA ）
-- メモリ：`~/.claude/projects/C--UnrealProjects-MyProject/memory/`（ビルドや MCP のコツ）
+- 作業のコツ：`Prompts/AI_TIPS.md`（Claude のメモリ `~/.claude/projects/C--UnrealProjects-MyProject/memory/` の内容を、どの AI でも読めるように写したもの）
+- ほかの AI 向けのルール：リポジトリ直下の `AGENTS.md`（Google Antigravity などが自動で読み込む）
 
 ## 6. 終わった作業の記録（フェーズ15 の VFX、2026-11-27）
 

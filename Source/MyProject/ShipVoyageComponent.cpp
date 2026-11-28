@@ -251,6 +251,14 @@ void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyag
 	{
 		return;
 	}
+	if (V->PendingFuelPct >= 0.f)
+	{
+		// development (Voyage.Fuel): set the fuel and let the 15% / 0% warnings fire again
+		FuelAtSea = V->PendingFuelPct;
+		V->PendingFuelPct = -1.f;
+		bLowFuelWarned = false;
+		bEmptyFuelWarned = false;
+	}
 	const bool bSkip = V->GetWarp() >= V->SkipThreshold;
 	const double AlongDeltaKm = FMath::Max(0.0, V->AlongKm - LastAlongKm);
 	LastAlongKm = V->AlongKm;
@@ -280,12 +288,14 @@ void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyag
 		bLowFuelWarned = true;
 		Notice = TEXT("警告：燃料が 0% になりました。非常低速（46%）で航行します。最寄りの寄港地で補給してください");
 		NoticeTime = 12.f;
+		UE_LOG(LogTemp, Log, TEXT("Voyage fuel: empty warning (fuel %.1f%%)"), FuelAtSea);
 	}
 	else if (FuelAtSea <= 15.f && !bLowFuelWarned)
 	{
 		bLowFuelWarned = true;
 		Notice = TEXT("注意：燃料残り 15% 以下（速度上限 79%）。寄港地に着岸すると満タン補給されます");
 		NoticeTime = 10.f;
+		UE_LOG(LogTemp, Log, TEXT("Voyage fuel: low warning (fuel %.1f%%)"), FuelAtSea);
 	}
 
 	// Per-leg telemetry: worst weather and time-weighted passenger comfort
@@ -580,8 +590,10 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 				const int32 StartPort = (V->ItineraryPorts.Num() >= 2) ? V->ItineraryPorts[0] : V->Route.FromPort;
 				const FString FromName = V->GetPorts().IsValidIndex(StartPort) ? V->GetPorts()[StartPort].Name : TEXT("");
 				const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
-				Notice = FString::Printf(TEXT("航海完了：%s → %s  %.0f 海里・%.1f 日"), *FromName, *ToName, TotalKm / 1.852, Days);
+				DoneText = FString::Printf(TEXT("航海完了：%s → %s  %.0f 海里・%.1f 日"), *FromName, *ToName, TotalKm / 1.852, Days);
+				Notice = DoneText + TEXT("  （O：世界地図で次の航海）");
 				NoticeTime = 30.f;
+				UE_LOG(LogTemp, Log, TEXT("Voyage complete: %s"), *DoneText);
 			}
 		}
 		break;
@@ -658,6 +670,10 @@ void UShipVoyageComponent::UpdateBanner()
 		{
 			L1 = FString::Printf(TEXT("寄港中：%s（%d/%d 区間完了）  次の目的地：%s（%.0f 海里）"),
 				*PortCallPortName, PortCallCompletedLeg, PortCallTotalLegs, *To, V->Route.TotalKm / 1.852);
+		}
+		else if (Stage == EVoyageStage::Done)
+		{
+			L1 = DoneText;
 		}
 		else if (Stage == EVoyageStage::Leaving)
 		{

@@ -73,6 +73,24 @@ struct FRoomFurnitureRule
 	int32 Max = 1;
 };
 
+/** A piece placed at a fixed spot in the room (casino tables, slot banks): placed before the random furniture. */
+USTRUCT(BlueprintType)
+struct FRoomFixedFurniture
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interior")
+	TObjectPtr<UStaticMesh> Mesh = nullptr;
+
+	/** Room-local position of the mesh origin (cm; X along the width, Y along the depth, Z above the floor). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interior")
+	FVector Location = FVector::ZeroVector;
+
+	/** Room-local yaw (degrees). 0 = the mesh front (Unreal +Y) faces the room's +Y. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interior")
+	float Yaw = 0.f;
+};
+
 /** Room shape and furnishing rules (DA_RoomType_*). Sizes are in 1 m grid cells; one storey is 3 m. */
 UCLASS(BlueprintType)
 class MYPROJECT_API URoomTypeData : public UPrimaryDataAsset
@@ -129,6 +147,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interior")
 	TArray<FRoomFurnitureRule> Furniture;
+
+	/** Pieces at fixed spots (placed first; the random furniture keeps clear of them). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Interior")
+	TArray<FRoomFixedFurniture> Fixed;
 };
 
 /** Materials and lighting of a decoration style (DA_Theme_*). */

@@ -161,6 +161,8 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegComfortSum = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double LegComfortWeight = 0.0;
 	UPROPERTY(BlueprintReadWrite, Category = "Voyage") float SavedFuelPct = 100.f;
+	/** Development: `Voyage.Fuel <pct>` sets the open-sea fuel; the ship component applies it once and resets this to -1. */
+	float PendingFuelPct = -1.f;
 	void ResetLegTelemetry();
 
 	/** Open-sea re-centring (Phase 16e): the "real" sea position of a world point is world + origin.
