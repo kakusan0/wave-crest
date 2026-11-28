@@ -30,7 +30,7 @@ AShipWalker::AShipWalker()
 	M->bImpartBaseVelocityX = M->bImpartBaseVelocityY = M->bImpartBaseVelocityZ = false;
 	M->bImpartBaseAngularVelocity = false;
 	M->bIgnoreBaseRotation = false;
-	M->bUseFlatBaseForFloorChecks = false;
+	M->bUseFlatBaseForFloorChecks = true;
 	M->bCanWalkOffLedges = true;
 	M->bMaintainHorizontalGroundVelocity = true;
 }

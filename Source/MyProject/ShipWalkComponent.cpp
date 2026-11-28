@@ -3,6 +3,8 @@
 #include "RoomBuilder.h"
 #include "RoutePlanner.h"
 #include "ShipAutopilotComponent.h"
+#include "ShipWaveMotionComponent.h"
+#include "ShipHarbourComponent.h"
 #include "EngineUtils.h"
 #include "InteriorTypes.h"
 #include "Blueprint/WidgetTree.h"
@@ -433,6 +435,21 @@ void UShipWalkComponent::ToggleWalk()
 			return;
 		}
 		Walker->WalkOwner = this;
+		if (UCharacterMovementComponent* Move = Walker->GetCharacterMovement())
+		{
+			// Strictly order CharacterMovement AFTER the ship, wave motion, and harbour movement each frame
+			// so UpdateBasedMovement() always uses the final frame-N deck transform (no 1-frame camera jitter).
+			Move->PrimaryComponentTick.AddPrerequisite(Ship, Ship->PrimaryActorTick);
+			if (UShipWaveMotionComponent* Wave = Ship->FindComponentByClass<UShipWaveMotionComponent>())
+			{
+				Move->PrimaryComponentTick.AddPrerequisite(Wave, Wave->PrimaryComponentTick);
+			}
+			if (UShipHarbourComponent* Harbour = Ship->FindComponentByClass<UShipHarbourComponent>())
+			{
+				Move->PrimaryComponentTick.AddPrerequisite(Harbour, Harbour->PrimaryComponentTick);
+			}
+			Walker->PrimaryActorTick.AddPrerequisite(Move, Move->PrimaryComponentTick);
+		}
 		WalkerLocal = SpawnPoint;
 		ClearRooms();
 		StreamRooms(true);
