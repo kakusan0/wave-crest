@@ -15,6 +15,7 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
@@ -28,6 +29,10 @@ namespace
 	const TCHAR* DataDir = TEXT("/Game/CruiseShip/Interior/Data/");
 	const TCHAR* ThemeDir = TEXT("/Game/CruiseShip/Interior/Themes/");
 	constexpr float DeckZ = 2100.f;   // deck 7 floor, ship-local (window band 21.1-23.0 m)
+
+	// development aid (screenshots of rooms far from the cabin): "Walk.Start -2600:0:0" = ship-local x, y (cm) and yaw
+	TAutoConsoleVariable<FString> CVarWalkStart(TEXT("Walk.Start"), TEXT(""),
+		TEXT("Development: where walk mode (V) starts on deck 7, as \"x,y,yaw\" in ship-local cm / degrees. Empty = the cabin."));
 
 	FShipRoomSpec Room(const TCHAR* Type, const TCHAR* Theme, float X, float Y, float Yaw, int32 Seed, int32 Omit)
 	{
@@ -115,7 +120,10 @@ UShipWalkComponent::UShipWalkComponent()
 	// corridors (open toward the rooms) and the aft cross passage
 	Rooms.Add(Room(TEXT("DA_RoomType_ShipCorridor"), TEXT("DA_Theme_Modern"), -800.f, 700.f, 0.f, 1, 1 | 4));
 	Rooms.Add(Room(TEXT("DA_RoomType_ShipCorridor"), TEXT("DA_Theme_Modern"), -800.f, -900.f, 0.f, 2, 1 | 4));
-	Rooms.Add(Room(TEXT("DA_RoomType_ShipCross"), TEXT("DA_Theme_Modern"), -800.f, -700.f, 0.f, 3, 1 | 2 | 4));
+	// the aft cross passage opens (no west wall) onto the casino's door
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCross"), TEXT("DA_Theme_Modern"), -800.f, -700.f, 0.f, 3, 1 | 2 | 4 | 8));
+	// ---- casino aft of the cross passage (Phase 19a): x -32 .. -8 m, y -14 .. +14 m (inside the 15.3 m side walls)
+	Rooms.Add(Room(TEXT("DA_RoomType_ShipCasino"), TEXT("DA_Theme_Casino"), -3200.f, -1400.f, 0.f, 9, 0));
 	// centre: library, cafe-bar, dining room (doors on the port corridor) and the forward lobby
 	Rooms.Add(Room(TEXT("DA_RoomType_ShipLibrary"), TEXT("DA_Theme_Nautical"), -600.f, -700.f, 0.f, 4, 2));
 	Rooms.Add(Room(TEXT("DA_RoomType_ShipCafeBar"), TEXT("DA_Theme_Tropical"), 200.f, -700.f, 0.f, 6, 2));
@@ -123,7 +131,8 @@ UShipWalkComponent::UShipWalkComponent()
 	Rooms.Add(Room(TEXT("DA_RoomType_ShipLobby"), TEXT("DA_Theme_Luxury"), 2800.f, -700.f, 0.f, 8, 1 | 4));
 
 	// ---- doors to the open decks (pool terrace aft, bow deck, aft mooring deck)
-	Links.Add(Link(FVector(-700, 0, DeckZ + 100), 0.f, TEXT("E：船内（デッキ7）へ"),
+	// the pool-deck stairs leave from the middle of the casino's aft wall (the walk to the pool deck goes through the casino)
+	Links.Add(Link(FVector(-3100, 0, DeckZ + 100), 0.f, TEXT("E：船内（デッキ7・カジノ）へ"),
 		FVector(-11600, 900, 2800), 180.f, TEXT("E：プールデッキへ出る")));
 	Links.Add(Link(FVector(4050, 0, DeckZ + 100), 180.f, TEXT("E：船内（デッキ7）へ"),
 		FVector(11800, 0, 1500), 0.f, TEXT("E：船首の甲板へ出る")));
@@ -429,7 +438,19 @@ void UShipWalkComponent::ToggleWalk()
 		FActorSpawnParameters SP;
 		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		const FTransform Xf = BodyXf();
-		Walker = GetWorld()->SpawnActor<AShipWalker>(AShipWalker::StaticClass(), Xf.TransformPosition(SpawnPoint), FRotator(0.f, Xf.Rotator().Yaw + SpawnYaw, 0.f), SP);
+		FVector Start = SpawnPoint;
+		float StartYaw = SpawnYaw;
+		{
+			// "x,y,yaw" or "x:y:yaw" (-ExecCmds splits its commands at commas, so use ':' there)
+			TArray<FString> P;
+			CVarWalkStart.GetValueOnGameThread().Replace(TEXT(":"), TEXT(",")).ParseIntoArray(P, TEXT(","));
+			if (P.Num() >= 2)
+			{
+				Start = FVector(FCString::Atof(*P[0]), FCString::Atof(*P[1]), DeckZ + 100.f);
+				StartYaw = P.Num() >= 3 ? FCString::Atof(*P[2]) : 0.f;
+			}
+		}
+		Walker = GetWorld()->SpawnActor<AShipWalker>(AShipWalker::StaticClass(), Xf.TransformPosition(Start), FRotator(0.f, Xf.Rotator().Yaw + StartYaw, 0.f), SP);
 		if (!Walker)
 		{
 			return;
@@ -450,7 +471,7 @@ void UShipWalkComponent::ToggleWalk()
 			}
 			Walker->PrimaryActorTick.AddPrerequisite(Move, Move->PrimaryComponentTick);
 		}
-		WalkerLocal = SpawnPoint;
+		WalkerLocal = Start;
 		ClearRooms();
 		StreamRooms(true);
 		UpdateRoomCollision(true);
@@ -459,7 +480,7 @@ void UShipWalkComponent::ToggleWalk()
 			Sub->RemoveMappingContext(ShipMapping);
 		}
 		PC->Possess(Walker);
-		PlaceWalker(Walker, SpawnPoint, SpawnYaw);
+		PlaceWalker(Walker, Start, StartYaw);
 		EngageAutopilot();
 		bWalking = true;
 		ShowHint(true);

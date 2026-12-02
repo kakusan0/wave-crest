@@ -115,9 +115,10 @@ void UShipAutopilotComponent::SetTelegraph(int32 Step)
 
 void UShipAutopilotComponent::ReleaseRudder()
 {
-	if (bWroteRudder && Num(TEXT("RHold")) < 0.5f)
+	if (bWroteRudder)
 	{
-		SetNum(TEXT("RudderInput"), 0.f);
+		// hold mode keeps the last rudder order, so centre that order too (or the ship keeps turning)
+		SetNum(Num(TEXT("RHold")) > 0.5f ? TEXT("OrderRudder") : TEXT("RudderInput"), 0.f);
 	}
 	if (WrittenThruster != 0.f)
 	{
@@ -385,6 +386,11 @@ void UShipAutopilotComponent::Dock(float DeltaTime)
 
 	if (MissionState() == 2)
 	{
+		if (DockStage != 4)
+		{
+			// docked: centre the rudder once, or the last helm order keeps the ship turning at the berth
+			ReleaseRudder();
+		}
 		DockStage = 4;
 		SetTelegraph(2);
 		if (WrittenThruster != 0.f)

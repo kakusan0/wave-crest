@@ -708,6 +708,27 @@ bool ARoomBuilder::TryHang(UStaticMesh* Mesh, FRandomStream& Rng)
 void ARoomBuilder::GenerateFurniture()
 {
 	FRandomStream Rng(Seed * 104729 + 7);
+	// fixed pieces first (casino tables, slot banks), so the random furniture keeps clear of them
+	for (const FRoomFixedFurniture& F : RoomType->Fixed)
+	{
+		if (!F.Mesh)
+		{
+			continue;
+		}
+		const FVector2D P(F.Location.X, F.Location.Y);
+		const FBox2D Fp = Footprint(F.Mesh, P, F.Yaw, 0.f);
+		Mark(Fp);
+		if (F.Location.Z < 1.f)
+		{
+			// floor pieces are also spots for ceiling fittings (a chandelier over each table, in list order)
+			CenterSpots.Add(Fp.GetCenter());
+			CenterYaw.Add(F.Yaw);
+		}
+		const FTransform T3 = Xf(P, F.Location.Z, F.Yaw);
+		const int32 Acc = PickAccent(F.Mesh, Rng);
+		Layout.Add({ F.Mesh, T3, Acc });
+		Add(F.Mesh, T3, Acc);
+	}
 	static const EFurniturePlacement Order[] = { EFurniturePlacement::AgainstWall, EFurniturePlacement::Corner, EFurniturePlacement::Center,
 		EFurniturePlacement::Rug, EFurniturePlacement::WallHang, EFurniturePlacement::Ceiling };
 	for (EFurniturePlacement Pass : Order)
