@@ -61,6 +61,98 @@ namespace SubmarineMath
 		return std::atan2(BowZ - SternZ, SpanCm) * 57.2957795f;
 	}
 
+	// ---- 20c: diving. Depth = depth of the hull axis below mean sea level (m), positive down.
+	constexpr float SurfacedDepthM = 0.f;
+	constexpr float PeriscopeDepthM = 18.f;    // the periscope / masts reach above the water
+	constexpr float SubmergedFromM = 8.f;      // deeper than this the deck is under and the submerged speed applies
+	constexpr float TestDepthM = 300.f;        // safe depth: warned beyond it
+	constexpr float CrushDepthM = 450.f;       // the boat goes no deeper (the game warns instead of losing the boat)
+	constexpr float MaxDivePitchDeg = 15.f;
+	constexpr float HullRadiusM = 5.4f;
+
+	/** Depth orders R (deeper) / F (shallower) step through. */
+	inline float DepthStop(int32_t I)
+	{
+		static const float Stops[] = { 0.f, 18.f, 40.f, 80.f, 150.f, 250.f, 300.f, 400.f };
+		const int32_t N = int32_t(sizeof(Stops) / sizeof(Stops[0]));
+		return Stops[I < 0 ? 0 : (I >= N ? N - 1 : I)];
+	}
+	inline int32_t NumDepthStops() { return 8; }
+	/** The next order from the current one: Dir +1 deeper, -1 shallower. */
+	inline float NextDepthStop(float CurrentOrderM, int32_t Dir)
+	{
+		if (Dir > 0)
+		{
+			for (int32_t I = 0; I < NumDepthStops(); ++I)
+			{
+				if (DepthStop(I) > CurrentOrderM + 0.5f) { return DepthStop(I); }
+			}
+			return DepthStop(NumDepthStops() - 1);
+		}
+		for (int32_t I = NumDepthStops() - 1; I >= 0; --I)
+		{
+			if (DepthStop(I) < CurrentOrderM - 0.5f) { return DepthStop(I); }
+		}
+		return 0.f;
+	}
+
+	/** How well the planes bite: water flowing over them (full from about 5 kn). */
+	inline float PlaneEffect(float SpeedMs)
+	{
+		const float E = std::fabs(SpeedMs) / (5.f * KnToMs);
+		return E > 1.f ? 1.f : E;
+	}
+
+	/** Dive angle the planesmen ask for (degrees, positive = bow down) to reach the ordered depth. Going astern the
+	 *  boat moves the other way along its axis, so the angle is reversed. Near the order it eases off (no overshoot). */
+	inline float CommandDivePitchDeg(float DepthM, float OrderM, float SpeedMs)
+	{
+		float P = (OrderM - DepthM) * 0.5f;
+		P = P > MaxDivePitchDeg ? MaxDivePitchDeg : (P < -MaxDivePitchDeg ? -MaxDivePitchDeg : P);
+		return SpeedMs < 0.f ? -P : P;
+	}
+
+	/** The hull's dive angle follows the command slowly (a long boat). */
+	inline float StepDivePitch(float PitchDeg, float CmdDeg, float SpeedMs, float Dt, float RateDegS = 2.f)
+	{
+		const float Target = CmdDeg * PlaneEffect(SpeedMs);
+		const float D = Target - PitchDeg;
+		const float Max = RateDegS * Dt;
+		return PitchDeg + (D > Max ? Max : (D < -Max ? -Max : D));
+	}
+
+	/** Vertical speed from the tanks (m/s, positive = deeper): flooding the main ballast to leave the surface, blowing it
+	 *  to come up, and a little trim near the order so the boat can change depth slowly even when stopped. */
+	inline float BallastRateMs(float DepthM, float OrderM, bool bEmergencyBlow)
+	{
+		if (bEmergencyBlow)
+		{
+			return DepthM > 0.f ? -3.f : 0.f;
+		}
+		if (OrderM <= 0.f)
+		{
+			return DepthM > 0.f ? -0.8f : 0.f;   // main ballast blown: up to the surface
+		}
+		if (DepthM < SubmergedFromM && OrderM > DepthM)
+		{
+			return 0.5f;                          // vents open: the boat settles below the surface
+		}
+		float T = (OrderM - DepthM) * 0.02f;     // trim
+		return T > 0.25f ? 0.25f : (T < -0.25f ? -0.25f : T);
+	}
+
+	/** Depth change per second: the boat moving along its pitched axis, plus the tanks. */
+	inline float DepthRateMs(float SpeedMs, float DivePitchDeg, float BallastMs)
+	{
+		return SpeedMs * std::sin(DivePitchDeg / 57.2957795f) + BallastMs;
+	}
+
+	/** How much the surface waves still move the boat at this depth (1 on the surface, ~0 below 40 m). */
+	inline float WaveInfluence(float DepthM)
+	{
+		return DepthM <= 0.f ? 1.f : std::exp(-DepthM / 12.f);
+	}
+
 	inline const char* OrderNameUtf8(int32_t Order)
 	{
 		static const char* Names[7] = {

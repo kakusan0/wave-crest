@@ -60,6 +60,8 @@ public:
 	/** Seconds for the wake to build up or die down after a speed change. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Wake") float WakeResponseS = 12.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Sea|State") float WakeStrength = 0.f;
+	/** the water material's own "Wake Half Beam" (it also clips the water inside the hull); 0 while the ship is hidden */
+	float HullHalfBeamCm = -1.f;
 	/** The analytic wake (Kelvin arms, wash) assumes a straight course, so it is kept short; the trail map carries the rest. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Wake") float WakeAnalyticMaxCm = 90000.f;
 

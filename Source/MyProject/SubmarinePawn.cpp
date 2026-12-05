@@ -253,23 +253,95 @@ void ASubmarinePawn::Float(float Dt)
 	const bool bSurfaced = DepthM < 8.f;
 	SpeedMs = StepSpeed(SpeedMs, TargetSpeedMs(Order, bSurfaced), Dt);
 	RudderDeg = StepRudder(RudderDeg, RudderOrderDeg, Dt);
+	const float PrevHeading = HeadingDeg;
 	HeadingDeg = FRotator::NormalizeAxis(HeadingDeg + YawRateDegS(SpeedMs, RudderDeg) * Dt);
+
+	// 20c: depth from the planes (dive angle along the boat's way) and the tanks, kept off the sea floor
+	{
+		// the keel stays 2 m off the floor (under the bow, the middle and the stern): the planesmen level off above it
+		const float MaxDepth = SeabedDepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM - 2.f;
+		const float Reach = FMath::Min(DepthOrderM, FMath::Max(MaxDepth, 0.f));
+		const float Ballast = BallastRateMs(DepthM, Reach, bEmergencyBlow);
+		DivePitchDeg = StepDivePitch(DivePitchDeg, bEmergencyBlow ? -MaxDivePitchDeg : CommandDivePitchDeg(DepthM, Reach, SpeedMs), SpeedMs, Dt);
+		const float Rate = DepthRateMs(SpeedMs, DivePitchDeg, Ballast);
+		float NewDepth = DepthM + Rate * Dt;
+		if (Rate > 0.f && NewDepth > MaxDepth)
+		{
+			NewDepth = FMath::Max(DepthM, FMath::Max(MaxDepth, 0.f));
+			if (FloorWarnCooldown <= 0.f && DepthOrderM > NewDepth + 1.f)
+			{
+				Say(FString::Printf(TEXT("海底が近い：ここの水深は %.0f m。これより深くは潜れない（外洋へ出る）"), SeabedDepthM));
+				FloorWarnCooldown = 8.f;
+			}
+		}
+		NewDepth = FMath::Clamp(NewDepth, 0.f, CrushDepthM);
+		if (NewDepth > TestDepthM && DepthM <= TestDepthM)
+		{
+			Say(TEXT("警告：安全深度 300 m を超えた（圧壊深度 450 m）"));
+		}
+		if (NewDepth >= CrushDepthM && DepthWarnCooldown <= 0.f)
+		{
+			Say(TEXT("警告：圧壊深度。これ以上は潜れない"));
+			DepthWarnCooldown = 6.f;
+		}
+		if (bEmergencyBlow && NewDepth <= 0.f)
+		{
+			bEmergencyBlow = false;
+			Say(TEXT("緊急浮上：浮上した"));
+		}
+		DepthM = NewDepth;
+		FloorWarnCooldown = FMath::Max(0.f, FloorWarnCooldown - Dt);
+		DepthWarnCooldown = FMath::Max(0.f, DepthWarnCooldown - Dt);
+	}
 
 	const FRotator YawOnly(0.f, HeadingDeg, 0.f);
 	const FVector Fwd = YawOnly.Vector();
 	const FVector Right = FRotationMatrix(YawOnly).GetUnitAxis(EAxis::Y);
 	FVector P = GetActorLocation() + Fwd * (SpeedMs * 100.f * Dt);
+	// quays, land and ships stop the hull: a move (or turn) that brings any part of the outline closer to something is refused
+	{
+		TArray<float> Now, Next;
+		HullClearance(GetActorLocation(), PrevHeading, Now);
+		HullClearance(P, HeadingDeg, Next);
+		bool bBlocked = false;
+		for (int32 K = 0; K < Next.Num(); ++K)
+		{
+			if (Next[K] < 1.f && Next[K] < Now[K] - KINDA_SMALL_NUMBER)
+			{
+				bBlocked = true;
+				break;
+			}
+		}
+		if (bBlocked)
+		{
+			P = GetActorLocation();
+			HeadingDeg = PrevHeading;
+			if (FMath::Abs(SpeedMs) > 0.5f && ContactCooldown <= 0.f)
+			{
+				Say(FString::Printf(TEXT("接触！　%.1f kn で岸壁・陸・船に当たって止まった（号令を逆にして離れる）"), FMath::Abs(SpeedMs) / KnToMs));
+				ContactCooldown = 3.f;
+			}
+			SpeedMs = 0.f;
+		}
+		ContactCooldown = FMath::Max(0.f, ContactCooldown - Dt);
+	}
 	// float on the waves: heave from the middle, pitch / roll from the ends and sides (smoothed, a heavy hull)
 	const float Mid = WaterZAt(P);
 	const float Bow = WaterZAt(P + Fwd * 4000.f), Stern = WaterZAt(P - Fwd * 4000.f);
 	const float Stb = WaterZAt(P + Right * 500.f), Port = WaterZAt(P - Right * 500.f);
-	const float TargetPitch = WaveFollow * SurfacePitchDeg(Bow, Stern, 8000.f);
-	const float TargetRoll = WaveFollow * 0.6f * SurfacePitchDeg(Port, Stb, 1000.f);
+	// the waves move the boat less the deeper it goes
+	const float WaveW = WaveInfluence(DepthM);
+	const float TargetPitch = WaveW * WaveFollow * SurfacePitchDeg(Bow, Stern, 8000.f);
+	const float TargetRoll = WaveW * WaveFollow * 0.6f * SurfacePitchDeg(Port, Stb, 1000.f);
 	PitchDeg = FMath::FInterpTo(PitchDeg, TargetPitch, Dt, 1.2f);
 	RollDeg = FMath::FInterpTo(RollDeg, TargetRoll, Dt, 1.0f);
-	const float TargetZ = (Mid + Bow + Stern) / 3.f - SurfacedAxisDepthCm - DepthM * 100.f;
+	const float MeanSea = Water.IsValid() ? float(Water->GetComponentLocation().Z) : Mid;
+	const float SeaZ = MeanSea + ((Mid + Bow + Stern) / 3.f - MeanSea) * WaveW;
+	const float TargetZ = SeaZ - SurfacedAxisDepthCm - DepthM * 100.f;
 	P.Z = FMath::FInterpTo(GetActorLocation().Z, TargetZ, Dt, 1.5f);
-	SetActorLocationAndRotation(P, FRotator(PitchDeg, HeadingDeg, RollDeg));
+	SetActorLocationAndRotation(P, FRotator(PitchDeg - DivePitchDeg, HeadingDeg, RollDeg));
+	// the floor under the bow, the middle and the stern (the shallowest counts)
+	SeabedDepthM = FMath::Min3(FloorDepthM(P + Fwd * 5000.f, MeanSea), FloorDepthM(P, MeanSea), FloorDepthM(P - Fwd * 5000.f, MeanSea));
 
 	// Phase 20 look: the boat's own wake in the sea's foam map (behind the pump-jet, and the bow wave peeling off
 	// both sides of the bow), and the bow spray, all growing with speed
@@ -298,6 +370,52 @@ void ASubmarinePawn::Float(float Dt)
 	}
 }
 
+void ASubmarinePawn::HullClearance(const FVector& Loc, float Heading, TArray<float>& Out) const
+{
+	// the outline at two heights (deck edge and below the waterline), traced out from the centreline. Complex traces: the
+	// sea floor's simple collision reaches above the water.
+	static const FVector2D Probes[] = { { 5600.f, 0.f }, { 3800.f, 430.f }, { 3800.f, -430.f }, { 0.f, 580.f }, { 0.f, -580.f },
+		{ -3200.f, 480.f }, { -3200.f, -480.f }, { -5600.f, 0.f } };
+	static const float Heights[] = { 150.f, -400.f };
+	const FRotator Yaw(0.f, Heading, 0.f);
+	const FVector Fwd = Yaw.Vector();
+	const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubHull), true, this);
+	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+	{
+		Q.AddIgnoredActor(*It);   // the sea itself has collision
+	}
+	Out.Reset();
+	for (const float H : Heights)
+	{
+		for (const FVector2D& Pr : Probes)
+		{
+			// from the centreline (a little inside the probe's station) out to the outline
+			const FVector From = Loc + Fwd * (Pr.X * 0.6f) + FVector(0.f, 0.f, H);
+			const FVector To = Loc + Fwd * Pr.X + Right * Pr.Y + FVector(0.f, 0.f, H);
+			float Frac = 1.f;
+			FCollisionQueryParams QQ = Q;
+			for (int32 Try = 0; Try < 4; ++Try)
+			{
+				FHitResult Hit;
+				if (!GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_WorldStatic, QQ))
+				{
+					break;
+				}
+				const AActor* A = Hit.GetActor();
+				if (A && (A->IsHidden() || A->IsA<ASubWeaponActor>() || A->IsA<APawn>()))
+				{
+					QQ.AddIgnoredActor(A);   // the hidden cruise ship and harbour, our own weapons
+					continue;
+				}
+				Frac = Hit.Time;
+				break;
+			}
+			Out.Add(Frac);
+		}
+	}
+}
+
 void ASubmarinePawn::AnimateParts(float Dt)
 {
 	// the pump-jet rotor turns with the shaft, the X-stern fins follow the rudder
@@ -320,7 +438,21 @@ void ASubmarinePawn::AnimateParts(float Dt)
 	}
 	if (bSailView && SailCam)
 	{
+		// 20c: below the surface the sail-top view becomes the periscope: its head stays just above the water while the
+		// masts reach (down to 24 m); deeper, the view stays on the sail top, under the water
+		SailCam->SetRelativeLocation(SailTopEye);
+		if (DepthM >= SubmarineMath::SubmergedFromM && DepthM <= 24.f)
+		{
+			FVector Eye = SailCam->GetComponentLocation();
+			Eye.Z = WaterZAt(Eye) + 150.f;
+			SailCam->SetWorldLocation(Eye);
+		}
 		SailCam->SetWorldRotation(FRotator(LookPitch, HeadingDeg + LookYaw, 0.f));
+	}
+	if (SailPlanes)
+	{
+		// the sail planes show the dive angle being asked for (bow down = planes' leading edge down)
+		SailPlanes->SetRelativeRotation(FRotator(-FMath::Clamp(SubmarineMath::CommandDivePitchDeg(DepthM, DepthOrderM, SpeedMs) * 1.6f, -25.f, 25.f), 0.f, 0.f));
 	}
 }
 
@@ -336,8 +468,13 @@ void ASubmarinePawn::UpdateHud()
 	const float Hdg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
 	const FString Rudder = FMath::Abs(RudderDeg) < 0.5f ? FString(TEXT("中央"))
 		: FString::Printf(TEXT("%s %.0f°"), RudderDeg < 0.f ? TEXT("取舵") : TEXT("面舵"), FMath::Abs(RudderDeg));
-	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s  深度 %.0f m（浮上）  水上最大 %.0f kn\nW／S：号令  A／D：舵  X：舵中央  C：カメラ（追従・セイルの上）  F2：客船に戻る"),
-		Hdg, *Rudder, DepthM, MaxSurfacedKn);
+	// 20c depth gauge: depth below the surface (axis + 3 m), the order, the dive angle, the floor below the keel
+	const TCHAR* State = bEmergencyBlow ? TEXT("緊急浮上") : (DepthM < 0.5f ? TEXT("浮上") : (DepthM < SubmergedFromM ? TEXT("潜航中") : (DepthM <= 24.f ? TEXT("潜望鏡深度") : TEXT("潜航"))));
+	const FString Floor = SeabedDepthM < 5000.f ? FString::Printf(TEXT("  海底まで %.0f m"), FMath::Max(0.f, SeabedDepthM - DepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM)) : FString(TEXT("  海底：深い"));
+	const FString Pitch = DivePitchDeg > 0.5f ? FString::Printf(TEXT("  艦首下げ %.0f°"), DivePitchDeg) : (DivePitchDeg < -0.5f ? FString::Printf(TEXT("  艦首上げ %.0f°"), -DivePitchDeg) : FString());
+	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s  最大 %.0f kn\n深度 %.0f m（%s）  目標 %.0f m%s%s%s\nW／S：号令  A／D：舵  X：舵中央  R／F：深く／浅く  Z：緊急浮上  C：カメラ（追従・セイル／潜望鏡）  F2：客船に戻る"),
+		Hdg, *Rudder, DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn, DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor,
+		DepthM > TestDepthM ? TEXT("  ⚠ 安全深度超え") : TEXT(""));
 	// weapons and sonar
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
@@ -376,6 +513,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	Float(Dt);
 	AnimateParts(Dt);
 	UpdateOrbit(Dt);
+	UpdateBoatUnderwater();
 	UpdateWeapons(Dt);
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
 	{
@@ -423,6 +561,9 @@ void ASubmarinePawn::BuildInput()
 	FollowAction = Make(TEXT("IA_SubFollow"), EInputActionValueType::Boolean);
 	GuideAction = Make(TEXT("IA_SubGuide"), EInputActionValueType::Boolean);
 	OrbitAction = Make(TEXT("IA_SubOrbit"), EInputActionValueType::Boolean);
+	DeeperAction = Make(TEXT("IA_SubDeeper"), EInputActionValueType::Boolean);
+	ShallowerAction = Make(TEXT("IA_SubShallower"), EInputActionValueType::Boolean);
+	BlowAction = Make(TEXT("IA_SubBlow"), EInputActionValueType::Boolean);
 	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Submarine"));
 	Mapping->MapKey(OrderUpAction, EKeys::W);
 	Mapping->MapKey(OrderDownAction, EKeys::S);
@@ -441,6 +582,9 @@ void ASubmarinePawn::BuildInput()
 	Mapping->MapKey(FollowAction, EKeys::G);
 	Mapping->MapKey(GuideAction, EKeys::N);
 	Mapping->MapKey(OrbitAction, EKeys::MiddleMouseButton);
+	Mapping->MapKey(DeeperAction, EKeys::R);
+	Mapping->MapKey(ShallowerAction, EKeys::F);
+	Mapping->MapKey(BlowAction, EKeys::Z);
 }
 
 void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -466,6 +610,9 @@ void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EI->BindAction(GuideAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnGuide);
 		EI->BindAction(OrbitAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrbit);
 		EI->BindAction(OrbitAction, ETriggerEvent::Completed, this, &ASubmarinePawn::OnOrbit);
+		EI->BindAction(DeeperAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnDeeper);
+		EI->BindAction(ShallowerAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnShallower);
+		EI->BindAction(BlowAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnEmergencyBlow);
 	}
 }
 
@@ -772,6 +919,121 @@ void ASubmarinePawn::OnLook(const FInputActionValue& V)
 	LookPitch = FMath::Clamp(LookPitch + D.Y * LookSensitivity, -80.f, 60.f);
 }
 
+void ASubmarinePawn::OnDeeper(const FInputActionValue&)
+{
+	if (bEmergencyBlow)
+	{
+		return;
+	}
+	DepthOrderM = SubmarineMath::NextDepthStop(DepthOrderM, +1);
+	Say(FString::Printf(TEXT("深度 %.0f m へ（R：深く　F：浅く　Z：緊急浮上）"), DepthOrderM));
+}
+
+void ASubmarinePawn::OnShallower(const FInputActionValue&)
+{
+	if (bEmergencyBlow)
+	{
+		return;
+	}
+	DepthOrderM = SubmarineMath::NextDepthStop(DepthOrderM, -1);
+	Say(DepthOrderM <= 0.f ? FString(TEXT("浮上（メインタンク・ブロー）")) : FString::Printf(TEXT("深度 %.0f m へ"), DepthOrderM));
+}
+
+void ASubmarinePawn::OnEmergencyBlow(const FInputActionValue&)
+{
+	if (DepthM <= 0.5f)
+	{
+		return;
+	}
+	bEmergencyBlow = true;
+	DepthOrderM = 0.f;
+	Say(TEXT("緊急浮上！（メインタンク全ブロー）"));
+}
+
+static TAutoConsoleVariable<int32> CVarSubIgnoreFloor(TEXT("Sub.IgnoreFloor"), 0,
+	TEXT("Development: 1 = the submarine ignores the sea floor (dive anywhere, e.g. in the shallow harbour)."));
+
+float ASubmarinePawn::FloorDepthM(const FVector& P, float SeaZ) const
+{
+	// development aid: the harbour is only 14-32 m deep; Sub.IgnoreFloor 1 lets the boat dive there to test the deep part
+	if (CVarSubIgnoreFloor.GetValueOnGameThread() != 0)
+	{
+		return 10000.f;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubFloor), true, this);   // complex: the floor's simple box reaches above the water
+	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+	{
+		Q.AddIgnoredActor(*It);
+	}
+	const FVector From(P.X, P.Y, SeaZ - 200.f);
+	const FVector To(P.X, P.Y, SeaZ - 60000.f);
+	for (int32 Try = 0; Try < 4; ++Try)
+	{
+		FHitResult Hit;
+		if (!GetWorld()->LineTraceSingleByChannel(Hit, From, To, ECC_WorldStatic, Q))
+		{
+			return 10000.f;
+		}
+		const AActor* A = Hit.GetActor();
+		if (A && (A->IsHidden() || A->IsA<ASubWeaponActor>() || A->IsA<APawn>()))
+		{
+			Q.AddIgnoredActor(A);
+			continue;
+		}
+		return (SeaZ - Hit.ImpactPoint.Z) / 100.f;
+	}
+	return 10000.f;
+}
+
+UMaterialInstanceDynamic* ASubmarinePawn::GetUnderwaterMID()
+{
+	if (!UnderwaterMID)
+	{
+		if (UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CruiseShip/FX/M_PP_Underwater.M_PP_Underwater")))
+		{
+			UnderwaterMID = UMaterialInstanceDynamic::Create(Mat, this);
+		}
+	}
+	return UnderwaterMID;
+}
+
+void ASubmarinePawn::UpdateBoatUnderwater()
+{
+	UMaterialInstanceDynamic* MID = GetUnderwaterMID();
+	if (!MID)
+	{
+		return;
+	}
+	bool bAny = false;
+	for (UCameraComponent* Cam : { ChaseCam.Get(), SailCam.Get() })
+	{
+		if (!Cam)
+		{
+			continue;
+		}
+		const FVector Eye = Cam->GetComponentLocation();
+		const bool bUnder = Cam->IsActive() && Eye.Z < WaterZAt(Eye) - 20.f;
+		bAny |= bUnder;
+		bool bHave = false;
+		for (FWeightedBlendable& B : Cam->PostProcessSettings.WeightedBlendables.Array)
+		{
+			if (B.Object == MID)
+			{
+				B.Weight = bUnder ? 1.f : 0.f;
+				bHave = true;
+			}
+		}
+		if (!bHave)
+		{
+			Cam->PostProcessSettings.AddBlendable(MID, bUnder ? 1.f : 0.f);
+		}
+	}
+	if (bAny)
+	{
+		MID->SetScalarParameterValue(TEXT("WaterLum"), WaterLightLux());
+	}
+}
+
 void ASubmarinePawn::OnOrbit(const FInputActionValue& V)
 {
 	bOrbitHeld = V.Get<bool>();
@@ -810,6 +1072,10 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		const FVector From = Arm->GetComponentLocation();
 		const FVector Dir = -Arm->GetComponentRotation().Vector();
 		FCollisionQueryParams Q(SCENE_QUERY_STAT(SubChaseCam), true, this);
+		for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+		{
+			Q.AddIgnoredActor(*It);   // the sea has collision: from a dived boat the camera line crosses the surface
+		}
 		FHitResult Hit;
 		for (int32 Try = 0; Try < 6; ++Try)
 		{
@@ -1256,24 +1522,22 @@ void ASubmarinePawn::SetUnderwaterLook(bool bOn)
 		return;
 	}
 	UCameraComponent* Cam = WatchCam->GetCameraComponent();
-	if (!UnderwaterMID)
-	{
-		if (UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CruiseShip/FX/M_PP_Underwater.M_PP_Underwater")))
-		{
-			UnderwaterMID = UMaterialInstanceDynamic::Create(Mat, this);
-			Cam->PostProcessSettings.AddBlendable(UnderwaterMID, 0.f);
-		}
-	}
-	if (!UnderwaterMID)
+	if (!GetUnderwaterMID())
 	{
 		return;
 	}
+	bool bHave = false;
 	for (FWeightedBlendable& B : Cam->PostProcessSettings.WeightedBlendables.Array)
 	{
 		if (B.Object == UnderwaterMID)
 		{
 			B.Weight = bOn ? 1.f : 0.f;
+			bHave = true;
 		}
+	}
+	if (!bHave)
+	{
+		Cam->PostProcessSettings.AddBlendable(UnderwaterMID, bOn ? 1.f : 0.f);
 	}
 	if (bOn)
 	{
@@ -1301,6 +1565,11 @@ void ASubmarinePawn::OnMissile(const FInputActionValue&)
 	if (!Selected.IsValid())
 	{
 		Say(TEXT("ミサイルは目標が要ります（Tab で選ぶ）"));
+		return;
+	}
+	if (DepthM > 30.f)
+	{
+		Say(TEXT("垂直発射は浮上中か潜望鏡深度（30 m より浅い所）で（F で浅く）"));
 		return;
 	}
 	const int32 K = 12 - MissilesLeft;

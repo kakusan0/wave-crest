@@ -1,0 +1,77 @@
+// Phase 20c: unit tests for the diving maths in Source/MyProject/SubmarineMath.h (no engine needed).
+// Build (Windows, VS developer prompt): cl /EHsc /std:c++17 /I ..\..\..\..\Source\MyProject test_submarine_math.cpp
+#include "SubmarineMath.h"
+#include <cmath>
+#include <cstdio>
+
+using namespace SubmarineMath;
+static int Fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++Fails; } } while (0)
+
+int main()
+{
+	// depth orders step through the stops and stay in range
+	CHECK(NextDepthStop(0.f, +1) == 18.f);
+	CHECK(NextDepthStop(18.f, +1) == 40.f);
+	CHECK(NextDepthStop(400.f, +1) == 400.f);
+	CHECK(NextDepthStop(40.f, -1) == 18.f);
+	CHECK(NextDepthStop(18.f, -1) == 0.f);
+	CHECK(NextDepthStop(0.f, -1) == 0.f);
+	CHECK(NextDepthStop(25.f, -1) == 18.f);   // between stops: the next one in that direction
+
+	// planes need way on the boat
+	CHECK(PlaneEffect(0.f) == 0.f);
+	CHECK(PlaneEffect(10.f * KnToMs) == 1.f);
+	CHECK(std::fabs(PlaneEffect(2.5f * KnToMs) - 0.5f) < 1e-4f);
+
+	// dive angle: bow down to go deeper, bow up to rise, limited, reversed astern, none on the order
+	CHECK(CommandDivePitchDeg(0.f, 100.f, 5.f) == MaxDivePitchDeg);
+	CHECK(CommandDivePitchDeg(100.f, 0.f, 5.f) == -MaxDivePitchDeg);
+	CHECK(CommandDivePitchDeg(50.f, 50.f, 5.f) == 0.f);
+	CHECK(CommandDivePitchDeg(0.f, 100.f, -2.f) == -MaxDivePitchDeg);
+	CHECK(CommandDivePitchDeg(40.f, 44.f, 5.f) > 0.f && CommandDivePitchDeg(40.f, 44.f, 5.f) < MaxDivePitchDeg);
+
+	// the hull follows the command at a limited rate, and not at all when stopped
+	CHECK(StepDivePitch(0.f, 15.f, 10.f, 1.f) == 2.f);
+	CHECK(StepDivePitch(0.f, 15.f, 0.f, 1.f) == 0.f);
+
+	// tanks: flood to leave the surface, blow to come up, emergency blow fast, trim small
+	CHECK(BallastRateMs(0.f, 18.f, false) > 0.f);
+	CHECK(BallastRateMs(50.f, 0.f, false) < 0.f);
+	CHECK(BallastRateMs(50.f, 80.f, true) == -3.f);
+	CHECK(BallastRateMs(0.f, 0.f, false) == 0.f);
+	CHECK(std::fabs(BallastRateMs(100.f, 300.f, false)) <= 0.25f);
+
+	// depth rate: along the pitched axis plus the tanks
+	CHECK(std::fabs(DepthRateMs(10.f, 30.f, 0.f) - 5.f) < 1e-3f);
+	CHECK(DepthRateMs(0.f, 15.f, 0.25f) == 0.25f);
+
+	// waves fade with depth
+	CHECK(WaveInfluence(0.f) == 1.f);
+	CHECK(WaveInfluence(40.f) < 0.05f);
+
+	// a simulated dive from the surface to 80 m at full speed settles near the order without passing the floor of the
+	// safe depth, and blowing brings it back to the surface
+	float Depth = 0.f, Pitch = 0.f;
+	const float Speed = MaxSubmergedKn * KnToMs;
+	for (int I = 0; I < 6000; ++I)
+	{
+		const float Dt = 0.05f;
+		Pitch = StepDivePitch(Pitch, CommandDivePitchDeg(Depth, 80.f, Speed), Speed, Dt);
+		Depth += DepthRateMs(Speed, Pitch, BallastRateMs(Depth, 80.f, false)) * Dt;
+		if (Depth < 0.f) { Depth = 0.f; }
+	}
+	CHECK(std::fabs(Depth - 80.f) < 2.f);
+	CHECK(std::fabs(Pitch) < 2.f);
+	for (int I = 0; I < 6000; ++I)
+	{
+		const float Dt = 0.05f;
+		Pitch = StepDivePitch(Pitch, -MaxDivePitchDeg, Speed, Dt);
+		Depth += DepthRateMs(Speed, Pitch, BallastRateMs(Depth, 0.f, true)) * Dt;
+		if (Depth < 0.f) { Depth = 0.f; }
+	}
+	CHECK(Depth == 0.f);
+
+	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
+	return Fails ? 1 : 0;
+}

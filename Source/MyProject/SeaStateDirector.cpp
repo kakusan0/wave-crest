@@ -229,6 +229,15 @@ void ASeaStateDirector::Tick(float DeltaSeconds)
 				const FVector Dir = FRotator(0.f, S->GetActorRotation().Yaw, 0.f).Vector();
 				M->SetVectorParameterValue(TEXT("Wake Ship"), FLinearColor(Pos.X, Pos.Y, Dir.X, Dir.Y));
 				M->SetScalarParameterValue(TEXT("Wake Strength"), WakeStrength);
+				// the water is clipped inside the hull footprint (so it does not show inside the ship). While the ship is
+				// hidden (the player took the submarine) that clip would leave a ship-shaped hole in the sea: close it.
+				if (HullHalfBeamCm < 0.f)
+				{
+					float Beam = 1900.f;
+					M->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Wake Half Beam")), Beam);
+					HullHalfBeamCm = Beam;
+				}
+				M->SetScalarParameterValue(TEXT("Wake Half Beam"), S->IsHidden() ? 0.f : HullHalfBeamCm);
 				float WakeLen = FMath::Max(15000.f, FMath::Max(Kn, 4.f) * 51.44f * WakeLifeS);
 				if (bWakeTrail && bGame)
 				{

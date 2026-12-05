@@ -81,6 +81,12 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") bool bSailView = false;
 	/** Depth of the hull axis below the mean sea level (m); 20c drives it, 20b keeps the boat surfaced. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DepthM = 0.f;
+	/** 20c: ordered depth (R deeper / F shallower through SubmarineMath::DepthStop), dive angle (positive = bow down),
+	 *  emergency blow (Z), and the sea floor under the boat (m below mean sea level, or a large number when none). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DepthOrderM = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DivePitchDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") bool bEmergencyBlow = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float SeabedDepthM = 10000.f;
 
 	// ---- Phase 20e: weapons and sensors (fictional; see Prompts/Phase20_Submarine.md 1.2)
 	/** Reload torpedoes / mines in the torpedo room (the 4 tubes are loaded on top of this). */
@@ -106,6 +112,24 @@ private:
 	void OnRudderCentre(const FInputActionValue& V);
 	void OnCamera(const FInputActionValue& V);
 	void OnLook(const FInputActionValue& V);
+	/** 20c: R / F / Z */
+	void OnDeeper(const FInputActionValue& V);
+	void OnShallower(const FInputActionValue& V);
+	void OnEmergencyBlow(const FInputActionValue& V);
+	/** depth of the sea floor below mean sea level (m) at P; a large number where there is none */
+	float FloorDepthM(const FVector& P, float SeaZ) const;
+	/** underwater post-process on the boat's own cameras (chase / sail) when they are below the surface */
+	void UpdateBoatUnderwater();
+	class UMaterialInstanceDynamic* GetUnderwaterMID();
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DeeperAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ShallowerAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> BlowAction;
+	float FloorWarnCooldown = 0.f;
+	float DepthWarnCooldown = 0.f;
+	/** hull probes against quays, land, the sea floor and ships: how far (0..1) each probe line gets from the centreline
+	 *  to the hull's outline, for the boat placed at Loc with heading HeadingDeg (1 = free) */
+	void HullClearance(const FVector& Loc, float Heading, TArray<float>& Out) const;
+	float ContactCooldown = 0.f;
 	/** wheel press (middle mouse button) held: the mouse swings the chase camera all the way round the boat; released: it eases back astern */
 	void OnOrbit(const FInputActionValue& V);
 	void UpdateOrbit(float Dt);
