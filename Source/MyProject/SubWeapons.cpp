@@ -37,6 +37,15 @@ namespace
 	constexpr float MineArmS = 20.f;
 	constexpr float MineReachCm = 8000.f;
 	constexpr float DecoyLifeS = 60.f;
+	constexpr float TorpedoClimbDeg = 12.f;     // steepest climb / dive of a running torpedo
+
+	/** Move Z toward Want smoothly (Interp, 1/s) but never faster than MaxCms (cm/s): a weapon launched deep climbs to
+	 *  its running depth on a slope instead of jumping up. */
+	float ApproachZ(float Z, float Want, float Dt, float Interp, float MaxCms)
+	{
+		const float Step = FMath::FInterpTo(Z, Want, Dt, Interp) - Z;
+		return Z + FMath::Clamp(Step, -MaxCms * Dt, MaxCms * Dt);
+	}
 }
 
 // ---------------------------------------------------------------------------------------------- helpers
@@ -484,9 +493,13 @@ void ASubWeaponActor::TickTorpedo(float Dt)
 		Heading = FRotator(0.f, Have + Turn, 0.f).Vector();
 	}
 	FVector N = P + Heading * SpeedCms * Dt;
-	N.Z = FMath::FInterpTo(P.Z, SubWeapons::WaterZAt(this, N) - TorpedoDepthCm, Dt, 1.5f);
+	// a torpedo fired from depth climbs (or dives) to its running depth along a shallow slope
+	const float ClimbCms = FMath::Max(SpeedCms, 300.f) * FMath::Sin(FMath::DegreesToRadians(TorpedoClimbDeg));
+	N.Z = ApproachZ(P.Z, SubWeapons::WaterZAt(this, N) - TorpedoDepthCm, Dt, 1.5f, ClimbCms);
 	Run += SpeedCms * Dt;
-	SetActorLocationAndRotation(N, Heading.Rotation());
+	FRotator R = Heading.Rotation();
+	R.Pitch = FMath::RadiansToDegrees(FMath::Atan2((N.Z - P.Z) / FMath::Max(Dt, 1e-3f), FMath::Max(SpeedCms, 100.f)));
+	SetActorLocationAndRotation(N, R);
 	if (!Trail)
 	{
 		// bubbles from the propulsor (seen by the weapon camera under the sea)
@@ -580,7 +593,7 @@ void ASubWeaponActor::TickMine(float Dt)
 	const float Sea = SubWeapons::WaterZAt(this, P);
 	SpeedCms = FMath::FInterpTo(SpeedCms, 0.f, Dt, 0.5f);
 	P += Heading * SpeedCms * Dt;
-	P.Z = FMath::FInterpTo(P.Z, Sea - MineDepthCm, Dt, 0.4f);
+	P.Z = ApproachZ(P.Z, Sea - MineDepthCm, Dt, 0.4f, 150.f);   // floats up (or sinks) at about 1.5 m/s
 	SetActorLocation(P);
 	if (Age < MineArmS)
 	{
@@ -610,7 +623,7 @@ void ASubWeaponActor::TickDecoy(float Dt)
 	const float Sea = SubWeapons::WaterZAt(this, P);
 	SpeedCms = FMath::FInterpTo(SpeedCms, 50.f, Dt, 0.3f);
 	P += Heading * SpeedCms * Dt;
-	P.Z = FMath::FInterpTo(P.Z, Sea - 600.f, Dt, 0.5f);
+	P.Z = ApproachZ(P.Z, Sea - 600.f, Dt, 0.5f, 150.f);
 	SetActorLocation(P);
 	BubbleTimer -= Dt;
 	if (BubbleTimer <= 0.f)

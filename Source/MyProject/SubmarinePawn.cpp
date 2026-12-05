@@ -171,6 +171,12 @@ void ASubmarinePawn::BeginPlay()
 {
 	Super::BeginPlay();
 	HeadingDeg = GetActorRotation().Yaw;
+	// the Water plugin's own underwater post process knows nothing of the FFT sea; M_PP_Underwater does the work
+	if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.EnableUnderwaterPostProcess")))
+	{
+		SavedWaterUnderwaterPP = CV->GetInt();
+		CV->Set(0, ECVF_SetByCode);
+	}
 	BuildParts();
 	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
 	{
@@ -956,7 +962,9 @@ static TAutoConsoleVariable<int32> CVarSubIgnoreFloor(TEXT("Sub.IgnoreFloor"), 0
 float ASubmarinePawn::FloorDepthM(const FVector& P, float SeaZ) const
 {
 	// development aid: the harbour is only 14-32 m deep; Sub.IgnoreFloor 1 lets the boat dive there to test the deep part
-	if (CVarSubIgnoreFloor.GetValueOnGameThread() != 0)
+	// (the Shipping exe has no console: -SubIgnoreFloor on its command line does the same)
+	static const bool bCmdIgnoreFloor = FParse::Param(FCommandLine::Get(), TEXT("SubIgnoreFloor"));
+	if (bCmdIgnoreFloor || CVarSubIgnoreFloor.GetValueOnGameThread() != 0)
 	{
 		return 10000.f;
 	}
@@ -1005,6 +1013,7 @@ void ASubmarinePawn::UpdateBoatUnderwater()
 		return;
 	}
 	bool bAny = false;
+	FVector UnderEye = FVector::ZeroVector;
 	for (UCameraComponent* Cam : { ChaseCam.Get(), SailCam.Get() })
 	{
 		if (!Cam)
@@ -1013,7 +1022,12 @@ void ASubmarinePawn::UpdateBoatUnderwater()
 		}
 		const FVector Eye = Cam->GetComponentLocation();
 		const bool bUnder = Cam->IsActive() && Eye.Z < WaterZAt(Eye) - 20.f;
+		if (bUnder)
+		{
+			UnderEye = Eye;
+		}
 		bAny |= bUnder;
+		SetUnderwaterExposure(Cam->PostProcessSettings, bUnder, Eye);
 		bool bHave = false;
 		for (FWeightedBlendable& B : Cam->PostProcessSettings.WeightedBlendables.Array)
 		{
@@ -1030,8 +1044,51 @@ void ASubmarinePawn::UpdateBoatUnderwater()
 	}
 	if (bAny)
 	{
-		MID->SetScalarParameterValue(TEXT("WaterLum"), WaterLightLux());
+		SetUnderwaterParams(UnderEye);
 	}
+	if (bAny != bBoatUnderLogged)
+	{
+		bBoatUnderLogged = bAny;
+		UE_LOG(LogTemp, Log, TEXT("SubUnderwater: %s (depth %.0f m, light %.0f lux)"), bAny ? TEXT("camera under the sea") : TEXT("camera above"),
+			DepthM, WaterLightLux());
+	}
+}
+
+void ASubmarinePawn::SetUnderwaterExposure(FPostProcessSettings& PP, bool bUnder, const FVector& Eye) const
+{
+	// The level's exposure is held to daylight (min EV 6.5). Under the sea the whole view is dim water, so the exposure
+	// must be free to open up, or it all comes out black. A negative bias that grows with depth keeps the deep water
+	// darker than the shallows (auto exposure alone would show every depth at the same grey).
+	PP.bOverride_AutoExposureMinBrightness = bUnder;
+	PP.bOverride_AutoExposureBias = bUnder;
+	PP.bOverride_AutoExposureSpeedUp = bUnder;
+	PP.bOverride_AutoExposureSpeedDown = bUnder;
+	if (bUnder)
+	{
+		const float EyeDepthM = FMath::Max(WaterZAt(Eye) - float(Eye.Z), 0.f) / 100.f;
+		PP.AutoExposureMinBrightness = -4.f;
+		PP.AutoExposureBias = -0.3f - FMath::Clamp(EyeDepthM / 60.f, 0.f, 2.7f);
+		PP.AutoExposureSpeedUp = 4.f;
+		PP.AutoExposureSpeedDown = 4.f;
+	}
+}
+
+void ASubmarinePawn::SetUnderwaterParams(const FVector& Eye)
+{
+	if (!UnderwaterMID)
+	{
+		return;
+	}
+	const float Surf = WaterZAt(Eye);
+	const float EyeDepthM = FMath::Max(Surf - float(Eye.Z), 0.f) / 100.f;
+	// daylight fades with depth (clear ocean water: about a tenth left at 150 m, a little kept for play)
+	const float Light = FMath::Exp(-EyeDepthM / 60.f) * 0.97f + 0.03f;
+	const float Lux = WaterLightLux();
+	UnderwaterMID->SetScalarParameterValue(TEXT("WaterLum"), Lux * Light);
+	UnderwaterMID->SetScalarParameterValue(TEXT("SurfaceZ"), Surf);
+	// the least brightness of the water on screen (pre-exposed units), so the night water is not pure black
+	const float DayFrac = FMath::Clamp(Lux / 2000.f, 0.15f, 1.f);
+	UnderwaterMID->SetScalarParameterValue(TEXT("DisplayFloor"), 0.02f * DayFrac * (0.2f + 0.8f * Light));
 }
 
 void ASubmarinePawn::OnOrbit(const FInputActionValue& V)
@@ -1045,6 +1102,9 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 	{
 		return;
 	}
+	// dived: the chase camera comes in close and low and follows the boat under the sea (only ~35 m can be seen there)
+	const float Dived = FMath::Clamp((DepthM - SubmarineMath::SubmergedFromM) / 12.f, 0.f, 1.f);
+	const float ArmLen = FMath::Lerp(ChaseArmLength, 5500.f, Dived);
 	if (bOrbitHeld && !bSailView)
 	{
 		// development aid (no real mouse in the tests): DeckCam.Spin turns the held orbit too
@@ -1059,13 +1119,13 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		// released: swing back astern
 		const float A = 1.f - FMath::Exp(-3.f * Dt);
 		OrbitYaw = FRotator::NormalizeAxis(OrbitYaw - FRotator::NormalizeAxis(OrbitYaw) * A);
-		OrbitPitch += (-12.f - OrbitPitch) * A;
+		OrbitPitch += (FMath::Lerp(-12.f, -6.f, Dived) - OrbitPitch) * A;
 	}
 	Arm->SetRelativeRotation(FRotator(OrbitPitch, OrbitYaw, 0.f));
 
 	// keep the chase camera out of quays, land and ships. A complex line trace rather than the arm's own sweep: the sea
 	// floor's simple collision reaches above the water and would pull the camera in everywhere.
-	float Want = ChaseArmLength;
+	float Want = ArmLen;
 	bool bBlocked = false;
 	if (!bSailView)
 	{
@@ -1079,7 +1139,7 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		FHitResult Hit;
 		for (int32 Try = 0; Try < 6; ++Try)
 		{
-			if (!GetWorld()->LineTraceSingleByChannel(Hit, From, From + Dir * ChaseArmLength, ECC_Camera, Q))
+			if (!GetWorld()->LineTraceSingleByChannel(Hit, From, From + Dir * ArmLen, ECC_Camera, Q))
 			{
 				break;
 			}
@@ -1117,6 +1177,14 @@ void ASubmarinePawn::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	PracticeTargets.Reset();
+	if (SavedWaterUnderwaterPP >= 0)
+	{
+		if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.EnableUnderwaterPostProcess")))
+		{
+			CV->Set(SavedWaterUnderwaterPP, ECVF_SetByCode);
+		}
+		SavedWaterUnderwaterPP = -1;
+	}
 	Super::EndPlay(Reason);
 }
 
@@ -1539,9 +1607,10 @@ void ASubmarinePawn::SetUnderwaterLook(bool bOn)
 	{
 		Cam->PostProcessSettings.AddBlendable(UnderwaterMID, bOn ? 1.f : 0.f);
 	}
+	SetUnderwaterExposure(Cam->PostProcessSettings, bOn, Cam->GetComponentLocation());
 	if (bOn)
 	{
-		UnderwaterMID->SetScalarParameterValue(TEXT("WaterLum"), WaterLightLux());
+		SetUnderwaterParams(Cam->GetComponentLocation());
 	}
 }
 

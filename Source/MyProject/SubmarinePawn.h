@@ -121,6 +121,12 @@ private:
 	/** underwater post-process on the boat's own cameras (chase / sail) when they are below the surface */
 	void UpdateBoatUnderwater();
 	class UMaterialInstanceDynamic* GetUnderwaterMID();
+	/** sea surface above Eye and the light left at its depth, for M_PP_Underwater */
+	void SetUnderwaterParams(const FVector& Eye);
+	/** let the camera's exposure open up under the sea (darker with depth); cleared above it */
+	void SetUnderwaterExposure(struct FPostProcessSettings& PP, bool bUnder, const FVector& Eye) const;
+	bool bBoatUnderLogged = false;
+	int32 SavedWaterUnderwaterPP = -1;   // r.Water.EnableUnderwaterPostProcess before the boat took over (restored in EndPlay)
 	UPROPERTY(Transient) TObjectPtr<UInputAction> DeeperAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> ShallowerAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> BlowAction;

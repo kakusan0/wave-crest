@@ -1,13 +1,26 @@
-"""Phase 20 (film): underwater look for cameras below the surface (commandlet, editor closed).
+"""Phase 20d: underwater look for cameras below the surface (commandlet, editor closed).
 
-/Game/CruiseShip/FX/M_PP_Underwater  post-process material (before tonemapping), used by the weapon camera when it is
-under the sea (SubmarinePawn). Per pixel, with d = distance from the camera:
-    absorbed = SceneColor * exp(-d * Absorb)             red goes first, then green: things turn blue-green with distance
-    fog      = 1 - exp(-d / FogCm)                       how much water lies between the camera and the pixel
-    water    = WaterColor * WaterLum * LumScale * up      in-scattered light; brighter looking up toward the surface
-    out      = lerp(absorbed, water * EyeAdaptation, fog)
-WaterLum (lux) is set every frame by the C++ from the sun and moon (their illuminance times their height).
-EyeAdaptation turns the physical value into the pre-exposed units of the scene colour.
+/Game/CruiseShip/FX/M_PP_Underwater  post-process material (before DOF), put on a camera by the C++ (SubmarinePawn:
+the chase / sail cameras when they are under the sea, and the weapon camera). Per pixel, with V the view ray and d the
+distance from the camera (a Custom HLSL node does the work):
+
+  surface pixel (the ray goes up and the pixel lies at or above the sea surface SurfaceZ):
+      the underside of the surface. Inside Snell's window (within ~48.6 deg of straight up) the bright sky light,
+      outside it total internal reflection of the deep water. The rendered surface itself is not used (seen from below it
+      came out white). Water path = distance to the surface plane.
+  under-water pixel:
+      SceneColor * exp(-(d + pixel depth) * Absorb)   red goes first, then green: things turn blue-green with distance
+                                                       and with depth (the sunlight came down through the water too)
+               * exp(-pixel depth / LightFallCm)  sunlight is weaker the deeper the thing is
+  fog   = 1 - exp(-path / FogCm)               how much water lies between the camera and the pixel
+  water = WaterColor * WaterLum * LumScale * up(V.z) * EyeAdaptation   in-scattered light, brighter looking up
+  out   = lerp(pixel, water, fog)
+  water never drops below DisplayFloor (pre-exposed units, set by the C++). The C++ also lets the camera's auto exposure
+  open up under the sea (the level holds it to daylight, min EV 6.5, which made the water black) with a bias that
+  darkens it with depth.
+
+WaterLum (lux) is set every frame by the C++: the sun and moon (illuminance times height) times exp(-camera depth /
+LightFall), so the water darkens as the boat goes deeper. SurfaceZ is the sea surface above the camera (cm, world).
 
 UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_underwater_pp.py -unattended -nosplash -nop4
 """
@@ -38,25 +51,6 @@ def con(a, ao, b, bi):
         log.append("FAILED %s.%s -> %s.%s" % (a.get_name(), ao, b.get_name(), bi))
 
 
-def op(cls, a, b=None, x=0, y=0, ao="", bo="", cb=None, ca=None):
-    e = node(cls, x, y)
-    if a is not None:
-        con(a, ao, e, "A")
-    elif ca is not None:
-        e.set_editor_property("const_a", ca)
-    if b is not None:
-        con(b, bo, e, "B")
-    elif cb is not None:
-        e.set_editor_property("const_b", cb)
-    return e
-
-
-def un(cls, a, x, y, ao=""):
-    e = node(cls, x, y)
-    con(a, ao, e, "")
-    return e
-
-
 def mask(src, x, y, r=False, g=False, b=False, a=False, so=""):
     e = node(unreal.MaterialExpressionComponentMask, x, y, r=r, g=g, b=b, a=a)
     con(src, so, e, "")
@@ -71,45 +65,96 @@ def vparam(name, c, x, y):
     return node(unreal.MaterialExpressionVectorParameter, x, y, parameter_name=name, default_value=unreal.LinearColor(*c))
 
 
-M, A, S, D = unreal.MaterialExpressionMultiply, unreal.MaterialExpressionAdd, unreal.MaterialExpressionSubtract, unreal.MaterialExpressionDivide
-EXP = unreal.MaterialExpressionExponential
+HLSL = r"""
+// R = pixel - camera and H = surface - camera height are taken outside (world positions are large-world doubles)
+float d = length(R);
+d = (d < 2000000.0) ? d : 2000000.0;               // distance along the ray (SceneDepth is the view-plane depth); no inf / NaN
+float vz = clamp(V.z, -1.0, 1.0);
+vz = (vz == vz) ? vz : 0.0;
+float rz = clamp(R.z, -2000000.0, 2000000.0);
+rz = (rz == rz) ? rz : vz * d;
+float3 sc = clamp(Scene, 0.0, 40.0);                      // the surface seen from below can come out huge: never let it through
+float up = saturate(vz * 1.5 + 0.5) * 1.4 + 0.35;
+// in-scattered light in pre-exposed units; never below DisplayFloor so the water stays readable when the exposure is
+// held for daylight (the C++ lowers the floor with depth)
+float litw = max(Lum * Scale * Eye, Floor);
+float3 water = WaterCol * litw * up;
+
+float tS = vz > 0.002 ? max(H, 0.0) / vz : 1e9;
+bool surf = vz > 0.002 && rz > H - 250.0;   // the pixel lies at (or above) the surface: its underside
+
+float3 px;
+float path;
+if (surf)
+{
+    // Snell's window: straight up is the bright sky light, past ~48.6 deg from vertical the surface reflects the deep water
+    float win = smoothstep(0.60, 0.74, vz);
+    float edge = smoothstep(0.58, 0.66, vz) * (1.0 - smoothstep(0.66, 0.74, vz));
+    float3 sky = SkyCol * max(Lum * WinScale * Eye, Floor * 5.0) * (0.75 + 0.25 * saturate(vz));
+    float3 tir = WaterCol * litw * 0.45;
+    // a little of the rendered ripples (luminance only, clamped) so the underside is not a flat sheet
+    float rip = saturate(dot(sc, float3(0.3, 0.5, 0.2)) / (dot(sc, float3(0.3, 0.5, 0.2)) + 4.0));
+    px = (lerp(tir, sky, win) + sky * edge * 0.35) * (0.8 + 0.4 * rip);
+    path = min(tS, d);
+}
+else
+{
+    float pd = max(H - rz, 0.0);
+    // the light reaching the thing came down through pd of water (red absorbed first), then d of water to the eye
+    px = sc * exp(-(d + pd) * Absorb) * exp(-pd / LightFall);
+    path = d;
+}
+float fog = 1.0 - exp(-path / FogCm);
+return lerp(px, water, fog);
+"""
 
 scene = node(unreal.MaterialExpressionSceneTexture, -1600, 0)
 scene.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
 srgb = mask(scene, -1350, 0, r=True, g=True, b=True, so="Color")
-depth = node(unreal.MaterialExpressionSceneDepth, -1600, 300)
-dist = mask(depth, -1400, 300, r=True)
 
-# absorption: SceneColor * exp(-d * Absorb)
-absorb = vparam("Absorb", (0.00055, 0.00016, 0.00012, 0.0), -1400, 420)
-absorb3 = mask(absorb, -1200, 420, r=True, g=True, b=True)
-tr = un(EXP, op(M, op(M, dist, absorb3, -1000, 380), None, -850, 380, cb=-1.0), -700, 380)
-absorbed = op(M, srgb, tr, -500, 100)
+wp = node(unreal.MaterialExpressionWorldPosition, -1700, 300)
+cam = node(unreal.MaterialExpressionCameraPositionWS, -1700, 400)
+sub = node(unreal.MaterialExpressionSubtract, -1500, 350)
+con(wp, "", sub, "A")
+con(cam, "", sub, "B")
+vdir = node(unreal.MaterialExpressionNormalize, -1350, 350)
+con(sub, "", vdir, "")
+camz = mask(cam, -1500, 450, b=True)
 
-# fog = 1 - exp(-d / FogCm)
-fogcm = sparam("FogCm", 2200.0, -1400, 600)
-fog = op(S, None, un(EXP, op(M, op(D, dist, fogcm, -1100, 600), None, -950, 600, cb=-1.0), -800, 600), -650, 600, ca=1.0)
+absorb = vparam("Absorb", (0.00055, 0.00016, 0.00012, 0.0), -1500, 550)
+absorb3 = mask(absorb, -1300, 550, r=True, g=True, b=True)
+fogcm = sparam("FogCm", 3500.0, -1500, 650)
+lum = sparam("WaterLum", 60000.0, -1500, 750)
+scale = sparam("LumScale", 0.03, -1500, 850)
+col = vparam("WaterColor", (0.05, 0.32, 0.36, 1.0), -1500, 950)
+col3 = mask(col, -1300, 950, r=True, g=True, b=True)
+sky = vparam("SkyColor", (0.55, 0.85, 0.95, 1.0), -1500, 1050)
+sky3 = mask(sky, -1300, 1050, r=True, g=True, b=True)
+winscale = sparam("WindowScale", 0.12, -1500, 1150)
+surfz = sparam("SurfaceZ", 0.0, -1500, 1250)
+hgt = node(unreal.MaterialExpressionSubtract, -1300, 1250)
+con(surfz, "", hgt, "A")
+con(camz, "", hgt, "B")
+fall = sparam("LightFallCm", 4000.0, -1500, 1350)
+eye = node(unreal.MaterialExpressionEyeAdaptation, -1500, 1450)
+floor = sparam("DisplayFloor", 0.01, -1500, 1550)
 
-# up factor from the view direction: brighter toward the surface
-wp = node(unreal.MaterialExpressionWorldPosition, -1600, 800)
-cam = node(unreal.MaterialExpressionCameraPositionWS, -1600, 900)
-vdir = un(unreal.MaterialExpressionNormalize, op(S, wp, cam, -1400, 850), -1250, 850)
-vz = mask(vdir, -1100, 850, b=True)
-upf = op(A, op(M, un(unreal.MaterialExpressionSaturate, op(A, op(M, vz, None, -950, 850, cb=1.5), None, -800, 850, cb=0.5), -650, 850),
-               None, -500, 850, cb=1.4), None, -350, 850, cb=0.35)
+c = node(unreal.MaterialExpressionCustom, -900, 400)
+c.set_editor_property("code", HLSL)
+c.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+c.set_editor_property("description", "Underwater")
+names = ["Scene", "R", "H", "V", "Absorb", "FogCm", "Lum", "Scale", "WaterCol", "SkyCol", "WinScale",
+         "LightFall", "Eye", "Floor"]
+inputs = []
+for n in names:
+    ci = unreal.CustomInput()
+    ci.set_editor_property("input_name", n)
+    inputs.append(ci)
+c.set_editor_property("inputs", inputs)
+for n, src in zip(names, [srgb, sub, hgt, vdir, absorb3, fogcm, lum, scale, col3, sky3, winscale, fall, eye, floor]):
+    con(src, "", c, n)
 
-lum = sparam("WaterLum", 60000.0, -1400, 1050)
-scale = sparam("LumScale", 0.03, -1400, 1150)
-col = vparam("WaterColor", (0.05, 0.32, 0.36, 1.0), -1400, 1250)
-col3 = mask(col, -1200, 1250, r=True, g=True, b=True)
-eye = node(unreal.MaterialExpressionEyeAdaptation, -1400, 1400)
-water = op(M, op(M, op(M, op(M, col3, lum, -1000, 1150), scale, -850, 1150), upf, -700, 1100), eye, -500, 1100)
-
-out = node(unreal.MaterialExpressionLinearInterpolate, -200, 300)
-con(absorbed, "", out, "A")
-con(water, "", out, "B")
-con(fog, "", out, "Alpha")
-MEL.connect_material_property(out, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 MEL.recompile_material(m)
 EAL.save_loaded_asset(m)
 unreal.log_warning("P20UWPP done, %d failures %s" % (len([l for l in log if l.startswith("FAILED")]), " | ".join(log)))
