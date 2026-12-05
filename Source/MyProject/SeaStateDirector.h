@@ -148,7 +148,15 @@ private:
 public:
 	/** The world was moved by -DeltaCm (open-sea re-centring): move the wake map with it so the trail stays behind the ship. */
 	void ShiftWorld(const FVector& DeltaCm) { WakeCenter -= FVector2D(DeltaCm.X, DeltaCm.Y); WakeLastStern -= FVector2D(DeltaCm.X, DeltaCm.Y); }
+	/**
+	 * Phase 20 look: draw extra foam into the wake map this frame (a capsule from A to B, world cm), e.g. the
+	 * submarine's own wake, a torpedo's bubble track, the slick left by an explosion. It fades with the ship's wake
+	 * (WakeLifeS). Strength 0..1. No-op without a director or the wake-trail assets.
+	 */
+	static void AddFoam(const UObject* WorldContext, const FVector& A, const FVector& B, float RadiusCm, float Strength);
 private:
+	struct FFoamStamp { FVector2D A, B; float RadiusCm, Strength; };
+	TArray<FFoamStamp> FoamQueue;
 
 	UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> WakeRT0;
 	UPROPERTY(Transient) TObjectPtr<UTextureRenderTarget2D> WakeRT1;

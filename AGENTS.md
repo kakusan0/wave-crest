@@ -12,7 +12,7 @@
    - 1 章：次にやること
    - 2 章：いまの状態
 3. `Prompts/AI_TIPS.md`：ビルド・コマンドレット・MCP・試験のはまり所。
-4. 取りかかるフェーズの設計書。いまはカジノの `Prompts/Phase19_Casino.md`。
+4. 取りかかるフェーズの設計書。いまは潜水艦の `Prompts/Phase20_Submarine.md`（カジノは `Prompts/Phase19_Casino.md`）。
 5. `README.md`：遊び方とフォルダ構成。
 
 ## ユーザーとの約束（必ず守る）

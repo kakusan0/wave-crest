@@ -1,0 +1,153 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "SubWeapons.generated.h"
+
+class UStaticMeshComponent;
+class UStaticMesh;
+class UNiagaraComponent;
+class UPointLightComponent;
+
+/** Phase 20e: weapons of the fictional submarine SSN-01 (all names and shapes are fictional). */
+UENUM(BlueprintType)
+enum class ESubWeapon : uint8
+{
+	Torpedo,   // heavyweight, 533 mm: runs at 8 m depth, homes on the chosen target after 200 m
+	Missile,   // vertical-launch cruise missile: climbs, turns, skims the sea, hits the target
+	Mine,      // tube-laid: sinks to 15 m, arms after 20 s, fires on a ship within 80 m
+	Decoy,     // launched acoustic decoy: bubbles for 60 s (no enemy torpedoes yet)
+};
+
+namespace SubWeapons
+{
+	/** Sea surface height at a world point (FFT ocean if running, else the water body). */
+	float WaterZAt(const UObject* Ctx, const FVector& P);
+	/** Everything the submarine can shoot at: practice targets and the 3D AI ships on the open sea. */
+	void GatherTargets(const UWorld* World, TArray<AActor*>& Out);
+	/**
+	 * A hit: the target sinks (AI ships also leave the traffic simulation). Torpedoes and mines go off under the keel:
+	 * a water column, and the ship breaks in two. A missile hits above the water: a fireball, and the ship burns.
+	 */
+	void HitTarget(AActor* Target, const FVector& At, ESubWeapon By);
+	FString TargetName(const AActor* Target);
+
+	/** Phase 20 look. A Niagara system from /Game/CruiseShip/FX by name (falls back to NS_BowSpray), stopped after StopAfterS. */
+	UNiagaraComponent* SpawnFx(UWorld* World, const TCHAR* Name, const FVector& At, float Scale, float Intensity, float Plunge, float StopAfterS);
+	/** Underwater explosion: a white dome, a 60-100 m column that falls back as spray and a spreading base surge; foam slick. */
+	void SpawnWaterColumn(UWorld* World, const FVector& AtSurface, float Scale);
+	/** Explosion above the water: a flash, a fireball rolling up into black smoke. */
+	void SpawnFireball(UWorld* World, const FVector& At, float Scale);
+	/** A ragged patch of foam on the sea (Count random strokes inside RadiusCm). */
+	void FoamPatch(UWorld* World, const FVector& Center, float RadiusCm, float Strength, int32 Count);
+	/** A short point light (explosion flash) that fades out over DecayS. */
+	void SpawnFlash(UWorld* World, const FVector& At, const FLinearColor& Color, float PeakCandela, float RadiusCm, float DecayS);
+}
+
+/** A point light that fades out (explosion flash) or flickers (a fire); destroys itself at the end. */
+UCLASS()
+class MYPROJECT_API ASubFlashActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ASubFlashActor();
+	virtual void Tick(float DeltaSeconds) override;
+	void Setup(const FLinearColor& Color, float PeakCandela, float RadiusCm, float DecayS, bool bFlicker, float LifeS);
+	/** Fade out over DecayS from now (a fire going out). */
+	void FadeOut(float DecayS);
+
+	UPROPERTY(VisibleAnywhere, Category = "SubFlash") TObjectPtr<UPointLightComponent> Light;
+
+private:
+	float Peak = 0.f;
+	float Decay = 0.3f;
+	float Age = 0.f;
+	float Life = 1.f;
+	float FadeStart = -1.f;
+	bool bFlicker = false;
+};
+
+/** One fired weapon. Moves itself every tick; destroys itself when it hits, misses or runs out. */
+UCLASS()
+class MYPROJECT_API ASubWeaponActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ASubWeaponActor();
+	void Launch(ESubWeapon InKind, AActor* InTarget, const FVector& Dir);
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SubWeapon") TObjectPtr<UStaticMeshComponent> Mesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SubWeapon") ESubWeapon Kind = ESubWeapon::Torpedo;
+	TWeakObjectPtr<AActor> Target;
+	float GetSpeedCms() const { return SpeedCms; }
+
+private:
+	void TickTorpedo(float Dt);
+	void TickMissile(float Dt);
+	void TickMine(float Dt);
+	void TickDecoy(float Dt);
+	bool Touches(const AActor* A, float MarginCm) const;
+	void Detonate(AActor* Victim);
+	void UpdateTrail();
+	void IgniteBooster();
+	/** Missile: the solid booster burns out a few seconds after ignition, is dropped, and the small turbofan
+	 *  cruises on with almost no visible exhaust (like a real sea-launched cruise missile). */
+	void BoosterBurnout();
+	float BoostLeft = 0.f;
+	bool bBoosterDone = false;
+
+	/** Missile: booster flame + smoke trail. Spawned in the world (not attached) so the smoke stays after the hit. */
+	UPROPERTY(Transient) TObjectPtr<UNiagaraComponent> Trail;
+	UPROPERTY(Transient) TObjectPtr<UPointLightComponent> Glow;
+	FVector Heading = FVector::ForwardVector;
+	FVector LastFoam = FVector::ZeroVector;
+	float Age = 0.f;
+	float Run = 0.f;          // distance travelled (cm)
+	float SpeedCms = 0.f;
+	int32 Phase = 0;
+	float BubbleTimer = 0.f;
+	float FoamTimer = 0.f;
+};
+
+/** Practice target ship (fictional, unmanned, orange) floating in the harbour basin; also used as a sinking wreck. */
+UCLASS()
+class MYPROJECT_API ASubTargetActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ASubTargetActor();
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	virtual void Tick(float DeltaSeconds) override;
+	/** Start sinking. bBreak: broken in two by an explosion under the keel (bow and stern rise in a V and go down). */
+	void Sink(bool bBreak = false);
+	/** Set the ship on fire at a world point (a missile hit): flames, a black smoke column and a flickering light. */
+	void StartFire(const FVector& WorldAt);
+	/** A sinking copy of another ship's look (the AI ships leave the traffic simulation at once). */
+	void MakeWreckOf(UStaticMesh* LookMesh, const FVector& Scale);
+	bool IsSinking() const { return bSinking; }
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SubTarget") TObjectPtr<UStaticMeshComponent> Mesh;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SubTarget") FString Label = TEXT("標的船");
+
+private:
+	void UpdateBreak(float Dt, const FVector& P, float Sea);
+
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> BowHalf;
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SternHalf;
+	UPROPERTY(Transient) TArray<TObjectPtr<UNiagaraComponent>> Fires;
+	TWeakObjectPtr<ASubFlashActor> FireLight;
+	bool bSinking = false;
+	bool bBroken = false;
+	bool bWreckOnly = false;
+	bool bFiresOut = false;
+	float SinkTime = 0.f;
+	float Heading = 0.f;
+	float FoamTimer = 0.f;
+	float HalfLengthCm = 3000.f;
+};

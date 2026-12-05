@@ -1,4 +1,4 @@
-param([string]$Out, [string]$Keys = "", [string]$Proc = "MyProject-Win64-Shipping")
+﻿param([string]$Out, [string]$Keys = "", [string]$Proc = "MyProject-Win64-Shipping")
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -18,7 +18,15 @@ $h = $p.MainWindowHandle
 if ([W]::IsIconic($h)) { [W]::ShowWindow($h, 4) | Out-Null; Start-Sleep -Milliseconds 800 }  # restore without activating
 foreach ($kk in ($Keys -split "," | Where-Object { $_ })) {
   $parts = $kk -split ":"; $k = $parts[0]; $hold = if ($parts.Count -gt 1) { [int]$parts[1] } else { 120 }
-  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } default { [int][char]$k.ToUpper() } }
+  # MDown / MUp: press / release the middle mouse button (wheel press) at the window centre; the number is the wait after it
+  if ($k -eq "MDown" -or $k -eq "MUp") {
+    $r0 = New-Object W+RECT; [W]::GetClientRect($h, [ref]$r0) | Out-Null
+    $lp = [IntPtr]((([int](($r0.B - $r0.T) / 2)) -shl 16) -bor [int](($r0.R - $r0.L) / 2))
+    if ($k -eq "MDown") { [W]::PostMessage($h, 0x207, [IntPtr]0x10, $lp) | Out-Null } else { [W]::PostMessage($h, 0x208, [IntPtr]0, $lp) | Out-Null }
+    Start-Sleep -Milliseconds $hold
+    continue
+  }
+  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "F2" { 0x71 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } default { [int][char]$k.ToUpper() } }
   $sc = [W]::MapVirtualKey($vk, 0)
   [W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16))) | Out-Null
   Start-Sleep -Milliseconds $hold

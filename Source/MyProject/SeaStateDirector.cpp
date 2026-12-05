@@ -562,7 +562,25 @@ void ASeaStateDirector::UpdateWakeTrail(float DeltaSeconds, UMaterialInstanceDyn
 	WakeUpdateMID->SetScalarParameterValue(TEXT("Radius"), WakeTrailRadiusCm / Size);
 	WakeUpdateMID->SetScalarParameterValue(TEXT("Strength"), WakeStrength);
 	UKismetRenderingLibrary::DrawMaterialToRenderTarget(this, Back, WakeUpdateMID);
-	bWakeFront0 = !bWakeFront0;
+	// extra foam (AddFoam): one more ping-pong pass per stamp, without decay, blur or shift
+	UTextureRenderTarget2D* Cur = Back;
+	for (const FFoamStamp& F : FoamQueue)
+	{
+		UTextureRenderTarget2D* Dst = Cur == WakeRT0 ? WakeRT1 : WakeRT0;
+		const FVector2D FA = ToUV(F.A), FB = ToUV(F.B);
+		WakeUpdateMID->SetTextureParameterValue(TEXT("Prev"), Cur);
+		WakeUpdateMID->SetVectorParameterValue(TEXT("Shift"), FLinearColor(0.f, 0.f, 0.f, 0.f));
+		WakeUpdateMID->SetVectorParameterValue(TEXT("Segment"), FLinearColor(FA.X, FA.Y, FB.X, FB.Y));
+		WakeUpdateMID->SetScalarParameterValue(TEXT("Decay"), 1.f);
+		WakeUpdateMID->SetScalarParameterValue(TEXT("Blur"), 0.f);
+		WakeUpdateMID->SetScalarParameterValue(TEXT("Radius"), F.RadiusCm / Size);
+		WakeUpdateMID->SetScalarParameterValue(TEXT("Strength"), FMath::Clamp(F.Strength, 0.f, 1.f));
+		UKismetRenderingLibrary::DrawMaterialToRenderTarget(this, Dst, WakeUpdateMID);
+		Cur = Dst;
+	}
+	FoamQueue.Reset();
+	Back = Cur;
+	bWakeFront0 = Cur == WakeRT0;
 	WakeCenter = NewCenter;
 	WakeLastStern = Stern;
 	WaterMID->SetTextureParameterValue(TEXT("Wake Map"), Back);
@@ -616,5 +634,29 @@ void ASeaStateDirector::UpdateSpray(float DeltaSeconds, const FVector2D& Toward)
 		const float Crest = bFft ? FMath::Clamp(Fft->Folding(P) * 3.f + 0.35f, 0.f, 1.f)
 			: FMath::Clamp((P.Z - (Water.IsValid() ? Water->GetComponentLocation().Z : 0.0)) / 150.f + 0.4f, 0.f, 1.f);
 		C->SetVariableFloat(TEXT("Intensity"), Spray * Crest);
+	}
+}
+
+void ASeaStateDirector::AddFoam(const UObject* WorldContext, const FVector& A, const FVector& B, float RadiusCm, float Strength)
+{
+	UWorld* W = WorldContext ? WorldContext->GetWorld() : nullptr;
+	if (!W || Strength <= 0.f || RadiusCm <= 0.f)
+	{
+		return;
+	}
+	static TWeakObjectPtr<ASeaStateDirector> Cached;
+	if (!Cached.IsValid() || Cached->GetWorld() != W)
+	{
+		Cached = nullptr;
+		for (TActorIterator<ASeaStateDirector> It(W); It; ++It)
+		{
+			Cached = *It;
+			break;
+		}
+	}
+	ASeaStateDirector* D = Cached.Get();
+	if (D && D->FoamQueue.Num() < 48)   // the queue is drawn (and emptied) by the next wake update
+	{
+		D->FoamQueue.Add({ FVector2D(A.X, A.Y), FVector2D(B.X, B.Y), RadiusCm, Strength });
 	}
 }

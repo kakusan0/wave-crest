@@ -1,0 +1,222 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+#include "Blueprint/UserWidget.h"
+#include "SubWeapons.h"
+#include "SubmarinePawn.generated.h"
+
+class UCameraComponent;
+class USpringArmComponent;
+class UStaticMeshComponent;
+class UInputAction;
+class UInputMappingContext;
+class UTextBlock;
+class UWaterBodyComponent;
+struct FInputActionValue;
+
+/** Bottom-left instrument panel of the submarine (speed, order, heading, rudder, depth). Built in C++. */
+UCLASS()
+class MYPROJECT_API USubmarineHudWidget : public UUserWidget
+{
+	GENERATED_BODY()
+
+public:
+	void SetLines(const FString& Big, const FString& Small);
+	/** top centre: the weapon in flight (target, distance to go, time to impact) */
+	void SetWeaponLine(const FString& Line);
+	/** a marker over the target on screen, with its name and distance */
+	void SetMarker(bool bShow, const FVector2D& Pos, const FString& Label);
+
+protected:
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+
+private:
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> BigText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> SmallText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> WeaponText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> MarkText;
+	UPROPERTY(Transient) TObjectPtr<class UCanvasPanelSlot> MarkSlot;
+};
+
+/**
+ * Phase 20: the fictional nuclear attack submarine SSN-01 "Abyss", the second vessel the player can command.
+ * A pawn of its own (the cruise ship Blueprint is not reused). F2 in port swaps ship <-> submarine
+ * (UShipKeyGuideComponent). 20b: surface handling in the harbour; diving, underwater view and weapons come next.
+ * Meshes come from SourceArt/Tools/build_submarine.py (/Game/CruiseShip/Meshes/Submarine).
+ */
+UCLASS()
+class MYPROJECT_API ASubmarinePawn : public APawn
+{
+	GENERATED_BODY()
+
+public:
+	ASubmarinePawn();
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void PawnClientRestart() override;
+	virtual void UnPossessed() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+	/** Phase 20e: fill the weapons (called when the boat is taken over in port). */
+	void Replenish();
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UStaticMeshComponent> Hull;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<USpringArmComponent> Arm;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UCameraComponent> ChaseCam;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UCameraComponent> SailCam;
+
+	/** Height of the hull axis below the water surface when surfaced (cm): the deck stays about 2.4 m above the water. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine") float SurfacedAxisDepthCm = 300.f;
+	/** How much of the wave slope the hull follows (0..1; a long heavy hull smooths the short waves). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine") float WaveFollow = 0.6f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine") float LookSensitivity = 0.2f;
+
+	/** Engine order -3..+3 (full astern .. full ahead). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") int32 Order = 0;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float SpeedMs = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float RudderDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float RudderOrderDeg = 0.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") bool bSailView = false;
+	/** Depth of the hull axis below the mean sea level (m); 20c drives it, 20b keeps the boat surfaced. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DepthM = 0.f;
+
+	// ---- Phase 20e: weapons and sensors (fictional; see Prompts/Phase20_Submarine.md 1.2)
+	/** Reload torpedoes / mines in the torpedo room (the 4 tubes are loaded on top of this). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 TorpedoStock = 16;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 MissilesLeft = 12;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 DecoysLeft = 8;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Weapons") float TubeReloadS = 20.f;
+	/** Passive sonar range (km): bow + flank arrays, and the towed array below 12 kn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Sensors") float PassiveRangeKm = 15.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Sensors") float TowedArrayRangeKm = 30.f;
+
+private:
+	void BuildParts();
+	void BuildInput();
+	float WaterZAt(const FVector& P) const;
+	void Float(float Dt);
+	void AnimateParts(float Dt);
+	void UpdateHud();
+
+	void OnOrderUp(const FInputActionValue& V);
+	void OnOrderDown(const FInputActionValue& V);
+	void OnRudder(const FInputActionValue& V);
+	void OnRudderCentre(const FInputActionValue& V);
+	void OnCamera(const FInputActionValue& V);
+	void OnLook(const FInputActionValue& V);
+	/** wheel press (middle mouse button) held: the mouse swings the chase camera all the way round the boat; released: it eases back astern */
+	void OnOrbit(const FInputActionValue& V);
+	void UpdateOrbit(float Dt);
+	UPROPERTY(Transient) TObjectPtr<UInputAction> OrbitAction;
+	bool bOrbitHeld = false;
+	float OrbitYaw = 0.f;
+	float OrbitPitch = -12.f;
+	/** chase camera distance when nothing is in the way (cm); quays, land and ships pull it in (UpdateOrbit) */
+	float ChaseArmLength = 17000.f;
+	void OnTorpedo(const FInputActionValue& V);
+	void OnMissile(const FInputActionValue& V);
+	void OnDecoy(const FInputActionValue& V);
+	void OnMine(const FInputActionValue& V);
+	void OnNextTarget(const FInputActionValue& V);
+	void OnPing(const FInputActionValue& V);
+	void FireFromTube(ESubWeapon Kind);
+	void UpdateWeapons(float Dt);
+	void UpdateSonar();
+	void SpawnPracticeTargets();
+	bool IsOpenWater(const FVector& P) const;
+	void Say(const FString& Msg);
+	/** Dev / film (CVar Sub.Watch): look at the target from a camera near it. */
+	void WatchTarget(AActor* T);
+	/** Weapon camera (G, and automatically in Sub.Watch film mode): follows the last torpedo / missile in flight.
+	 *  In film mode it cuts to the target camera ~2 s before the hit. After a hit it holds 4 s, then returns. */
+	void StartFollow(AActor* Weapon, AActor* Tgt);
+	void StopFollow(bool bBackToBoat);
+	void UpdateFollowCam(float Dt);
+	void OnFollow(const FInputActionValue& V);
+	float WatchMeters() const;
+	ACameraActor* EnsureWatchCam(const FVector& At);
+	TWeakObjectPtr<AActor> LastWeapon;
+	TWeakObjectPtr<AActor> FollowWeapon;
+	TWeakObjectPtr<AActor> FollowTarget;
+	FVector FollowPrev = FVector::ZeroVector;
+	FVector FollowDir = FVector::ForwardVector;
+	FVector FollowLast = FVector::ZeroVector;
+	float FollowHold = 0.f;
+	bool bFollowing = false;
+	bool bFollowTorpedo = false;
+	/** G turns the weapon camera on: from then on each torpedo / missile is followed. */
+	bool bWeaponCam = false;
+	/** Torpedo with the weapon camera: the tube door opens first (camera under the sea by the bow), then it fires. */
+	void LaunchFromTube(int32 Tube, ESubWeapon Kind);
+	int32 PendingTube = INDEX_NONE;
+	float PendingT = 0.f;
+	ESubWeapon PendingKind = ESubWeapon::Torpedo;
+	TWeakObjectPtr<AActor> PendingTarget;
+	/** door shot / torpedo run under the sea, rising out of the water near the target */
+	bool bDoorShot = false;
+	bool bUnderwaterRun = false;
+	float RiseT = 0.f;
+	float DoorAmt[4] = { 0.f, 0.f, 0.f, 0.f };
+	void SetUnderwaterLook(bool bOn);
+	/** target marker and the weapon line (every frame) */
+	void UpdateTargetMarker();
+	/** guide line in the scene: weapon -> its target while one runs, else bow -> the selected contact (N hides it) */
+	void UpdateGuideLine();
+	void OnGuide(const FInputActionValue& V);
+	bool bGuide = true;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> GuideSegs;
+	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> GuideMID;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> GuideAction;
+	FString RangeText(float Cm, bool bExact) const;
+	float WaterLightLux() const;
+	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> UnderwaterMID;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> FollowAction;
+	UPROPERTY(Transient) TObjectPtr<class ACameraActor> WatchCam;
+
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SailPlanes;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Fins;
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Rotor;
+	UPROPERTY(Transient) TObjectPtr<USubmarineHudWidget> Hud;
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> Mapping;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> OrderUpAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> OrderDownAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RudderAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> RudderCentreAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> CameraAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> TorpedoAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MissileAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DecoyAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MineAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> NextTargetAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> PingAction;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> TubeDoors;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Hatches;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> PracticeTargets;
+	TArray<TWeakObjectPtr<AActor>> Contacts;
+	TWeakObjectPtr<AActor> Selected;
+	float TubeReload[4] = { 0.f, 0.f, 0.f, 0.f };
+	float DoorOpen[4] = { 0.f, 0.f, 0.f, 0.f };
+	float HatchOpen[12] = { 0.f };
+	float PingTimer = 0.f;
+	float SonarTimer = 0.f;
+	float MsgTimer = 0.f;
+	FString Msg;
+	bool bTargetsSpawned = false;
+	TWeakObjectPtr<UWaterBodyComponent> Water;
+	/** Phase 20 look: bow spray (NS_BowSpray) and the wake drawn into the sea's foam map. */
+	UPROPERTY(Transient) TObjectPtr<class UNiagaraComponent> BowSpray;
+	FVector LastStern = FVector::ZeroVector;
+	bool bHaveWake = false;
+	float WakeTimer = 0.f;
+	float HeadingDeg = 0.f;
+	float PitchDeg = 0.f;
+	float RollDeg = 0.f;
+	float RotorAngle = 0.f;
+	float LookYaw = 0.f;
+	float LookPitch = -5.f;
+	float HudTimer = 0.f;
+	bool bRudderHeld = false;
+};

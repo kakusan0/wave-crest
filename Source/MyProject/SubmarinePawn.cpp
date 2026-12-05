@@ -1,0 +1,1370 @@
+﻿#include "SubmarinePawn.h"
+#include "SubmarineMath.h"
+#include "SubWeapons.h"
+#include "SeaStateDirector.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "CollisionQueryParams.h"
+#include "OceanFFTSubsystem.h"
+#include "Blueprint/WidgetTree.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/CameraActor.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/UObjectIterator.h"
+#include "HAL/IConsoleManager.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "InputAction.h"
+#include "InputActionValue.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+#include "Kismet/GameplayStatics.h"
+#include "WaterBodyActor.h"
+#include "WaterBodyComponent.h"
+#include "WaterBodyTypes.h"
+
+namespace
+{
+	const TCHAR* MeshDir = TEXT("/Game/CruiseShip/Meshes/Submarine/");
+
+	UStaticMesh* SubMesh(const TCHAR* Name)
+	{
+		return LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("%s%s.%s"), MeshDir, Name, Name));
+	}
+
+	// mount points from SourceArt/Submarine/Submarine_sockets.json (Unreal cm, hull frame)
+	const FVector SailPlanesAt(2300.f, 0.f, 980.f);
+	const FVector FinRootsAt[4] = { {-4650.f, 202.9f, 202.9f}, {-4650.f, 202.9f, -202.9f}, {-4650.f, -202.9f, -202.9f}, {-4650.f, -202.9f, 202.9f} };
+	const FVector PumpJetAt(-5580.f, 0.f, 0.f);
+	const FVector RotorAt(-5760.f, 0.f, 0.f);
+	const FVector TubeDoorsAt[4] = { {4370.f, 511.8f, -140.f}, {4370.f, 511.8f, 80.f}, {4370.f, -511.8f, -140.f}, {4370.f, -511.8f, 80.f} };
+	const FVector SailTopEye(2400.f, 0.f, 1420.f);
+}
+
+// ---------------------------------------------------------------------------------------------- HUD
+
+TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
+{
+	if (!WidgetTree)
+	{
+		WidgetTree = NewObject<UWidgetTree>(this, TEXT("WidgetTree"), RF_Transient);
+	}
+	if (WidgetTree && !WidgetTree->RootWidget)
+	{
+		UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
+		WidgetTree->RootWidget = Root;
+		UVerticalBox* Box = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		UCanvasPanelSlot* S = Root->AddChildToCanvas(Box);
+		S->SetAnchors(FAnchors(0.f, 1.f));
+		S->SetAlignment(FVector2D(0.f, 1.f));
+		S->SetPosition(FVector2D(28.f, -28.f));
+		S->SetAutoSize(true);
+		BigText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		SmallText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		for (UTextBlock* T : { BigText.Get(), SmallText.Get() })
+		{
+			FSlateFontInfo F = T->GetFont();
+			F.Size = (T == BigText) ? 30 : 15;
+			T->SetFont(F);
+			T->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			T->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.85f));
+			Box->AddChildToVerticalBox(T);
+		}
+		BigText->SetColorAndOpacity(FSlateColor(FLinearColor(0.55f, 0.95f, 0.85f)));
+		// weapon in flight: top centre
+		WeaponText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		UCanvasPanelSlot* WS = Root->AddChildToCanvas(WeaponText);
+		WS->SetAnchors(FAnchors(0.5f, 0.f));
+		WS->SetAlignment(FVector2D(0.5f, 0.f));
+		WS->SetPosition(FVector2D(0.f, 70.f));
+		WS->SetAutoSize(true);
+		// target marker: placed every frame over the target
+		MarkText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		MarkSlot = Root->AddChildToCanvas(MarkText);
+		MarkSlot->SetAnchors(FAnchors(0.f, 0.f));
+		MarkSlot->SetAlignment(FVector2D(0.5f, 1.f));
+		MarkSlot->SetAutoSize(true);
+		for (UTextBlock* T : { WeaponText.Get(), MarkText.Get() })
+		{
+			FSlateFontInfo F = T->GetFont();
+			F.Size = (T == WeaponText) ? 20 : 16;
+			T->SetFont(F);
+			T->SetJustification(ETextJustify::Center);
+			T->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			T->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
+			T->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 0.82f, 0.35f)));
+		}
+		MarkText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	return Super::RebuildWidget();
+}
+
+void USubmarineHudWidget::SetWeaponLine(const FString& Line)
+{
+	if (WeaponText) { WeaponText->SetText(FText::FromString(Line)); }
+}
+
+void USubmarineHudWidget::SetMarker(bool bShow, const FVector2D& Pos, const FString& Label)
+{
+	if (!MarkText || !MarkSlot)
+	{
+		return;
+	}
+	MarkText->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (bShow)
+	{
+		MarkSlot->SetPosition(Pos);
+		MarkText->SetText(FText::FromString(Label));
+	}
+}
+
+void USubmarineHudWidget::SetLines(const FString& Big, const FString& Small)
+{
+	if (BigText) { BigText->SetText(FText::FromString(Big)); }
+	if (SmallText) { SmallText->SetText(FText::FromString(Small)); }
+}
+
+// ---------------------------------------------------------------------------------------------- pawn
+
+ASubmarinePawn::ASubmarinePawn()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	AutoPossessAI = EAutoPossessAI::Disabled;
+	Hull = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Hull"));
+	RootComponent = Hull;
+	Hull->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+	Hull->SetMobility(EComponentMobility::Movable);
+	Arm = CreateDefaultSubobject<USpringArmComponent>(TEXT("Arm"));
+	Arm->SetupAttachment(Hull);
+	Arm->TargetArmLength = 17000.f;
+	Arm->SetRelativeLocation(FVector(-1000.f, 0.f, 800.f));
+	Arm->SetRelativeRotation(FRotator(-12.f, 0.f, 0.f));
+	Arm->bDoCollisionTest = false;
+	Arm->bInheritPitch = false;
+	Arm->bInheritRoll = false;
+	Arm->bEnableCameraLag = true;
+	Arm->CameraLagSpeed = 4.f;
+	ChaseCam = CreateDefaultSubobject<UCameraComponent>(TEXT("ChaseCam"));
+	ChaseCam->SetupAttachment(Arm);
+	ChaseCam->SetFieldOfView(70.f);
+	SailCam = CreateDefaultSubobject<UCameraComponent>(TEXT("SailCam"));
+	SailCam->SetupAttachment(Hull);
+	SailCam->SetRelativeLocation(SailTopEye);
+	SailCam->SetFieldOfView(80.f);
+	SailCam->SetAutoActivate(false);
+}
+
+void ASubmarinePawn::BeginPlay()
+{
+	Super::BeginPlay();
+	HeadingDeg = GetActorRotation().Yaw;
+	BuildParts();
+	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+	{
+		if (UWaterBodyComponent* C = It->GetWaterBodyComponent())
+		{
+			Water = C;
+			if (It->GetWaterBodyType() == EWaterBodyType::Ocean)
+			{
+				break;
+			}
+		}
+	}
+	FVector P = GetActorLocation();
+	P.Z = WaterZAt(P) - SurfacedAxisDepthCm;
+	SetActorLocation(P);
+	// Phase 20 look: the bow wave's spray (the cruise ship's bow-spray system, driven by speed)
+	if (UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_BowSpray.NS_BowSpray")))
+	{
+		BowSpray = UNiagaraFunctionLibrary::SpawnSystemAttached(Sys, Hull, NAME_None, FVector(5200.f, 0.f, SurfacedAxisDepthCm),
+			FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, false);
+		if (BowSpray)
+		{
+			BowSpray->SetUsingAbsoluteScale(true);
+			BowSpray->SetWorldScale3D(FVector(0.45f));
+			BowSpray->SetVariableFloat(TEXT("Intensity"), 0.f);
+			BowSpray->SetVariableFloat(TEXT("Plunge"), 0.f);
+		}
+	}
+}
+
+void ASubmarinePawn::BuildParts()
+{
+	Hull->SetStaticMesh(SubMesh(TEXT("SM_Sub_Hull")));
+	auto Part = [this](const TCHAR* Mesh, const FVector& At, const FRotator& Rot)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetStaticMesh(SubMesh(Mesh));
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetupAttachment(Hull);
+		C->SetRelativeLocationAndRotation(At, Rot);
+		C->RegisterComponent();
+		return C;
+	};
+	SailPlanes = Part(TEXT("SM_Sub_SailPlanes"), SailPlanesAt, FRotator::ZeroRotator);
+	for (const FVector& At : FinRootsAt)
+	{
+		// span outward from the hull axis, chord along the hull
+		const FVector Out = FVector(0.f, At.Y, At.Z).GetSafeNormal();
+		Fins.Add(Part(TEXT("SM_Sub_Fin"), At, FRotationMatrix::MakeFromZX(Out, FVector::ForwardVector).Rotator()));
+	}
+	Part(TEXT("SM_Sub_PumpJet"), PumpJetAt, FRotator::ZeroRotator);
+	Rotor = Part(TEXT("SM_Sub_Rotor"), RotorAt, FRotator::ZeroRotator);
+	for (const FVector& At : TubeDoorsAt)
+	{
+		TubeDoors.Add(Part(TEXT("SM_Sub_TubeDoor"), At, FRotator(0.f, At.Y > 0.f ? 8.f : -8.f, 0.f)));
+	}
+	for (int32 K = 0; K < 12; ++K)
+	{
+		Hatches.Add(Part(TEXT("SM_Sub_VLSHatch"), FVector(2800.f + 230.f * (K / 2), (K % 2) ? -120.f : 120.f, 545.f), FRotator::ZeroRotator));
+	}
+}
+
+float ASubmarinePawn::WaterZAt(const FVector& P) const
+{
+	const float Base = Water.IsValid() ? float(Water->GetComponentLocation().Z) : 0.f;
+	if (const UOceanFFTSubsystem* Fft = UOceanFFTSubsystem::Get(this))
+	{
+		if (Fft->IsActive())
+		{
+			return Fft->SurfaceZ(P, 20000.f);
+		}
+	}
+	return Base;
+}
+
+void ASubmarinePawn::Float(float Dt)
+{
+	using namespace SubmarineMath;
+	const bool bSurfaced = DepthM < 8.f;
+	SpeedMs = StepSpeed(SpeedMs, TargetSpeedMs(Order, bSurfaced), Dt);
+	RudderDeg = StepRudder(RudderDeg, RudderOrderDeg, Dt);
+	HeadingDeg = FRotator::NormalizeAxis(HeadingDeg + YawRateDegS(SpeedMs, RudderDeg) * Dt);
+
+	const FRotator YawOnly(0.f, HeadingDeg, 0.f);
+	const FVector Fwd = YawOnly.Vector();
+	const FVector Right = FRotationMatrix(YawOnly).GetUnitAxis(EAxis::Y);
+	FVector P = GetActorLocation() + Fwd * (SpeedMs * 100.f * Dt);
+	// float on the waves: heave from the middle, pitch / roll from the ends and sides (smoothed, a heavy hull)
+	const float Mid = WaterZAt(P);
+	const float Bow = WaterZAt(P + Fwd * 4000.f), Stern = WaterZAt(P - Fwd * 4000.f);
+	const float Stb = WaterZAt(P + Right * 500.f), Port = WaterZAt(P - Right * 500.f);
+	const float TargetPitch = WaveFollow * SurfacePitchDeg(Bow, Stern, 8000.f);
+	const float TargetRoll = WaveFollow * 0.6f * SurfacePitchDeg(Port, Stb, 1000.f);
+	PitchDeg = FMath::FInterpTo(PitchDeg, TargetPitch, Dt, 1.2f);
+	RollDeg = FMath::FInterpTo(RollDeg, TargetRoll, Dt, 1.0f);
+	const float TargetZ = (Mid + Bow + Stern) / 3.f - SurfacedAxisDepthCm - DepthM * 100.f;
+	P.Z = FMath::FInterpTo(GetActorLocation().Z, TargetZ, Dt, 1.5f);
+	SetActorLocationAndRotation(P, FRotator(PitchDeg, HeadingDeg, RollDeg));
+
+	// Phase 20 look: the boat's own wake in the sea's foam map (behind the pump-jet, and the bow wave peeling off
+	// both sides of the bow), and the bow spray, all growing with speed
+	const float K = FMath::Clamp(FMath::Abs(SpeedMs / KnToMs) / MaxSurfacedKn, 0.f, 1.f);
+	if (BowSpray)
+	{
+		BowSpray->SetVariableFloat(TEXT("Intensity"), bSurfaced ? K * K * 0.6f : 0.f);
+	}
+	WakeTimer -= Dt;
+	if (WakeTimer <= 0.f)
+	{
+		WakeTimer = 0.1f;
+		const FVector SternP = P - Fwd * 5300.f;
+		if (bHaveWake && bSurfaced && K > 0.05f)
+		{
+			ASeaStateDirector::AddFoam(this, LastStern, SternP, 300.f + 500.f * K, 0.2f + 0.6f * K);
+			const FVector BowP = P + Fwd * 4800.f;
+			for (const float Side : { -1.f, 1.f })
+			{
+				ASeaStateDirector::AddFoam(this, BowP + Right * (Side * 380.f), BowP - Fwd * 2200.f + Right * (Side * (700.f + 500.f * K)),
+					120.f + 220.f * K, 0.55f * K);
+			}
+		}
+		LastStern = SternP;
+		bHaveWake = true;
+	}
+}
+
+void ASubmarinePawn::AnimateParts(float Dt)
+{
+	// the pump-jet rotor turns with the shaft, the X-stern fins follow the rudder
+	RotorAngle = FMath::Fmod(RotorAngle + SpeedMs * 60.f * Dt, 360.f);
+	if (Rotor)
+	{
+		Rotor->SetRelativeRotation(FRotator(0.f, 0.f, RotorAngle));
+	}
+	for (int32 K = 0; K < Fins.Num(); ++K)
+	{
+		if (UStaticMeshComponent* F = Fins[K])
+		{
+			const FVector At = FinRootsAt[K];
+			const FVector Out = FVector(0.f, At.Y, At.Z).GetSafeNormal();
+			const FQuat Base = FRotationMatrix::MakeFromZX(Out, FVector::ForwardVector).ToQuat();
+			// upper fins turn one way, lower fins the other, so all four push the stern the same way
+			const float Sign = At.Z > 0.f ? 1.f : -1.f;
+			F->SetRelativeRotation(Base * FQuat(FVector::UpVector, FMath::DegreesToRadians(-Sign * RudderDeg * 0.8f)));
+		}
+	}
+	if (bSailView && SailCam)
+	{
+		SailCam->SetWorldRotation(FRotator(LookPitch, HeadingDeg + LookYaw, 0.f));
+	}
+}
+
+void ASubmarinePawn::UpdateHud()
+{
+	if (!Hud)
+	{
+		return;
+	}
+	using namespace SubmarineMath;
+	const float Kn = SpeedMs / KnToMs;
+	const FString Big = FString::Printf(TEXT("%.1f kn  %s"), Kn, UTF8_TO_TCHAR(OrderNameUtf8(Order)));
+	const float Hdg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+	const FString Rudder = FMath::Abs(RudderDeg) < 0.5f ? FString(TEXT("中央"))
+		: FString::Printf(TEXT("%s %.0f°"), RudderDeg < 0.f ? TEXT("取舵") : TEXT("面舵"), FMath::Abs(RudderDeg));
+	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s  深度 %.0f m（浮上）  水上最大 %.0f kn\nW／S：号令  A／D：舵  X：舵中央  C：カメラ（追従・セイルの上）  F2：客船に戻る"),
+		Hdg, *Rudder, DepthM, MaxSurfacedKn);
+	// weapons and sonar
+	int32 Loaded = 0;
+	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
+	FString W = FString::Printf(TEXT("\n発射管 %d/4 装填（予備 %d）  垂直発射 %d  デコイ %d"), Loaded, TorpedoStock, MissilesLeft, DecoysLeft);
+	const bool bTowed = SpeedMs / KnToMs <= 12.f;
+	W += FString::Printf(TEXT("\nソナー：%s %.0f km  %s"), bTowed ? TEXT("曳航ソナー") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
+		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f 秒"), PingTimer) : TEXT("パッシブ（方位だけ）"));
+	int32 Shown = 0;
+	for (const TWeakObjectPtr<AActor>& C : Contacts)
+	{
+		if (!C.IsValid() || Shown >= 4)
+		{
+			continue;
+		}
+		const FVector D = C->GetActorLocation() - GetActorLocation();
+		const float Brg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
+		const FString Range = TEXT("  ") + RangeText(D.Size2D(), PingTimer > 0.f);
+		W += FString::Printf(TEXT("\n%s %s  方位 %03.0f°%s"), C == Selected ? TEXT("▶") : TEXT("　"), *SubWeapons::TargetName(C.Get()), Brg, *Range);
+		++Shown;
+	}
+	if (Contacts.Num() == 0)
+	{
+		W += TEXT("\n（探知なし）");
+	}
+	if (MsgTimer > 0.f)
+	{
+		W += TEXT("\n") + Msg;
+	}
+	Hud->SetLines(Big, Small + W + TEXT("\n1：魚雷  2：ミサイル  3：デコイ  4：機雷  Tab：目標  P：アクティブ・ソナー  G：武装カメラ  N：ガイドライン  ホイール押し：見回す"));
+}
+
+void ASubmarinePawn::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const float Dt = FMath::Min(DeltaSeconds, 0.1f);
+	Float(Dt);
+	AnimateParts(Dt);
+	UpdateOrbit(Dt);
+	UpdateWeapons(Dt);
+	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
+	{
+		const int32 T = PendingTube;
+		PendingTube = INDEX_NONE;
+		LaunchFromTube(T, PendingKind);
+	}
+	UpdateFollowCam(DeltaSeconds);
+	UpdateTargetMarker();
+	UpdateGuideLine();
+	HudTimer -= DeltaSeconds;
+	if (HudTimer <= 0.f)
+	{
+		HudTimer = 0.1f;
+		UpdateHud();
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- input
+
+void ASubmarinePawn::BuildInput()
+{
+	if (Mapping)
+	{
+		return;
+	}
+	auto Make = [this](const TCHAR* Name, EInputActionValueType Type)
+	{
+		UInputAction* A = NewObject<UInputAction>(this, Name);
+		A->ValueType = Type;
+		return A;
+	};
+	OrderUpAction = Make(TEXT("IA_SubOrderUp"), EInputActionValueType::Boolean);
+	OrderDownAction = Make(TEXT("IA_SubOrderDown"), EInputActionValueType::Boolean);
+	RudderAction = Make(TEXT("IA_SubRudder"), EInputActionValueType::Axis1D);
+	RudderCentreAction = Make(TEXT("IA_SubRudderCentre"), EInputActionValueType::Boolean);
+	CameraAction = Make(TEXT("IA_SubCamera"), EInputActionValueType::Boolean);
+	LookAction = Make(TEXT("IA_SubLook"), EInputActionValueType::Axis2D);
+	TorpedoAction = Make(TEXT("IA_SubTorpedo"), EInputActionValueType::Boolean);
+	MissileAction = Make(TEXT("IA_SubMissile"), EInputActionValueType::Boolean);
+	DecoyAction = Make(TEXT("IA_SubDecoy"), EInputActionValueType::Boolean);
+	MineAction = Make(TEXT("IA_SubMine"), EInputActionValueType::Boolean);
+	NextTargetAction = Make(TEXT("IA_SubNextTarget"), EInputActionValueType::Boolean);
+	PingAction = Make(TEXT("IA_SubPing"), EInputActionValueType::Boolean);
+	FollowAction = Make(TEXT("IA_SubFollow"), EInputActionValueType::Boolean);
+	GuideAction = Make(TEXT("IA_SubGuide"), EInputActionValueType::Boolean);
+	OrbitAction = Make(TEXT("IA_SubOrbit"), EInputActionValueType::Boolean);
+	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Submarine"));
+	Mapping->MapKey(OrderUpAction, EKeys::W);
+	Mapping->MapKey(OrderDownAction, EKeys::S);
+	Mapping->MapKey(RudderAction, EKeys::D);
+	FEnhancedActionKeyMapping& Left = Mapping->MapKey(RudderAction, EKeys::A);
+	Left.Modifiers.Add(NewObject<UInputModifierNegate>(Mapping));
+	Mapping->MapKey(RudderCentreAction, EKeys::X);
+	Mapping->MapKey(CameraAction, EKeys::C);
+	Mapping->MapKey(LookAction, EKeys::Mouse2D);
+	Mapping->MapKey(TorpedoAction, EKeys::One);
+	Mapping->MapKey(MissileAction, EKeys::Two);
+	Mapping->MapKey(DecoyAction, EKeys::Three);
+	Mapping->MapKey(MineAction, EKeys::Four);
+	Mapping->MapKey(NextTargetAction, EKeys::Tab);
+	Mapping->MapKey(PingAction, EKeys::P);
+	Mapping->MapKey(FollowAction, EKeys::G);
+	Mapping->MapKey(GuideAction, EKeys::N);
+	Mapping->MapKey(OrbitAction, EKeys::MiddleMouseButton);
+}
+
+void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+	BuildInput();
+	if (UEnhancedInputComponent* EI = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+		EI->BindAction(OrderUpAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrderUp);
+		EI->BindAction(OrderDownAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrderDown);
+		EI->BindAction(RudderAction, ETriggerEvent::Triggered, this, &ASubmarinePawn::OnRudder);
+		EI->BindAction(RudderAction, ETriggerEvent::Completed, this, &ASubmarinePawn::OnRudder);
+		EI->BindAction(RudderCentreAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnRudderCentre);
+		EI->BindAction(CameraAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnCamera);
+		EI->BindAction(LookAction, ETriggerEvent::Triggered, this, &ASubmarinePawn::OnLook);
+		EI->BindAction(TorpedoAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnTorpedo);
+		EI->BindAction(MissileAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnMissile);
+		EI->BindAction(DecoyAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnDecoy);
+		EI->BindAction(MineAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnMine);
+		EI->BindAction(NextTargetAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnNextTarget);
+		EI->BindAction(PingAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnPing);
+		EI->BindAction(FollowAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnFollow);
+		EI->BindAction(GuideAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnGuide);
+		EI->BindAction(OrbitAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrbit);
+		EI->BindAction(OrbitAction, ETriggerEvent::Completed, this, &ASubmarinePawn::OnOrbit);
+	}
+}
+
+void ASubmarinePawn::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	BuildInput();
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			Sub->AddMappingContext(Mapping, 100);
+		}
+		if (!Hud)
+		{
+			Hud = CreateWidget<USubmarineHudWidget>(PC, USubmarineHudWidget::StaticClass());
+		}
+		if (Hud && !Hud->IsInViewport())
+		{
+			Hud->AddToViewport(5);
+		}
+		if (!bTargetsSpawned)
+		{
+			// taken over in port: full weapons and three practice targets in the basin
+			bTargetsSpawned = true;
+			Replenish();
+			SpawnPracticeTargets();
+		}
+	}
+}
+
+void ASubmarinePawn::UnPossessed()
+{
+	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			if (Mapping)
+			{
+				Sub->RemoveMappingContext(Mapping);
+			}
+		}
+	}
+	if (Hud)
+	{
+		Hud->RemoveFromParent();
+	}
+	Super::UnPossessed();
+}
+
+void ASubmarinePawn::OnOrderUp(const FInputActionValue&)
+{
+	Order = FMath::Min(Order + 1, int32(SubmarineMath::MaxOrder));
+}
+
+void ASubmarinePawn::OnOrderDown(const FInputActionValue&)
+{
+	Order = FMath::Max(Order - 1, int32(SubmarineMath::MinOrder));
+}
+
+void ASubmarinePawn::OnRudder(const FInputActionValue& V)
+{
+	const float In = V.Get<float>();
+	bRudderHeld = !FMath::IsNearlyZero(In);
+	if (bRudderHeld)
+	{
+		// holding A / D swings the ordered rudder; it stays where it was left
+		const float Dt = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
+		RudderOrderDeg = FMath::Clamp(RudderOrderDeg + In * 20.f * Dt, -SubmarineMath::MaxRudderDeg, SubmarineMath::MaxRudderDeg);
+	}
+}
+
+void ASubmarinePawn::OnRudderCentre(const FInputActionValue&)
+{
+	RudderOrderDeg = 0.f;
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarSubWatch(TEXT("Sub.Watch"), 0.f,
+		TEXT("Film: after a torpedo or missile is fired, ride along with it (weapon camera) and cut to a camera this many metres from the target ~2 s before the hit (0 = off). C returns to the boat."));
+}
+
+float ASubmarinePawn::WatchMeters() const
+{
+	float M = CVarSubWatch.GetValueOnGameThread();
+	if (M <= 0.f)
+	{
+		FParse::Value(FCommandLine::Get(), TEXT("SubWatch="), M);   // the same from the command line (Shipping has no console)
+	}
+	return M;
+}
+
+ACameraActor* ASubmarinePawn::EnsureWatchCam(const FVector& At)
+{
+	if (!WatchCam)
+	{
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		WatchCam = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), At, FRotator::ZeroRotator, SP);
+		if (WatchCam)
+		{
+			WatchCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		}
+	}
+	return WatchCam;
+}
+
+void ASubmarinePawn::StartFollow(AActor* Weapon, AActor* Tgt)
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!Weapon || !PC || !EnsureWatchCam(Weapon->GetActorLocation()))
+	{
+		return;
+	}
+	const ASubWeaponActor* W = Cast<ASubWeaponActor>(Weapon);
+	bFollowTorpedo = W && W->Kind != ESubWeapon::Missile;
+	FollowWeapon = Weapon;
+	FollowTarget = Tgt;
+	FollowPrev = FollowLast = Weapon->GetActorLocation();
+	FollowDir = bFollowTorpedo ? FRotator(0.f, HeadingDeg, 0.f).Vector() : Weapon->GetActorForwardVector();
+	FollowHold = 0.f;
+	bFollowing = true;
+	RiseT = 0.f;
+	bUnderwaterRun = bFollowTorpedo && FollowPrev.Z < WaterZAt(FollowPrev) - 100.f;
+	WatchCam->GetCameraComponent()->SetFieldOfView(bFollowTorpedo ? 70.f : 60.f);
+	UpdateFollowCam(0.f);
+	PC->SetViewTargetWithBlend(WatchCam, 0.f);
+}
+
+void ASubmarinePawn::StopFollow(bool bBackToBoat)
+{
+	bFollowing = false;
+	FollowWeapon = nullptr;
+	if (bBackToBoat)
+	{
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			if (PC->GetViewTarget() == WatchCam)
+			{
+				PC->SetViewTargetWithBlend(this, 0.4f);
+			}
+		}
+	}
+}
+
+void ASubmarinePawn::OnFollow(const FInputActionValue&)
+{
+	if (bFollowing || bDoorShot)
+	{
+		bWeaponCam = false;
+		bDoorShot = false;
+		StopFollow(true);
+		Say(TEXT("武装カメラ：切"));
+		return;
+	}
+	bWeaponCam = !bWeaponCam;
+	if (bWeaponCam && LastWeapon.IsValid())
+	{
+		const ASubWeaponActor* W = Cast<ASubWeaponActor>(LastWeapon.Get());
+		StartFollow(LastWeapon.Get(), W ? W->Target.Get() : nullptr);
+	}
+	Say(bWeaponCam ? TEXT("武装カメラ：入（撃つと魚雷・ミサイルを追います。G でもう一度押すと切）") : TEXT("武装カメラ：切"));
+}
+
+void ASubmarinePawn::UpdateFollowCam(float Dt)
+{
+	if (!bFollowing || !WatchCam)
+	{
+		return;
+	}
+	AActor* W = FollowWeapon.Get();
+	if (!W)
+	{
+		// hit (or self-destruct): hold on the spot for a moment, then go back to the boat
+		FollowHold += Dt;
+		if (FollowHold > 4.f)
+		{
+			StopFollow(true);
+		}
+		return;
+	}
+	const FVector P = W->GetActorLocation();
+	float Speed = 0.f;
+	if (Dt > 1e-4f)
+	{
+		const FVector V = (P - FollowPrev) / Dt;
+		Speed = V.Size();
+		if (Speed > 100.f)
+		{
+			FollowDir = FMath::Lerp(FollowDir, V.GetSafeNormal(), 1.f - FMath::Exp(-4.f * Dt)).GetSafeNormal();
+		}
+	}
+	FollowPrev = P;
+	FollowLast = P;
+	FVector Eye, Look;
+	if (bFollowTorpedo)
+	{
+		FVector D = FollowDir.GetSafeNormal2D();
+		if (D.IsNearlyZero())
+		{
+			D = FRotator(0.f, HeadingDeg, 0.f).Vector();
+		}
+		const float Sea = SubWeapons::WaterZAt(this, P);
+		// above the water behind the torpedo: the bubble track runs ahead of the lens
+		FVector EyeUp = P - D * 2200.f;
+		EyeUp.Z = Sea + 700.f;
+		FVector LookUp = P + D * 4000.f;
+		LookUp.Z = Sea - 300.f;
+		if (bUnderwaterRun)
+		{
+			// under the sea alongside the torpedo; ~7 s from the target the camera rises out of the water
+			const FVector Side(-D.Y, D.X, 0.f);
+			const FVector EyeDn = P - D * 900.f + Side * 320.f + FVector(0.f, 0.f, 90.f);
+			const FVector LookDn = P + D * 1500.f;
+			if (FollowTarget.IsValid() && Speed > 100.f && FVector::Dist2D(P, FollowTarget->GetActorLocation()) / Speed < 7.f)
+			{
+				RiseT = FMath::Min(1.f, RiseT + Dt / 2.5f);
+			}
+			const float U = FMath::SmoothStep(0.f, 1.f, RiseT);
+			Eye = FMath::Lerp(EyeDn, EyeUp, U);
+			Look = FMath::Lerp(LookDn, LookUp, U);
+		}
+		else
+		{
+			Eye = EyeUp;
+			Look = LookUp;
+		}
+	}
+	else
+	{
+		// chase-plane view: behind and a little above, slightly to the side
+		const FVector Side = FVector::CrossProduct(FollowDir, FVector::UpVector).GetSafeNormal();
+		Eye = P - FollowDir * 2800.f + FVector(0.f, 0.f, 500.f) + Side * 400.f;
+		Look = P + FollowDir * 1500.f;
+		Eye.Z = FMath::Max(Eye.Z, SubWeapons::WaterZAt(this, Eye) + 300.f);   // never under the sea while it climbs out
+	}
+	WatchCam->SetActorLocationAndRotation(Eye, FVector(Look - Eye).Rotation());
+	SetUnderwaterLook(Eye.Z < SubWeapons::WaterZAt(this, Eye) - 20.f);
+	// film mode (missiles; a torpedo seen from under the sea already comes up by itself): cut to the camera by the target about 2 s before the hit
+	if (!bUnderwaterRun && WatchMeters() > 0.f && FollowTarget.IsValid() && Speed > 100.f
+		&& FVector::Dist(P, FollowTarget->GetActorLocation()) / Speed < 2.f)
+	{
+		bFollowing = false;
+		WatchTarget(FollowTarget.Get());
+	}
+}
+
+void ASubmarinePawn::WatchTarget(AActor* T)
+{
+	const float M = WatchMeters();
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (M <= 0.f || !T || !PC)
+	{
+		return;
+	}
+	const FVector L = T->GetActorLocation();
+	const FVector Dir = FVector(GetActorLocation() - L).GetSafeNormal2D();   // from the target toward the boat
+	const FVector Side(-Dir.Y, Dir.X, 0.f);
+	const FVector Eye = L + (Dir * 0.6f + Side * 0.8f).GetSafeNormal() * (M * 100.f) + FVector(0.f, 0.f, M * 18.f + 1000.f);
+	if (EnsureWatchCam(Eye))
+	{
+		WatchCam->SetActorLocationAndRotation(Eye, FVector(L + FVector(0.f, 0.f, 2500.f) - Eye).Rotation());
+		WatchCam->GetCameraComponent()->SetFieldOfView(55.f);
+		WatchCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		PC->SetViewTargetWithBlend(WatchCam, 0.f);
+	}
+}
+
+void ASubmarinePawn::OnCamera(const FInputActionValue&)
+{
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (WatchCam && PC->GetViewTarget() == WatchCam)
+		{
+			bFollowing = false;
+			bDoorShot = false;
+			PC->SetViewTargetWithBlend(this, 0.f);   // back from the watch / weapon camera to the boat's own camera
+			return;
+		}
+	}
+	bSailView = !bSailView;
+	ChaseCam->SetActive(!bSailView);
+	SailCam->SetActive(bSailView);
+	LookYaw = 0.f;
+	LookPitch = -5.f;
+}
+
+void ASubmarinePawn::OnLook(const FInputActionValue& V)
+{
+	if (!bSailView)
+	{
+		if (bOrbitHeld)
+		{
+			// chase camera on its arm: drag right turns the view right, drag up brings the eye down toward the sea
+			const FVector2D O = V.Get<FVector2D>();
+			OrbitYaw = FRotator::NormalizeAxis(OrbitYaw + O.X * LookSensitivity * 1.5f);
+			OrbitPitch = FMath::Clamp(OrbitPitch + O.Y * LookSensitivity, -80.f, -2.f);
+		}
+		return;
+	}
+	const FVector2D D = V.Get<FVector2D>();
+	LookYaw = FRotator::NormalizeAxis(LookYaw + D.X * LookSensitivity);
+	LookPitch = FMath::Clamp(LookPitch + D.Y * LookSensitivity, -80.f, 60.f);
+}
+
+void ASubmarinePawn::OnOrbit(const FInputActionValue& V)
+{
+	bOrbitHeld = V.Get<bool>();
+}
+
+void ASubmarinePawn::UpdateOrbit(float Dt)
+{
+	if (!Arm)
+	{
+		return;
+	}
+	if (bOrbitHeld && !bSailView)
+	{
+		// development aid (no real mouse in the tests): DeckCam.Spin turns the held orbit too
+		static IConsoleVariable* Spin = IConsoleManager::Get().FindConsoleVariable(TEXT("DeckCam.Spin"));
+		if (Spin && Spin->GetFloat() != 0.f)
+		{
+			OrbitYaw = FRotator::NormalizeAxis(OrbitYaw + Spin->GetFloat() * Dt);
+		}
+	}
+	else
+	{
+		// released: swing back astern
+		const float A = 1.f - FMath::Exp(-3.f * Dt);
+		OrbitYaw = FRotator::NormalizeAxis(OrbitYaw - FRotator::NormalizeAxis(OrbitYaw) * A);
+		OrbitPitch += (-12.f - OrbitPitch) * A;
+	}
+	Arm->SetRelativeRotation(FRotator(OrbitPitch, OrbitYaw, 0.f));
+
+	// keep the chase camera out of quays, land and ships. A complex line trace rather than the arm's own sweep: the sea
+	// floor's simple collision reaches above the water and would pull the camera in everywhere.
+	float Want = ChaseArmLength;
+	bool bBlocked = false;
+	if (!bSailView)
+	{
+		const FVector From = Arm->GetComponentLocation();
+		const FVector Dir = -Arm->GetComponentRotation().Vector();
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(SubChaseCam), true, this);
+		FHitResult Hit;
+		for (int32 Try = 0; Try < 6; ++Try)
+		{
+			if (!GetWorld()->LineTraceSingleByChannel(Hit, From, From + Dir * ChaseArmLength, ECC_Camera, Q))
+			{
+				break;
+			}
+			AActor* A = Hit.GetActor();
+			if (A && (A->IsHidden() || A->IsA<ACameraActor>() || A->IsA<ASubWeaponActor>()))
+			{
+				Q.AddIgnoredActor(A);   // the hidden cruise ship, the harbour hidden at sea, our own weapons
+				continue;
+			}
+			Want = FMath::Max(Hit.Distance - 400.f, 1500.f);
+			bBlocked = true;
+			break;
+		}
+	}
+	const float Cur = Arm->TargetArmLength;
+	// pull in at once, ease back out
+	Arm->TargetArmLength = Want < Cur ? Want : Cur + (Want - Cur) * (1.f - FMath::Exp(-1.5f * Dt));
+	Arm->CameraLagSpeed = bBlocked ? 15.f : 4.f;
+}
+
+// ---------------------------------------------------------------------------------------------- weapons (Phase 20e)
+
+void ASubmarinePawn::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (WatchCam)
+	{
+		WatchCam->Destroy();
+		WatchCam = nullptr;
+	}
+	for (AActor* T : PracticeTargets)
+	{
+		if (IsValid(T))
+		{
+			T->Destroy();
+		}
+	}
+	PracticeTargets.Reset();
+	Super::EndPlay(Reason);
+}
+
+void ASubmarinePawn::Replenish()
+{
+	TorpedoStock = 16;
+	MissilesLeft = 12;
+	DecoysLeft = 8;
+	for (float& R : TubeReload) { R = 0.f; }
+	for (float& O : HatchOpen) { O = 0.f; }
+}
+
+void ASubmarinePawn::Say(const FString& InMsg)
+{
+	Msg = InMsg;
+	MsgTimer = 4.f;
+}
+
+bool ASubmarinePawn::IsOpenWater(const FVector& P) const
+{
+	// nothing standing above the water over a ship-sized patch (complex: the seabed's simple box reaches above the water)
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubOpenWater), true, this);
+	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+	{
+		Q.AddIgnoredActor(*It);
+	}
+	const float Sea = SubWeapons::WaterZAt(this, P);
+	for (float Dx : { -3500.f, 0.f, 3500.f })
+	{
+		for (float Dy : { -800.f, 0.f, 800.f })
+		{
+			FHitResult H;
+			const FVector C = P + FVector(Dx, Dy, 0.f);
+			if (GetWorld()->LineTraceSingleByChannel(H, FVector(C.X, C.Y, Sea + 6000.f), FVector(C.X, C.Y, Sea - 300.f), ECC_WorldStatic, Q))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void ASubmarinePawn::SpawnPracticeTargets()
+{
+	const FRotator Yaw(0.f, HeadingDeg, 0.f);
+	const FVector Fwd = Yaw.Vector();
+	const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
+	struct FSpot { float Ahead, Side, Yaw; };
+	const FSpot Spots[] = { { 1200.f, 250.f, 70.f }, { 1900.f, -350.f, -20.f }, { 2700.f, 150.f, 140.f },
+		{ 1500.f, -150.f, 30.f }, { 2300.f, 400.f, 100.f }, { 3200.f, -250.f, 0.f } };
+	int32 N = 0;
+	for (const FSpot& S : Spots)
+	{
+		if (N >= 3)
+		{
+			break;
+		}
+		const FVector P = GetActorLocation() + Fwd * S.Ahead * 100.f + Right * S.Side * 100.f;
+		if (!IsOpenWater(P))
+		{
+			continue;
+		}
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (ASubTargetActor* T = GetWorld()->SpawnActor<ASubTargetActor>(ASubTargetActor::StaticClass(),
+			FVector(P.X, P.Y, SubWeapons::WaterZAt(this, P)), FRotator(0.f, HeadingDeg + S.Yaw, 0.f), SP))
+		{
+			T->Label = FString::Printf(TEXT("演習標的 %d"), ++N);
+			PracticeTargets.Add(T);
+		}
+	}
+}
+
+void ASubmarinePawn::UpdateSonar()
+{
+	TArray<AActor*> All;
+	SubWeapons::GatherTargets(GetWorld(), All);
+	const float RangeCm = (SpeedMs / SubmarineMath::KnToMs <= 12.f ? TowedArrayRangeKm : PassiveRangeKm) * 100000.f;
+	const FVector Me = GetActorLocation();
+	All.RemoveAll([&](const AActor* A) { return !A || FVector::Dist2D(A->GetActorLocation(), Me) > RangeCm; });
+	All.Sort([&](const AActor& A, const AActor& B) { return FVector::DistSquared2D(A.GetActorLocation(), Me) < FVector::DistSquared2D(B.GetActorLocation(), Me); });
+	Contacts.Reset();
+	for (AActor* A : All)
+	{
+		Contacts.Add(A);
+	}
+	if (Selected.IsValid() && !Contacts.Contains(Selected))
+	{
+		Selected = nullptr;
+	}
+	if (!Selected.IsValid() && Contacts.Num() > 0)
+	{
+		Selected = Contacts[0];
+	}
+}
+
+void ASubmarinePawn::UpdateWeapons(float Dt)
+{
+	PingTimer = FMath::Max(0.f, PingTimer - Dt);
+	MsgTimer = FMath::Max(0.f, MsgTimer - Dt);
+	SonarTimer -= Dt;
+	if (SonarTimer <= 0.f)
+	{
+		SonarTimer = 0.5f;
+		UpdateSonar();
+	}
+	// tube reloads from the torpedo room
+	for (int32 K = 0; K < 4; ++K)
+	{
+		if (TubeReload[K] > 0.f)
+		{
+			TubeReload[K] = FMath::Max(0.f, TubeReload[K] - Dt);
+		}
+		DoorOpen[K] = FMath::Max(0.f, DoorOpen[K] - Dt);
+		if (TubeDoors.IsValidIndex(K) && TubeDoors[K])
+		{
+			// the shutter slides open while the tube fires
+			const float Side = TubeDoorsAt[K].Y > 0.f ? 1.f : -1.f;
+			DoorAmt[K] = FMath::FInterpConstantTo(DoorAmt[K], DoorOpen[K] > 0.f ? 1.f : 0.f, Dt, 0.8f);
+			const float Open = FMath::SmoothStep(0.f, 1.f, DoorAmt[K]);
+			TubeDoors[K]->SetRelativeRotation(FRotator(0.f, Side * (8.f + 25.f * Open), 0.f));
+		}
+	}
+	// VLS hatches swing open about their outboard edge and close again
+	for (int32 K = 0; K < Hatches.Num(); ++K)
+	{
+		HatchOpen[K] = FMath::Max(0.f, HatchOpen[K] - Dt);
+		if (UStaticMeshComponent* H = Hatches[K])
+		{
+			const FVector C(2800.f + 230.f * (K / 2), (K % 2) ? -120.f : 120.f, 545.f);
+			const float Side = C.Y > 0.f ? 1.f : -1.f;
+			const float A = 100.f * FMath::Clamp(HatchOpen[K], 0.f, 1.f) * Side;
+			const FVector Hinge(0.f, Side * 105.f, 0.f);
+			const FRotator R(0.f, 0.f, A);
+			H->SetRelativeLocationAndRotation(C + Hinge - R.RotateVector(Hinge), R);
+		}
+	}
+}
+
+void ASubmarinePawn::FireFromTube(ESubWeapon Kind)
+{
+	int32 Tube = INDEX_NONE;
+	for (int32 K = 0; K < 4; ++K)
+	{
+		if (TubeReload[K] <= 0.f)
+		{
+			Tube = K;
+			break;
+		}
+	}
+	if (Tube == INDEX_NONE)
+	{
+		Say(TEXT("発射管はすべて装填中"));
+		return;
+	}
+	if (PendingTube != INDEX_NONE)
+	{
+		Say(TEXT("前の発射管の発射を待っています"));
+		return;
+	}
+	const FTransform HullXf = Hull->GetComponentTransform();
+	const FVector DoorW = HullXf.TransformPosition(TubeDoorsAt[Tube]);
+	const bool bCam = Kind == ESubWeapon::Torpedo && (bWeaponCam || WatchMeters() > 0.f);
+	if (bCam && DoorW.Z < WaterZAt(DoorW) - 50.f && EnsureWatchCam(DoorW))
+	{
+		// weapon camera: under the sea off the bow, watch the outer door slide open, then the torpedo swims out
+		PendingTube = Tube;
+		PendingKind = Kind;
+		PendingT = 2.2f;
+		DoorOpen[Tube] = 5.f;
+		const float Side = TubeDoorsAt[Tube].Y > 0.f ? 1.f : -1.f;
+		FVector Eye = DoorW + HullXf.GetUnitAxis(EAxis::Y) * Side * 900.f + HullXf.GetUnitAxis(EAxis::X) * 1300.f;
+		Eye.Z = FMath::Min(DoorW.Z - 60.f, WaterZAt(Eye) - 200.f);
+		WatchCam->SetActorLocationAndRotation(Eye, FVector(DoorW - Eye).Rotation());
+		WatchCam->GetCameraComponent()->SetFieldOfView(65.f);
+		bFollowing = false;
+		bDoorShot = true;
+		SetUnderwaterLook(true);
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->SetViewTargetWithBlend(WatchCam, 0.f);
+		}
+		Say(FString::Printf(TEXT("%d 番管 注水・前扉開放"), Tube + 1));
+	}
+	else
+	{
+		DoorOpen[Tube] = 3.f;
+		LaunchFromTube(Tube, Kind);
+	}
+	if (TorpedoStock > 0)
+	{
+		--TorpedoStock;
+		TubeReload[Tube] = TubeReloadS;
+	}
+	else
+	{
+		TubeReload[Tube] = 1e9f;   // empty: refilled in port
+	}
+}
+
+void ASubmarinePawn::LaunchFromTube(int32 Tube, ESubWeapon Kind)
+{
+	const FVector Fwd = FRotator(0.f, HeadingDeg, 0.f).Vector();
+	const FVector At = Hull->GetComponentTransform().TransformPosition(TubeDoorsAt[Tube] + FVector(300.f, 0.f, 0.f));
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ASubWeaponActor* W = GetWorld()->SpawnActor<ASubWeaponActor>(ASubWeaponActor::StaticClass(), At, Fwd.Rotation(), SP))
+	{
+		W->Launch(Kind, Kind == ESubWeapon::Torpedo ? Selected.Get() : nullptr, Fwd);
+		if (Kind == ESubWeapon::Torpedo)
+		{
+			LastWeapon = W;
+			if (bDoorShot || bWeaponCam || WatchMeters() > 0.f)
+			{
+				StartFollow(W, Selected.Get());   // ride along (under the sea when it starts there)
+			}
+		}
+	}
+	bDoorShot = false;
+	Say(Kind == ESubWeapon::Torpedo
+		? FString::Printf(TEXT("%d 番管 魚雷発射%s"), Tube + 1, Selected.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *SubWeapons::TargetName(Selected.Get())) : TEXT("（直進）"))
+		: FString::Printf(TEXT("%d 番管 機雷敷設（20 秒後に作動）"), Tube + 1));
+}
+
+float ASubmarinePawn::WaterLightLux() const
+{
+	// daylight reaching the sea: each directional light (sun, moon) times how high it stands
+	float L = 0.f;
+	for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+	{
+		const UDirectionalLightComponent* C = *It;
+		if (C->GetWorld() != GetWorld() || !C->IsVisible())
+		{
+			continue;
+		}
+		const float Elev = -C->GetForwardVector().Z;   // the light travels along its forward vector
+		L += C->Intensity * FMath::Clamp(Elev * 10.f, 0.f, 1.f) * (0.25f + 0.75f * FMath::Max(Elev, 0.f));
+	}
+	return L;
+}
+
+FString ASubmarinePawn::RangeText(float Cm, bool bExact) const
+{
+	if (bExact)
+	{
+		return Cm < 100000.f ? FString::Printf(TEXT("%.0f m"), Cm / 100.f) : FString::Printf(TEXT("%.2f km"), Cm / 100000.f);
+	}
+	// passive sonar: a range estimate from the bearing drift (rounded, marked as an estimate)
+	const float Km = Cm / 100000.f;
+	return Km < 1.f ? FString::Printf(TEXT("約 %.0f m（推定）"), FMath::RoundToFloat(Cm / 100.f / 100.f) * 100.f)
+		: FString::Printf(TEXT("約 %.1f km（推定）"), FMath::RoundToFloat(Km * 2.f) / 2.f);
+}
+
+void ASubmarinePawn::OnGuide(const FInputActionValue&)
+{
+	bGuide = !bGuide;
+	Say(bGuide ? TEXT("ガイドライン・目標の印：表示") : TEXT("ガイドライン・目標の印：消す（撮影用）"));
+}
+
+void ASubmarinePawn::UpdateGuideLine()
+{
+	constexpr int32 NumSegs = 24;
+	if (GuideSegs.Num() == 0)
+	{
+		UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+		UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CruiseShip/FX/M_GuideLine.M_GuideLine"));
+		if (!Cyl || !Mat)
+		{
+			return;
+		}
+		GuideMID = UMaterialInstanceDynamic::Create(Mat, this);
+		for (int32 K = 0; K < NumSegs; ++K)
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetStaticMesh(Cyl);
+			C->SetMaterial(0, GuideMID);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetUsingAbsoluteLocation(true);
+			C->SetUsingAbsoluteRotation(true);
+			C->SetUsingAbsoluteScale(true);
+			C->SetupAttachment(Hull);
+			C->RegisterComponent();
+			C->SetVisibility(false);
+			GuideSegs.Add(C);
+		}
+	}
+	const ASubWeaponActor* W = Cast<ASubWeaponActor>(bFollowing && FollowWeapon.IsValid() ? FollowWeapon.Get() : LastWeapon.Get());
+	if (W && !W->Target.IsValid())
+	{
+		W = nullptr;
+	}
+	AActor* T = W ? W->Target.Get() : Selected.Get();
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!bGuide || !T || !PC || !PC->PlayerCameraManager)
+	{
+		for (UStaticMeshComponent* C : GuideSegs) { C->SetVisibility(false); }
+		return;
+	}
+	FVector From, To = T->GetActorLocation();
+	if (W)
+	{
+		// the weapon's course to the target: torpedoes along the surface above their run, missiles in the air
+		From = W->GetActorLocation();
+		if (W->Kind == ESubWeapon::Missile)
+		{
+			To.Z += 800.f;
+		}
+		else
+		{
+			From.Z = SubWeapons::WaterZAt(this, From) + 40.f;
+			To.Z = SubWeapons::WaterZAt(this, To) + 40.f;
+		}
+		GuideMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.f, 0.55f, 0.15f, 0.85f));
+	}
+	else
+	{
+		// before firing: a fainter line from the bow to the selected contact
+		From = Hull->GetComponentTransform().TransformPosition(FVector(5200.f, 0.f, 0.f));
+		From.Z = SubWeapons::WaterZAt(this, From) + 40.f;
+		To.Z = SubWeapons::WaterZAt(this, To) + 40.f;
+		GuideMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.35f, 0.95f, 1.f, 0.55f));
+	}
+	const FVector CamP = PC->PlayerCameraManager->GetCameraLocation();
+	const FVector Dir = (To - From).GetSafeNormal();
+	const FRotator Rot = FRotationMatrix::MakeFromZ(Dir).Rotator();
+	const float Len = FVector::Dist(From, To);
+	for (int32 K = 0; K < NumSegs; ++K)
+	{
+		// dashes: 70 % of each step drawn
+		const float A0 = float(K) / NumSegs, A1 = (K + 0.7f) / NumSegs;
+		const FVector Mid = From + (To - From) * (0.5f * (A0 + A1));
+		// a nearly constant width on screen: ~0.12 degrees, at least 25 cm
+		const float Wd = FMath::Max(25.f, FVector::Dist(CamP, Mid) * 0.0021f);
+		UStaticMeshComponent* C = GuideSegs[K];
+		C->SetWorldLocationAndRotation(Mid, Rot);
+		C->SetWorldScale3D(FVector(Wd / 100.f, Wd / 100.f, Len * (A1 - A0) / 100.f));
+		C->SetVisibility(true);
+	}
+}
+
+void ASubmarinePawn::UpdateTargetMarker()
+{
+	if (!Hud)
+	{
+		return;
+	}
+	if (!bGuide)
+	{
+		Hud->SetWeaponLine(FString());
+		Hud->SetMarker(false, FVector2D::ZeroVector, FString());
+		return;
+	}
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	// the weapon in flight (the one being followed, else the last one fired)
+	const ASubWeaponActor* W = Cast<ASubWeaponActor>(bFollowing && FollowWeapon.IsValid() ? FollowWeapon.Get() : LastWeapon.Get());
+	if (W && (W->Kind == ESubWeapon::Torpedo || W->Kind == ESubWeapon::Missile))
+	{
+		const bool bTorp = W->Kind == ESubWeapon::Torpedo;
+		const FVector P = W->GetActorLocation();
+		const float Sea = SubWeapons::WaterZAt(this, P);
+		const float V = W->GetSpeedCms();
+		FString Line = bTorp ? TEXT("魚雷") : TEXT("ミサイル");
+		if (AActor* T = W->Target.Get())
+		{
+			const float D = FVector::Dist2D(P, T->GetActorLocation());
+			Line += FString::Printf(TEXT(" → %s　残り %s"), *SubWeapons::TargetName(T), *RangeText(D, true));
+			if (V > 100.f)
+			{
+				Line += FString::Printf(TEXT("　着弾まで %.0f 秒"), D / V);
+			}
+		}
+		else
+		{
+			Line += TEXT("（直進）");
+		}
+		Line += bTorp ? FString::Printf(TEXT("\n%.0f kn　深度 %.0f m　走った距離 %.1f km"), V / 51.444f, FMath::Max(0.f, (Sea - P.Z) / 100.f), FVector::Dist2D(P, GetActorLocation()) / 100000.f)
+			: FString::Printf(TEXT("\n%.0f km/h　高度 %.0f m"), V * 0.036f, FMath::Max(0.f, (P.Z - Sea) / 100.f));
+		Hud->SetWeaponLine(Line);
+	}
+	else
+	{
+		Hud->SetWeaponLine(FString());
+	}
+	// marker over the target: the weapon's target while one runs, else the selected contact
+	AActor* T = W && W->Target.IsValid() ? W->Target.Get() : Selected.Get();
+	FVector2D Pos;
+	if (!PC || !T || !UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, T->GetActorLocation() + FVector(0.f, 0.f, 2500.f), Pos, false))
+	{
+		Hud->SetMarker(false, FVector2D::ZeroVector, FString());
+		return;
+	}
+	const FVector From = W ? W->GetActorLocation() : GetActorLocation();
+	const bool bExact = W || PingTimer > 0.f;   // a running weapon's own seeker, or an active ping
+	Hud->SetMarker(true, Pos, FString::Printf(TEXT("%s\n%s%s\n▼"),*SubWeapons::TargetName(T), W ? TEXT("魚雷・ミサイルから ") : TEXT(""),
+		*RangeText(FVector::Dist2D(From, T->GetActorLocation()), bExact)));
+}
+
+void ASubmarinePawn::SetUnderwaterLook(bool bOn)
+{
+	if (!WatchCam)
+	{
+		return;
+	}
+	UCameraComponent* Cam = WatchCam->GetCameraComponent();
+	if (!UnderwaterMID)
+	{
+		if (UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CruiseShip/FX/M_PP_Underwater.M_PP_Underwater")))
+		{
+			UnderwaterMID = UMaterialInstanceDynamic::Create(Mat, this);
+			Cam->PostProcessSettings.AddBlendable(UnderwaterMID, 0.f);
+		}
+	}
+	if (!UnderwaterMID)
+	{
+		return;
+	}
+	for (FWeightedBlendable& B : Cam->PostProcessSettings.WeightedBlendables.Array)
+	{
+		if (B.Object == UnderwaterMID)
+		{
+			B.Weight = bOn ? 1.f : 0.f;
+		}
+	}
+	if (bOn)
+	{
+		UnderwaterMID->SetScalarParameterValue(TEXT("WaterLum"), WaterLightLux());
+	}
+}
+
+void ASubmarinePawn::OnTorpedo(const FInputActionValue&)
+{
+	FireFromTube(ESubWeapon::Torpedo);
+}
+
+void ASubmarinePawn::OnMine(const FInputActionValue&)
+{
+	FireFromTube(ESubWeapon::Mine);
+}
+
+void ASubmarinePawn::OnMissile(const FInputActionValue&)
+{
+	if (MissilesLeft <= 0)
+	{
+		Say(TEXT("垂直発射筒は空です（港で補充）"));
+		return;
+	}
+	if (!Selected.IsValid())
+	{
+		Say(TEXT("ミサイルは目標が要ります（Tab で選ぶ）"));
+		return;
+	}
+	const int32 K = 12 - MissilesLeft;
+	--MissilesLeft;
+	HatchOpen[K] = 4.f;
+	const FVector C(2800.f + 230.f * (K / 2), (K % 2) ? -120.f : 120.f, 545.f);
+	const FVector At = Hull->GetComponentTransform().TransformPosition(C + FVector(0.f, 0.f, 300.f));
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ASubWeaponActor* W = GetWorld()->SpawnActor<ASubWeaponActor>(ASubWeaponActor::StaticClass(), At, FRotator(90.f, HeadingDeg, 0.f), SP))
+	{
+		W->Launch(ESubWeapon::Missile, Selected.Get(), FVector(Selected->GetActorLocation() - At));
+		LastWeapon = W;
+		if (bWeaponCam || WatchMeters() > 0.f)
+		{
+			// film mode: watch the launch from the boat for 2.5 s, then fly with the missile and cut to the target
+			TWeakObjectPtr<AActor> Tgt = Selected;
+			TWeakObjectPtr<AActor> Wp = W;
+			TWeakObjectPtr<ASubmarinePawn> Self(this);
+			FTimerHandle H;
+			GetWorldTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([Self, Wp, Tgt]()
+			{
+				if (Self.IsValid() && Wp.IsValid())
+				{
+					Self->StartFollow(Wp.Get(), Tgt.Get());
+				}
+			}), 2.5f, false);
+		}
+	}
+	Say(FString::Printf(TEXT("垂直発射 %d 番 ミサイル発射（目標：%s）"), K + 1, *SubWeapons::TargetName(Selected.Get())));
+}
+
+void ASubmarinePawn::OnDecoy(const FInputActionValue&)
+{
+	if (DecoysLeft <= 0)
+	{
+		Say(TEXT("デコイは残っていません"));
+		return;
+	}
+	--DecoysLeft;
+	const FVector Back = -FRotator(0.f, HeadingDeg, 0.f).Vector();
+	const FVector At = Hull->GetComponentTransform().TransformPosition(FVector(-3800.f, 0.f, -200.f));
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ASubWeaponActor* W = GetWorld()->SpawnActor<ASubWeaponActor>(ASubWeaponActor::StaticClass(), At, Back.Rotation(), SP))
+	{
+		W->Launch(ESubWeapon::Decoy, nullptr, Back);
+	}
+	Say(TEXT("デコイ発射（60 秒）"));
+}
+
+void ASubmarinePawn::OnNextTarget(const FInputActionValue&)
+{
+	if (Contacts.Num() == 0)
+	{
+		Say(TEXT("探知している目標がありません"));
+		return;
+	}
+	const int32 I = Contacts.IndexOfByKey(Selected);
+	Selected = Contacts[(I + 1) % Contacts.Num()];
+}
+
+void ASubmarinePawn::OnPing(const FInputActionValue&)
+{
+	PingTimer = 20.f;
+	Say(TEXT("アクティブ・ソナー発信（距離がわかる。相手にも聞こえる）"));
+}

@@ -10,6 +10,7 @@ class UInputMappingContext;
 class UVerticalBox;
 class UTextBlock;
 class UShipWaveCamComponent;
+class UShipDeckCamComponent;
 class UShipHarbourComponent;
 struct FInputActionValue;
 
@@ -55,6 +56,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleWorldMap();
 	/** Tab: toggle the marine PPI radar HUD (Phase 17). */
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleRadar();
+	/** F2 in port: command the submarine SSN-01 instead of the cruise ship, and back (Phase 20). */
+	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleVessel();
 
 	/** Shown when a game starts (F1 hides it). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "KeyGuide") bool bOpenAtStart = true;
@@ -81,6 +84,11 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WeatherAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WaveCamAction;
 	UPROPERTY(Transient) TObjectPtr<UShipWaveCamComponent> WaveCam;
+	UPROPERTY(Transient) TObjectPtr<UShipDeckCamComponent> DeckCam;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DeckCamAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DeckLookAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> DeckZoomAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> OrbitAction;
 	UPROPERTY(Transient) TObjectPtr<UShipHarbourComponent> Harbour;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> TugAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> WorldMapAction;
@@ -89,6 +97,11 @@ private:
 	UPROPERTY(Transient) TObjectPtr<class URadarWidget> Radar;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> CrabAction;
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> Mapping;
+	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> VesselMapping;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> VesselAction;
+	UPROPERTY(Transient) TObjectPtr<class ASubmarinePawn> Submarine;
+	void SetShipHudVisible(bool bVisible);
+	void SetShipShown(bool bShown);
 	FTimerHandle InputTimer;
 	float CheckTimer = 0.f;
 	bool bHudLineHidden = false;

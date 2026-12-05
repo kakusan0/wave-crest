@@ -33,6 +33,10 @@ public:
 	/** Ships kept on the player's route near the player (radar / 3D); the design target is 10-12 within 30 km. */
 	static constexpr int32 kLocalShipCount = 11;
 
+	/** Phase 20: a ship hit by the submarine's weapons sinks and leaves the sea (its id never comes back). */
+	void SinkShip(int32 ShipId) { SunkIds.Add(ShipId); }
+	bool IsSunk(int32 ShipId) const { return SunkIds.Contains(ShipId); }
+
 	/**
 	 * Find up to kMaxVisible3DShips (12) AI ships within kSpawnRadiusKm (30 km) of the player,
 	 * sorted by ascending range. Computes local tangent projection, CPA/TCPA, and lookout visibility.
@@ -75,6 +79,7 @@ private:
 	static bool SampleRoute(const struct FVoyageRoute& R, double Km, double& OutLon, double& OutLat, double& OutBearingDeg);
 
 	TArray<FLocalShip> LocalShips;
+	TSet<int32> SunkIds;
 	FRandomStream LocalRng{ 170317 };
 	int32 NextLocalId = 100001;
 	FString LocalRouteKey;

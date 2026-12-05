@@ -259,6 +259,10 @@ void UVoyageTrafficSubsystem::GetNearbyShips(
 	for (const VoyageTrafficMath::FAIShipState* SP : All)
 	{
 		const VoyageTrafficMath::FAIShipState& S = *SP;
+		if (SunkIds.Contains(S.Id))
+		{
+			continue;
+		}
 		double EastKm = 0.0;
 		double NorthKm = 0.0;
 		VoyageTrafficMath::ProjectLocalKm(PlayerLon, PlayerLat, S.Lon, S.Lat, EastKm, NorthKm);

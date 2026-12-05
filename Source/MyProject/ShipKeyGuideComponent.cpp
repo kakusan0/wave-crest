@@ -1,5 +1,7 @@
 ﻿#include "ShipKeyGuideComponent.h"
 #include "ShipWaveCamComponent.h"
+#include "ShipDeckCamComponent.h"
+#include "SubmarinePawn.h"
 #include "ShipHarbourComponent.h"
 #include "WorldMapWidget.h"
 #include "ShipVoyageComponent.h"
@@ -8,6 +10,8 @@
 #include "RadarWidget.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "WaterBodyActor.h"
 #include "InputModifiers.h"
 #include "InputActionValue.h"
 #include "ShipWalkComponent.h"
@@ -225,7 +229,13 @@ void UShipKeyGuideComponent::SetupInput()
 	ToggleAction->ValueType = EInputActionValueType::Boolean;
 	ToggleAction->bConsumeInput = false;
 	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_KeyGuide"));
-	Mapping->MapKey(ToggleAction, EKeys::F1);
+	// F1 (guide) and F2 (cruise ship <-> submarine) stay on whichever vessel the player commands
+	VesselMapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Vessel"));
+	VesselMapping->MapKey(ToggleAction, EKeys::F1);
+	VesselAction = NewObject<UInputAction>(this, TEXT("IA_Vessel"));
+	VesselAction->ValueType = EInputActionValueType::Boolean;
+	VesselAction->bConsumeInput = false;
+	VesselMapping->MapKey(VesselAction, EKeys::F2);
 	// Y under way: the ship Blueprint only lets the weather be chosen in port; at sea we change it here, blending slowly
 	WeatherAction = NewObject<UInputAction>(this, TEXT("IA_SeaWeather"));
 	WeatherAction->ValueType = EInputActionValueType::Boolean;
@@ -242,6 +252,30 @@ void UShipKeyGuideComponent::SetupInput()
 	WaveCamAction->ValueType = EInputActionValueType::Boolean;
 	WaveCamAction->bConsumeInput = false;
 	Mapping->MapKey(WaveCamAction, EKeys::B);
+	// L: deck-top free-look camera (mouse turns it 360 degrees, wheel zooms)
+	DeckCam = GetOwner()->FindComponentByClass<UShipDeckCamComponent>();
+	if (!DeckCam)
+	{
+		DeckCam = NewObject<UShipDeckCamComponent>(GetOwner(), TEXT("DeckCam"));
+		DeckCam->RegisterComponent();
+	}
+	DeckCamAction = NewObject<UInputAction>(this, TEXT("IA_DeckCam"));
+	DeckCamAction->ValueType = EInputActionValueType::Boolean;
+	DeckCamAction->bConsumeInput = false;
+	Mapping->MapKey(DeckCamAction, EKeys::L);
+	DeckLookAction = NewObject<UInputAction>(this, TEXT("IA_DeckLook"));
+	DeckLookAction->ValueType = EInputActionValueType::Axis2D;
+	DeckLookAction->bConsumeInput = false;
+	Mapping->MapKey(DeckLookAction, EKeys::Mouse2D);
+	DeckZoomAction = NewObject<UInputAction>(this, TEXT("IA_DeckZoom"));
+	DeckZoomAction->ValueType = EInputActionValueType::Axis1D;
+	DeckZoomAction->bConsumeInput = false;
+	Mapping->MapKey(DeckZoomAction, EKeys::MouseWheelAxis);
+	// wheel press (middle mouse button) held: orbit round the ship with the mouse; released: back to the ship's camera
+	OrbitAction = NewObject<UInputAction>(this, TEXT("IA_ShipOrbit"));
+	OrbitAction->ValueType = EInputActionValueType::Boolean;
+	OrbitAction->bConsumeInput = false;
+	Mapping->MapKey(OrbitAction, EKeys::MiddleMouseButton);
 	// H: tugs; Left/Right: sideways (bow + stern thrusters). Component added here so the Blueprint needs no change.
 	Harbour = GetOwner()->FindComponentByClass<UShipHarbourComponent>();
 	if (!Harbour)
@@ -286,10 +320,17 @@ void UShipKeyGuideComponent::SetupInput()
 	RadarAction->bConsumeInput = false;
 	Mapping->MapKey(RadarAction, EKeys::Tab);
 	Sub->AddMappingContext(Mapping, 210);
+	Sub->AddMappingContext(VesselMapping, 220);
+	EI->BindAction(VesselAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleVessel);
 	EI->BindAction(TugAction, ETriggerEvent::Started, Harbour.Get(), &UShipHarbourComponent::ToggleTugs);
 	EI->BindAction(CrabAction, ETriggerEvent::Triggered, this, &UShipKeyGuideComponent::OnCrab);
 	EI->BindAction(CrabAction, ETriggerEvent::Completed, this, &UShipKeyGuideComponent::OnCrabEnd);
 	EI->BindAction(WaveCamAction, ETriggerEvent::Started, WaveCam.Get(), &UShipWaveCamComponent::Cycle);
+	EI->BindAction(DeckCamAction, ETriggerEvent::Started, DeckCam.Get(), &UShipDeckCamComponent::Toggle);
+	EI->BindAction(DeckLookAction, ETriggerEvent::Triggered, DeckCam.Get(), &UShipDeckCamComponent::OnLook);
+	EI->BindAction(DeckZoomAction, ETriggerEvent::Triggered, DeckCam.Get(), &UShipDeckCamComponent::OnZoom);
+	EI->BindAction(OrbitAction, ETriggerEvent::Started, DeckCam.Get(), &UShipDeckCamComponent::OnOrbitStart);
+	EI->BindAction(OrbitAction, ETriggerEvent::Completed, DeckCam.Get(), &UShipDeckCamComponent::OnOrbitEnd);
 	EI->BindAction(ToggleAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleGuide);
 	EI->BindAction(WeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::CycleWeatherAtSea);
 	EI->BindAction(WorldMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleWorldMap);
@@ -415,6 +456,10 @@ void UShipKeyGuideComponent::ToggleGuide()
 FString UShipKeyGuideComponent::CurrentContext() const
 {
 	const AActor* Ship = GetOwner();
+	if (Submarine)
+	{
+		return TEXT("sub");
+	}
 	if (const UShipWalkComponent* W = Ship ? Ship->FindComponentByClass<UShipWalkComponent>() : nullptr)
 	{
 		if (W->bWalking)
@@ -450,12 +495,14 @@ void UShipKeyGuideComponent::Refresh()
 		Context = TEXT("closed");
 		return;
 	}
-	const FString C = CurrentContext();
-	if (C == Context)
+	const FString Base = CurrentContext();
+	const bool bDeck = DeckCam && DeckCam->IsOn() && (Base == TEXT("port") || Base == TEXT("voyage") || Base == TEXT("docked"));
+	const FString C = Base;
+	if ((bDeck ? Base + TEXT("/deck") : Base) == Context)
 	{
 		return;
 	}
-	Context = C;
+	Context = bDeck ? Base + TEXT("/deck") : Base;
 	using FGroup = TPair<FString, TArray<FKeyGuideLine>>;
 	TArray<FGroup> G;
 	auto AddG = [&G](const TCHAR* Head, const TArray<FKeyGuideLine>& Lines) { G.Add(FGroup(FString(Head), Lines)); };
@@ -469,6 +516,8 @@ void UShipKeyGuideComponent::Refresh()
 	const TArray<FKeyGuideLine> Views = {
 		K({TEXT("C")}, TEXT("カメラ切り替え")),
 		K({TEXT("B")}, TEXT("波面カメラ（海面すれすれ・3種類→戻る）")),
+		K({TEXT("L")}, TEXT("船上カメラ（マウスで 360° 見回す）")),
+		K({TEXT("ホイール押し")}, TEXT("押したままマウスで船のまわりを 360° 見回す（離すと戻る）")),
 		K({TEXT("H")}, TEXT("タグボートを呼ぶ／離す")),
 		K({TEXT("T")}, TEXT("時刻（夕方・夜・昼）")),
 		K({TEXT("N")}, TEXT("航路ガイドの表示")),
@@ -486,7 +535,29 @@ void UShipKeyGuideComponent::Refresh()
 		K({TEXT("9")}, TEXT("早送り（×1〜×8）")),
 	};
 	FString Title = TEXT("操作ガイド（F1 で閉じる）");
-	if (C == TEXT("walk"))
+	if (C == TEXT("sub"))
+	{
+		AddG(TEXT("潜水艦 SSN-01「アビス」（架空）"), {
+			K({TEXT("W"), TEXT("S")}, TEXT("号令（後進全速〜前進全速の 7 段）")),
+			K({TEXT("A"), TEXT("D")}, TEXT("舵（押している間だけ動く）")),
+			K({TEXT("X")}, TEXT("舵中央")),
+			K({TEXT("C")}, TEXT("カメラ（追従・セイルの上）")),
+			K({TEXT("マウス")}, TEXT("見回す（セイルの上のとき）")),
+			K({TEXT("ホイール押し")}, TEXT("押したままマウスで艦のまわりを 360° 見回す（離すと戻る）")),
+			K({TEXT("F2")}, TEXT("客船に戻る")),
+		});
+		AddG(TEXT("武装・ソナー（架空）"), {
+			K({TEXT("1")}, TEXT("魚雷（選んだ目標を追う）")),
+			K({TEXT("2")}, TEXT("垂直発射の巡航ミサイル")),
+			K({TEXT("3")}, TEXT("デコイ")),
+			K({TEXT("4")}, TEXT("機雷（20 秒後に作動）")),
+			K({TEXT("Tab")}, TEXT("目標を選ぶ")),
+			K({TEXT("P")}, TEXT("アクティブ・ソナー（距離）")),
+			K({TEXT("G")}, TEXT("武装カメラ（魚雷は発射管の扉から水中を並走、目標の近くで水上へ）")),
+			K({TEXT("N")}, TEXT("ガイドライン・目標の印・距離の表示（撮影のときは消す）")),
+		});
+	}
+	else if (C == TEXT("walk"))
 	{
 		AddG(TEXT("船内を歩く"), {
 			K({TEXT("W"), TEXT("A"), TEXT("S"), TEXT("D")}, TEXT("歩く")),
@@ -524,6 +595,14 @@ void UShipKeyGuideComponent::Refresh()
 	}
 	else
 	{
+		if (bDeck)
+		{
+			AddG(TEXT("船上カメラ"), {
+				K({TEXT("マウス")}, TEXT("見回す（360°）")),
+				K({TEXT("ホイール")}, TEXT("ズーム")),
+				K({TEXT("L")}, TEXT("元のカメラに戻る")),
+			});
+		}
 		if (C == TEXT("port"))
 		{
 			AddG(TEXT("出港前"), {
@@ -532,6 +611,7 @@ void UShipKeyGuideComponent::Refresh()
 				K({TEXT("Y")}, TEXT("天候を選ぶ")),
 				K({TEXT("R")}, TEXT("操船モード（リアルさ）")),
 				K({TEXT("P")}, TEXT("自動操船のアシスト段階")),
+				K({TEXT("F2")}, TEXT("潜水艦に乗り換える")),
 			});
 		}
 		else if (C == TEXT("docked"))
@@ -602,5 +682,154 @@ void UShipKeyGuideComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	if (bOpen)
 	{
 		Refresh();
+	}
+}
+
+void UShipKeyGuideComponent::SetShipHudVisible(bool bVisible)
+{
+	AActor* Ship = GetOwner();
+	const FObjectPropertyBase* P = Ship ? CastField<FObjectPropertyBase>(Ship->GetClass()->FindPropertyByName(TEXT("HUD"))) : nullptr;
+	if (UUserWidget* Hud = P ? Cast<UUserWidget>(P->GetObjectPropertyValue_InContainer(Ship)) : nullptr)
+	{
+		Hud->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (Radar)
+	{
+		Radar->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UShipKeyGuideComponent::ToggleVessel()
+{
+	APawn* Ship = Cast<APawn>(GetOwner());
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	UEnhancedInputLocalPlayerSubsystem* Sub = PC ? ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()) : nullptr;
+	if (!Ship || !PC || !Sub)
+	{
+		return;
+	}
+	UInputMappingContext* ShipMapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/CruiseShip/Input/IMC_Ship.IMC_Ship"));
+	if (Submarine)
+	{
+		// back to the cruise ship (it waited in port)
+		PC->Possess(Ship);
+		Submarine->Destroy();
+		Submarine = nullptr;
+		SetShipShown(true);
+		if (ShipMapping && !Sub->HasMappingContext(ShipMapping))
+		{
+			Sub->AddMappingContext(ShipMapping, 0);
+		}
+		if (!Sub->HasMappingContext(Mapping))
+		{
+			Sub->AddMappingContext(Mapping, 210);
+		}
+		SetShipHudVisible(true);
+		Context.Reset();
+		return;
+	}
+	// only before sailing: in port, not walking, no chart, no engine room
+	if (CurrentContext() != TEXT("port"))
+	{
+		return;
+	}
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	const FRotator Yaw(0.f, Ship->GetActorRotation().Yaw, 0.f);
+	// the ship actor's origin is not at midships (it sits near the quay): start where the hull's middle floats
+	FVector At = Ship->GetActorLocation();
+	for (UActorComponent* C : Ship->GetComponents())
+	{
+		if (C && C->GetFName() == FName(TEXT("Hull")))
+		{
+			if (const UPrimitiveComponent* Body = Cast<UPrimitiveComponent>(C))
+			{
+				At.X = Body->Bounds.Origin.X;
+				At.Y = Body->Bounds.Origin.Y;
+			}
+			break;
+		}
+	}
+	// the ship's berth has piers / aprons under the big hull: slide sideways until the spot is open water
+	{
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(SubSpawn), true, Ship);   // complex: the seabed's simple box reaches above the water
+		TArray<AActor*> Attached;
+		Ship->GetAttachedActors(Attached, true, true);
+		Q.AddIgnoredActors(Attached);
+		for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+		{
+			Q.AddIgnoredActor(*It);   // the sea itself has collision
+		}
+		const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
+		const FVector Fwd = Yaw.Vector();
+		const float WaterZ = Ship->GetActorLocation().Z;
+		FString Blocker;
+		auto Open = [&](const FVector& P)
+		{
+			// a hull-length strip must be free of anything standing above the water
+			for (float Along : { -5000.f, -2500.f, 0.f, 2500.f, 5000.f })
+			{
+				for (float Side : { -700.f, 0.f, 700.f })
+				{
+					const FVector C = P + Fwd * Along + Right * Side;
+					FHitResult H;
+					if (GetWorld()->LineTraceSingleByChannel(H, FVector(C.X, C.Y, WaterZ + 6000.f), FVector(C.X, C.Y, WaterZ - 300.f), ECC_WorldStatic, Q))
+					{
+						Blocker = GetNameSafe(H.GetActor());
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+		// beside the ship's berth (its footprint leaves a hole in the sea while the ship is hidden), then ahead in the basin
+		const FVector Tries[] = { Right * 4500.f, Right * -4500.f, Right * 8000.f, Right * -8000.f, Fwd * 20000.f + Right * 4500.f,
+			Fwd * 30000.f, Fwd * 40000.f, Fwd * 50000.f, Fwd * 60000.f };
+		bool bFound = false;
+		for (const FVector& T : Tries)
+		{
+			if (Open(At + T))
+			{
+				At += T;
+				bFound = true;
+				break;
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("Submarine spawn: %s at %s (last blocker %s)"), bFound ? TEXT("open water") : TEXT("no open spot"), *At.ToString(), *Blocker);
+	}
+	Submarine = GetWorld()->SpawnActor<ASubmarinePawn>(ASubmarinePawn::StaticClass(), At, Yaw, SP);
+	if (!Submarine)
+	{
+		return;
+	}
+	SetShipShown(false);
+	if (ShipMapping)
+	{
+		Sub->RemoveMappingContext(ShipMapping);
+	}
+	Sub->RemoveMappingContext(Mapping);
+	SetShipHudVisible(false);
+	PC->Possess(Submarine);
+	Context.Reset();
+}
+
+void UShipKeyGuideComponent::SetShipShown(bool bShown)
+{
+	AActor* Ship = GetOwner();
+	if (!Ship)
+	{
+		return;
+	}
+	// the ship and everything attached to it (hull mask / deck props are separate actors on the hull)
+	TArray<AActor*> All;
+	Ship->GetAttachedActors(All, true, true);
+	All.Add(Ship);
+	for (AActor* A : All)
+	{
+		if (A)
+		{
+			A->SetActorHiddenInGame(!bShown);
+			A->SetActorEnableCollision(bShown);
+		}
 	}
 }

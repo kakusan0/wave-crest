@@ -417,6 +417,10 @@ void UShipWalkComponent::ToggleWalk()
 		return;
 	}
 	UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+	if (!bWalking && PC->GetPawn() != Ship)
+	{
+		return;   // commanding another vessel (the submarine, Phase 20): the cruise ship's passengers stay aboard
+	}
 	if (!bWalking)
 	{
 		// not while the chart is open (V belongs to the chart there)
