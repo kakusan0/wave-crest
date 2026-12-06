@@ -88,7 +88,7 @@ void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
 	}
 	for (TActorIterator<ASubTargetActor> It(const_cast<UWorld*>(World)); It; ++It)
 	{
-		if (!It->IsSinking())
+		if (!It->IsSinking() && !It->IsHidden())   // the harbour's practice targets are hidden on the open sea
 		{
 			Out.Add(*It);
 		}

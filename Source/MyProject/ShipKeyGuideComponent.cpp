@@ -184,6 +184,18 @@ void UShipKeyGuideComponent::BeginPlay()
 	bOpen = bOpenAtStart;
 	AttachShipDetail();
 	GetWorld()->GetTimerManager().SetTimer(InputTimer, this, &UShipKeyGuideComponent::SetupInput, 0.5f, true);
+	// development: -SubStart takes the submarine a few seconds after the start (tests of the submarine voyage)
+	if (FParse::Param(FCommandLine::Get(), TEXT("SubStart")))
+	{
+		FTimerHandle H;
+		GetWorld()->GetTimerManager().SetTimer(H, FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			if (!Submarine)
+			{
+				ToggleVessel();
+			}
+		}), 4.f, false);
+	}
 }
 
 void UShipKeyGuideComponent::AttachShipDetail()
@@ -236,6 +248,10 @@ void UShipKeyGuideComponent::SetupInput()
 	VesselAction->ValueType = EInputActionValueType::Boolean;
 	VesselAction->bConsumeInput = false;
 	VesselMapping->MapKey(VesselAction, EKeys::F2);
+	SubMapAction = NewObject<UInputAction>(this, TEXT("IA_SubWorldMap"));
+	SubMapAction->ValueType = EInputActionValueType::Boolean;
+	SubMapAction->bConsumeInput = false;
+	VesselMapping->MapKey(SubMapAction, EKeys::O);
 	// Y under way: the ship Blueprint only lets the weather be chosen in port; at sea we change it here, blending slowly
 	WeatherAction = NewObject<UInputAction>(this, TEXT("IA_SeaWeather"));
 	WeatherAction->ValueType = EInputActionValueType::Boolean;
@@ -322,6 +338,7 @@ void UShipKeyGuideComponent::SetupInput()
 	Sub->AddMappingContext(Mapping, 210);
 	Sub->AddMappingContext(VesselMapping, 220);
 	EI->BindAction(VesselAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleVessel);
+	EI->BindAction(SubMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWorldMap);
 	EI->BindAction(TugAction, ETriggerEvent::Started, Harbour.Get(), &UShipHarbourComponent::ToggleTugs);
 	EI->BindAction(CrabAction, ETriggerEvent::Triggered, this, &UShipKeyGuideComponent::OnCrab);
 	EI->BindAction(CrabAction, ETriggerEvent::Completed, this, &UShipKeyGuideComponent::OnCrabEnd);
@@ -404,6 +421,14 @@ void UShipKeyGuideComponent::ToggleWorldMap()
 	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this); V && V->State == EVoyageState::None)
 	{
 		WorldMap->FocusOn(140.0, 30.0, 1.f);
+	}
+}
+
+void UShipKeyGuideComponent::SubWorldMap()
+{
+	if (Submarine || WorldMap)
+	{
+		ToggleWorldMap();
 	}
 }
 
@@ -546,7 +571,8 @@ void UShipKeyGuideComponent::Refresh()
 			K({TEXT("C")}, TEXT("カメラ（追従・セイルの上。潜望鏡深度では潜望鏡）")),
 			K({TEXT("マウス")}, TEXT("見回す（セイルの上のとき）")),
 			K({TEXT("ホイール押し")}, TEXT("押したままマウスで艦のまわりを 360° 見回す（離すと戻る）")),
-			K({TEXT("F2")}, TEXT("客船に戻る")),
+			K({TEXT("O")}, TEXT("世界地図（航海を決める・再開・早送り。燃料なし・報酬なし）")),
+			K({TEXT("F2")}, TEXT("客船に戻る（港にいるときだけ）")),
 		});
 		AddG(TEXT("武装・ソナー（架空）"), {
 			K({TEXT("1")}, TEXT("魚雷（選んだ目標を追う）")),
@@ -711,9 +737,19 @@ void UShipKeyGuideComponent::ToggleVessel()
 		return;
 	}
 	UInputMappingContext* ShipMapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/CruiseShip/Input/IMC_Ship.IMC_Ship"));
+	UShipVoyageComponent* VC = Ship->FindComponentByClass<UShipVoyageComponent>();
 	if (Submarine)
 	{
-		// back to the cruise ship (it waited in port)
+		// back to the cruise ship (it waited in port): only in a harbour, never out on the open sea
+		if (VC && VC->Stage == EVoyageStage::OpenSea)
+		{
+			VC->Say(TEXT("外洋では客船に戻れません（港に着いてから F2）"), 6.f);
+			return;
+		}
+		if (VC)
+		{
+			VC->SetVessel(nullptr);
+		}
 		PC->Possess(Ship);
 		Submarine->Destroy();
 		Submarine = nullptr;
@@ -805,6 +841,10 @@ void UShipKeyGuideComponent::ToggleVessel()
 		return;
 	}
 	SetShipShown(false);
+	if (VC)
+	{
+		VC->SetVessel(Submarine);   // Phase 20f: the submarine sails the world voyage
+	}
 	if (ShipMapping)
 	{
 		Sub->RemoveMappingContext(ShipMapping);

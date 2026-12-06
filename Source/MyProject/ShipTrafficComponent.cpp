@@ -1,4 +1,4 @@
-#include "ShipTrafficComponent.h"
+﻿#include "ShipTrafficComponent.h"
 #include "AIShipActor.h"
 #include "ShipVoyageComponent.h"
 #include "VoyageSubsystem.h"
@@ -126,12 +126,13 @@ void UShipTrafficComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		}
 	}
 
-	const double PlayerSpeedKn = double(ShipNum(TEXT("SpeedKnots"), float(V->CruiseKn)));
+	// the submarine, when it sails the voyage instead of the ship (Phase 20f)
+	const double PlayerSpeedKn = VC->GetSubmarine() ? double(VC->MoverSpeedKn()) : double(ShipNum(TEXT("SpeedKnots"), float(V->CruiseKn)));
 	Traffic->GetNearbyShips(V->Lon, V->Lat, V->HeadingDeg, PlayerSpeedKn, VisibilityM, SunElev, CachedNearby);
 
 	EnsurePoolSize(CachedNearby.Num());
 
-	const FVector PlayerLoc = Owner->GetActorLocation();
+	const FVector PlayerLoc = VC->Mover()->GetActorLocation();
 	const UOceanFFTSubsystem* FFT = UOceanFFTSubsystem::Get(this);
 	constexpr double KmToCm = 100000.0;
 

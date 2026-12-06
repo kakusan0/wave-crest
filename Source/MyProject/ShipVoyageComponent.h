@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -81,7 +81,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Voyage|Skip") float SkipAccelKnPerSec = 0.3f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Voyage") EVoyageStage Stage = EVoyageStage::Off;
 
+	/** Phase 20f: the submarine sails the voyage instead of the cruise ship (nullptr = the ship). Set by UShipKeyGuideComponent. */
+	void SetVessel(class ASubmarinePawn* Sub);
+	class ASubmarinePawn* GetSubmarine() const { return Vessel.Get(); }
+	/** The actor that moves on the voyage: the submarine while it is in use, otherwise the ship (the owner). */
+	AActor* Mover() const;
+	/** Its speed through the water (kn). */
+	float MoverSpeedKn() const;
+	/** Show a line on the voyage banner for a while. */
+	void Say(const FString& Text, float Seconds = 10.f) { Notice = Text; NoticeTime = Seconds; }
+
 private:
+	/** Phase 20f: the submarine reached the harbour (it counts as arrived): evaluate the leg, then the next leg or the end. */
+	void FinishSubLeg();
+	UPROPERTY(Transient) TWeakObjectPtr<class ASubmarinePawn> Vessel;
 	void GoToSea();
 	void EnterHarbour();
 	void MoveShip(const FVector& NewLocation, const float* NewYaw);

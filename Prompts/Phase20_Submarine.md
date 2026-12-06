@@ -40,7 +40,17 @@
   - 魚雷・機雷・デコイは、走る深さへ一気に跳ばず、魚雷は 12° の坂で上がる（`ApproachZ`）。機首も上を向く。
   - 試験：exe に `-SubIgnoreFloor`（Shipping でも港で深く潜れる）。エディタ版 -game では、このポストプロセスが画面に出ない（原因不明）ので、水中の見た目は exe で確かめる。画像 `Saved/Shots/game/uwW_sheet.png`（40 m・150 m・潜望鏡・魚雷）。
   - まだ：水面を真上に見上げた絵（スネルの窓）と、夜の水中は撮っていない。
-- まだ：20f 以降。
+- **20f（潜水艦で世界の航海。12-06、エディタ版 -game と exe で確認）**。ユーザーが決めたこと：到着は「港に入るだけ」、燃料なし・報酬なし（区間の評価だけ）、AI 船を沈めても何も起きない（撃沈数だけ出す）。
+  - `UShipVoyageComponent::SetVessel`（F2 で `UShipKeyGuideComponent` が設定）：`Mover()` が潜水艦を返し、出港の判定・外洋への移動・2 km ごとの戻し・入港の位置・速さと針路（`IntegrateLive`）を潜水艦で行う。客船の BP の値（燃料・MissionState・快適度）は触らない。
+  - 燃料の計算と警告は飛ばす（天気の記録は取る。快適度は 100）。入港すると `ASubmarinePawn::SurfaceForHarbour`（すぐ浮上・減速）→ `FinishSubLeg`：区間の評価（報酬の部分は外す）→ 次の区間があれば `AdvanceToNextLeg`・保存して Leaving（港を 2 km 出ると次の外洋）、最後なら「航海完了（潜水艦）」。
+  - 早送り（×10 以上）では `VoyageSkipSteer`：前進全速で航路の針路へ向く（深さはそのまま）。
+  - 外洋へ・入港・2 km の戻しで艦を動かすとき、飛んでいる魚雷・ミサイル、沈んだ船の残骸、武装カメラも一緒に動かす（`ShiftWithBoat`）。追従カメラの遅れを 2 フレーム切る（2 km 飛ぶのを見せない）。
+  - 港の演習標的は外洋では隠し、ソナーにも出さない（`SetHarbourShown`、`GatherTargets` が隠れた標的を飛ばす）。外洋の AI 船（`ShipTrafficComponent` は `Mover()` の位置と速さで並べる）はソナーに出て、狙える。計器に「撃沈 n 隻」（`UVoyageTrafficSubsystem::NumSunk`）。
+  - キー：潜水艦でも **O** で世界地図（`IMC_Vessel` に O を足した。客船の O とは別の入力）。外洋では F2 で客船に戻れない（「港に着いてから」と出す）。
+  - 試験用：起動引数 `-SubStart`（4 秒後に潜水艦に乗り換える）、コマンド `Voyage.Later <秒> <コマンド>`（-ExecCmds は最初のフレームで全部走るので、遅らせる）。例：`-SubStart -ExecCmds="Voyage.Plan Yokohama Busan Shanghai,Voyage.Later 20 Voyage.Depart,Voyage.Later 170 Voyage.Skip 37.4"`。
+  - 確認（エディタ版 -game、`Saved/Shots/game/v20f_sheet.png`）：横浜で乗り換え → 外洋で 80 m まで潜る（ソナーにコンテナ船・タンカー）→ ×100 の早送りで航路の針路へ → 釜山に入港して浮上・「第 1/2 区間完了 ★★★ ETA ほぼ定刻」→ 次の区間で外洋 → 上海で「航海完了（潜水艦）：Yokohama → Shanghai 1160 海里」。exe で O の世界地図の開閉と F2（`m20f_sheet.png`）。
+  - まだ：自分で操船して港を 2 km 出る（試験では `Voyage.Depart` を使った）、外洋で AI 船を実際に沈める、exe での通しの航海（世界地図のマウス操作が要る）。
+- まだ：20g（資料の仕上げ。README・取扱説明書のローカル版は 20f まで書いた。共有版はまだ）。
 - **ディテールの作り込み（済み）**：翼形のセイル・マスト 5 本・艦橋の窓、浸水口の列、喫水の目盛り、曳航ソナーの管、救難ハッチ、係船金具、防食の亜鉛板、舵の先端の板。垂直発射筒を艦体の太い部分（x 28〜39.5 m）に移した。
 - **20e（武装）**：1.2 節の装備をコードにした（`SubWeapons.*`・`SubmarinePawn.*`・`UVoyageTrafficSubsystem::SinkShip`）。エディタ版 -game の港で、魚雷・ミサイルの命中、デコイ、機雷、ソナーを確かめた（12-05、`Saved/Shots/game/p20wpn_*`）。
 

@@ -1,4 +1,5 @@
 ﻿#include "ShipVoyageComponent.h"
+#include "SubmarinePawn.h"
 #include "ShipHarbourComponent.h"
 #include "HarbourVarietyComponent.h"
 #include "ShipAutopilotComponent.h"
@@ -264,6 +265,9 @@ void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyag
 	const double AlongDeltaKm = FMath::Max(0.0, V->AlongKm - LastAlongKm);
 	LastAlongKm = V->AlongKm;
 
+	const bool bSub = Vessel.IsValid();
+	if (!bSub)   // the submarine is nuclear: no fuel to burn or warn about
+	{
 	// Live mode measures actual ship speed through water; Skip mode uses distance progressed along the route
 	const double LiveSpeedKn = FMath::Max(0.0, double(ShipNum(TEXT("SpeedKnots"), 0.f)));
 	const double DistNm = bSkip
@@ -299,6 +303,8 @@ void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyag
 		UE_LOG(LogTemp, Log, TEXT("Voyage fuel: low warning (fuel %.1f%%)"), FuelAtSea);
 	}
 
+	}
+
 	// Per-leg telemetry: worst weather and time-weighted passenger comfort
 	if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
 	{
@@ -316,7 +322,7 @@ void UShipVoyageComponent::UpdateOpenSeaTelemetryAndFuel(float DeltaTime, UVoyag
 			}
 		}
 	}
-	const double Comfort = FMath::Clamp(double(ShipNum(TEXT("Comfort"), 100.f)), 0.0, 100.0);
+	const double Comfort = bSub ? 100.0 : FMath::Clamp(double(ShipNum(TEXT("Comfort"), 100.f)), 0.0, 100.0);
 	const double Weight = double(DeltaTime) * double(FMath::Max(1.f, V->GetWarp()));
 	V->LegComfortSum += Comfort * Weight;
 	V->LegComfortWeight += Weight;
@@ -327,6 +333,12 @@ void UShipVoyageComponent::UpdateSkipSteering(float DeltaTime, UVoyageSubsystem*
 	AActor* S = GetOwner();
 	if (!S || !V || DeltaTime <= 0.f)
 	{
+		return;
+	}
+	if (ASubmarinePawn* Sub = Vessel.Get())
+	{
+		bWasSkipping = true;
+		Sub->VoyageSkipSteer(DeltaTime, float(V->HeadingDeg), SkipMaxTurnDegPerSec);
 		return;
 	}
 	if (!bWasSkipping)
@@ -380,6 +392,10 @@ void UShipVoyageComponent::ShowHarbour(bool bShow)
 	{
 		Variety->SetAtSea(!bShow);
 	}
+	if (ASubmarinePawn* Sub = Vessel.Get())
+	{
+		Sub->SetHarbourShown(bShow);
+	}
 	if (bShow)
 	{
 		for (const TWeakObjectPtr<AActor>& A : Hidden)
@@ -407,7 +423,7 @@ void UShipVoyageComponent::ShowHarbour(bool bShow)
 
 void UShipVoyageComponent::MoveShip(const FVector& NewLocation, const float* NewYaw)
 {
-	AActor* S = GetOwner();
+	AActor* S = Mover();
 	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	if (!S || !V)
 	{
@@ -426,6 +442,11 @@ void UShipVoyageComponent::MoveShip(const FVector& NewLocation, const float* New
 		R.Yaw = *NewYaw;
 	}
 	S->SetActorLocationAndRotation(Old + Move, R, false, nullptr, ETeleportType::TeleportPhysics);
+	if (ASubmarinePawn* Sub = Vessel.Get())
+	{
+		// its torpedoes, missiles, wrecks and the weapon camera go with it
+		Sub->ShiftWithBoat(Move, NewYaw != nullptr);
+	}
 	V->ShiftOrigin(-Move);
 	for (TActorIterator<ASeaStateDirector> It(GetWorld()); It; ++It)
 	{
@@ -440,7 +461,7 @@ void UShipVoyageComponent::GoToSea()
 	ShowHarbour(false);
 	const float Yaw = float(V->HeadingDeg);
 	MoveShip(SeaCentre, &Yaw);
-	FuelAtSea = FMath::Clamp(ShipNum(TEXT("Fuel"), 100.f), 0.f, 100.f);
+	FuelAtSea = Vessel.IsValid() ? 100.f : FMath::Clamp(ShipNum(TEXT("Fuel"), 100.f), 0.f, 100.f);
 	V->SavedFuelPct = FuelAtSea;
 	LastAlongKm = V->AlongKm;
 	bLowFuelWarned = FuelAtSea <= 15.f;
@@ -468,6 +489,13 @@ void UShipVoyageComponent::EnterHarbour()
 	}
 	const float Yaw = ArrivalYaw;
 	MoveShip(ArrivalStart, &Yaw);
+	if (ASubmarinePawn* Sub = Vessel.Get())
+	{
+		// the harbour is shallow: come in surfaced. Entering the harbour is the arrival for the submarine.
+		Sub->SurfaceForHarbour();
+		FinishSubLeg();
+		return;
+	}
 	SetShipNum(TEXT("NextGate"), 0.f);
 	SetShipBool(TEXT("Rewarded"), false);
 	SetShipBool(TEXT("RewardDue"), false);
@@ -494,7 +522,7 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		return;
 	}
-	const FVector Loc = S->GetActorLocation();
+	const FVector Loc = Mover()->GetActorLocation();
 	switch (Stage)
 	{
 	case EVoyageStage::Off:
@@ -514,8 +542,11 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			const float Yaw = float(V->HeadingDeg);
 			MoveShip(SeaCentre, &Yaw);
 			FuelAtSea = FMath::Clamp(V->SavedFuelPct, 0.f, 100.f);
-			SetShipNum(TEXT("Fuel"), FuelAtSea);
-			SetShipNum(TEXT("MissionState"), 1.f);
+			if (!Vessel.IsValid())
+			{
+				SetShipNum(TEXT("Fuel"), FuelAtSea);
+				SetShipNum(TEXT("MissionState"), 1.f);
+			}
 			LastAlongKm = V->AlongKm;
 			bLowFuelWarned = FuelAtSea <= 15.f;
 			bEmptyFuelWarned = FuelAtSea <= 0.f;
@@ -537,8 +568,11 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		{
 			// e.g. console Voyage.Skip overshot arrival before entering OpenSea: go straight to harbour approach
 			FuelAtSea = FMath::Clamp(V->SavedFuelPct, 0.f, 100.f);
-			SetShipNum(TEXT("Fuel"), FuelAtSea);
-			SetShipNum(TEXT("MissionState"), 1.f);
+			if (!Vessel.IsValid())
+			{
+				SetShipNum(TEXT("Fuel"), FuelAtSea);
+				SetShipNum(TEXT("MissionState"), 1.f);
+			}
 			EnterHarbour();
 		}
 		break;
@@ -564,7 +598,7 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		if (V->GetWarp() < V->SkipThreshold)
 		{
 			bWasSkipping = false;
-			V->IntegrateLive(DeltaTime, ShipNum(TEXT("SpeedKnots"), 0.f), float(S->GetActorRotation().Yaw));
+			V->IntegrateLive(DeltaTime, MoverSpeedKn(), float(Mover()->GetActorRotation().Yaw));
 		}
 		else
 		{
@@ -672,6 +706,75 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		BannerTimer = 0.25f;
 		UpdateBanner();
 	}
+}
+
+void UShipVoyageComponent::SetVessel(ASubmarinePawn* Sub)
+{
+	Vessel = Sub;
+	bWasSkipping = false;
+}
+
+AActor* UShipVoyageComponent::Mover() const
+{
+	if (ASubmarinePawn* Sub = Vessel.Get())
+	{
+		return Sub;
+	}
+	return GetOwner();
+}
+
+float UShipVoyageComponent::MoverSpeedKn() const
+{
+	if (const ASubmarinePawn* Sub = Vessel.Get())
+	{
+		return Sub->SpeedKn();
+	}
+	return ShipNum(TEXT("SpeedKnots"), 0.f);
+}
+
+void UShipVoyageComponent::FinishSubLeg()
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V)
+	{
+		return;
+	}
+	// the evaluation (ETA, weather) without the cruise ship's reward: the submarine earns nothing (Phase 20f decision)
+	VoyageMath::FLegEvaluation Eval;
+	FString Summary;
+	if (EvaluateCurrentLeg(Eval, Summary))
+	{
+		const int32 Cut = Summary.Find(TEXT("  快適度"));
+		if (Cut != INDEX_NONE)
+		{
+			Summary.LeftInline(Cut);
+		}
+	}
+	const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+	UE_LOG(LogTemp, Log, TEXT("Voyage (submarine): arrived at %s  %s"), *ToName, *Summary);
+	if (V->HasNextLeg())
+	{
+		const int32 Done = V->CurrentLeg + 1, Total = FMath::Max(1, V->Legs.Num());
+		if (V->AdvanceToNextLeg())
+		{
+			V->SaveVoyage();
+		}
+		const FString NextTo = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+		Stage = EVoyageStage::Leaving;
+		Say(FString::Printf(TEXT("寄港地 %s に入港（第 %d/%d 区間完了）%s  次は %s へ。港を出ると外洋へ"),
+			*ToName, Done, Total, *Summary, *NextTo), 20.f);
+		return;
+	}
+	V->State = EVoyageState::Arrived;
+	V->ClearSavedVoyage();
+	Stage = EVoyageStage::Done;
+	const double Days = (V->UtcNow - V->UtcDeparted).GetTotalDays();
+	const double TotalKm = V->Legs.Num() > 1 ? V->TotalItineraryKm() : V->Route.TotalKm;
+	const int32 StartPort = (V->ItineraryPorts.Num() >= 2) ? V->ItineraryPorts[0] : V->Route.FromPort;
+	const FString FromName = V->GetPorts().IsValidIndex(StartPort) ? V->GetPorts()[StartPort].Name : TEXT("");
+	DoneText = FString::Printf(TEXT("航海完了（潜水艦）：%s → %s  %.0f 海里・%.1f 日"), *FromName, *ToName, TotalKm / 1.852, Days);
+	Say(DoneText + TEXT("  ") + Summary + TEXT("  （O：世界地図で次の航海）"), 30.f);
+	UE_LOG(LogTemp, Log, TEXT("Voyage complete: %s"), *DoneText);
 }
 
 void UShipVoyageComponent::UpdateBanner()

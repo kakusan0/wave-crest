@@ -8,6 +8,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Algo/Reverse.h"
 #include "Misc/App.h"
+#include "Containers/Ticker.h"
+#include "Engine/Engine.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogVoyage, Log, All);
 
@@ -770,6 +772,37 @@ void UVoyageSubsystem::RegisterCommands()
 		UE_LOG(LogVoyage, Log, TEXT("Voyage.Plan (%d ports): %s (%.1f ms) %d legs, total %.1f km"), A.Num(), bOk ? TEXT("ok") : TEXT("FAILED"),
 			(FPlatformTime::Seconds() - T0) * 1000.0, Legs.Num(), TotalItineraryKm());
 		if (bOk) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); }
+	});
+	// development: run a console command a few seconds later (-ExecCmds all run on the first frame; a test needs e.g. the
+	// submarine to exist before the voyage departs). Voyage.Later 8 Voyage.Skip 37.4
+	Add(TEXT("Voyage.Later"), TEXT("Voyage.Later <seconds> <command...>: run a console command after a delay (development)"), [this](const TArray<FString>& A)
+	{
+		if (A.Num() < 2)
+		{
+			return;
+		}
+		const float Delay = FCString::Atof(*A[0]);
+		FString Cmd;
+		for (int32 I = 1; I < A.Num(); ++I)
+		{
+			Cmd += (I > 1 ? TEXT(" ") : TEXT("")) + A[I];
+		}
+		TWeakObjectPtr<UVoyageSubsystem> Self(this);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Self, Cmd](float) -> bool
+		{
+			if (UVoyageSubsystem* S = Self.Get())
+			{
+				if (UGameInstance* GI = S->GetGameInstance())
+				{
+					if (UWorld* W = GI->GetWorld())
+					{
+						UE_LOG(LogVoyage, Log, TEXT("Voyage.Later: %s"), *Cmd);
+						GEngine->Exec(W, *Cmd);
+					}
+				}
+			}
+			return false;
+		}), Delay);
 	});
 	Add(TEXT("Voyage.Depart"), TEXT("Leave port"), [this](const TArray<FString>&) { Depart(); UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
 	Add(TEXT("Voyage.Warp"), TEXT("Voyage.Warp <x>: time warp (>= 10 advances along the route by itself)"), [this](const TArray<FString>& A)

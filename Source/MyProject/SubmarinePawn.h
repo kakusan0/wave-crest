@@ -62,6 +62,17 @@ public:
 	/** Phase 20e: fill the weapons (called when the boat is taken over in port). */
 	void Replenish();
 
+	// Phase 20f: the world voyage (UShipVoyageComponent drives these while the submarine sails it)
+	float SpeedKn() const;
+	/** time warp: hold full ahead and turn toward the route's course */
+	void VoyageSkipSteer(float Dt, float WantHeadingDeg, float MaxTurnDegS);
+	/** entering a harbour (it is shallow): come up to the surface at once and slow down */
+	void SurfaceForHarbour();
+	/** the harbour's practice targets go with the harbour (hidden on the open sea) */
+	void SetHarbourShown(bool bShown);
+	/** the voyage moved the boat (open-sea re-centring or arrival): weapons in flight, wrecks and the weapon camera move too */
+	void ShiftWithBoat(const FVector& Move, bool bTurned);
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UStaticMeshComponent> Hull;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<USpringArmComponent> Arm;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UCameraComponent> ChaseCam;
@@ -225,6 +236,8 @@ private:
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> TubeDoors;
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Hatches;
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> PracticeTargets;
+	/** after a voyage teleport the chase camera's lag is switched off for a frame (no 2 km swoop) */
+	int32 SnapCameraFrames = 0;
 	TArray<TWeakObjectPtr<AActor>> Contacts;
 	TWeakObjectPtr<AActor> Selected;
 	float TubeReload[4] = { 0.f, 0.f, 0.f, 0.f };

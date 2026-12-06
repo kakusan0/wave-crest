@@ -1,6 +1,7 @@
 ﻿#include "SubmarinePawn.h"
 #include "SubmarineMath.h"
 #include "SubWeapons.h"
+#include "VoyageTrafficSubsystem.h"
 #include "SeaStateDirector.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -478,13 +479,17 @@ void ASubmarinePawn::UpdateHud()
 	const TCHAR* State = bEmergencyBlow ? TEXT("緊急浮上") : (DepthM < 0.5f ? TEXT("浮上") : (DepthM < SubmergedFromM ? TEXT("潜航中") : (DepthM <= 24.f ? TEXT("潜望鏡深度") : TEXT("潜航"))));
 	const FString Floor = SeabedDepthM < 5000.f ? FString::Printf(TEXT("  海底まで %.0f m"), FMath::Max(0.f, SeabedDepthM - DepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM)) : FString(TEXT("  海底：深い"));
 	const FString Pitch = DivePitchDeg > 0.5f ? FString::Printf(TEXT("  艦首下げ %.0f°"), DivePitchDeg) : (DivePitchDeg < -0.5f ? FString::Printf(TEXT("  艦首上げ %.0f°"), -DivePitchDeg) : FString());
-	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s  最大 %.0f kn\n深度 %.0f m（%s）  目標 %.0f m%s%s%s\nW／S：号令  A／D：舵  X：舵中央  R／F：深く／浅く  Z：緊急浮上  C：カメラ（追従・セイル／潜望鏡）  F2：客船に戻る"),
+	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s  最大 %.0f kn\n深度 %.0f m（%s）  目標 %.0f m%s%s%s\nW／S：号令  A／D：舵  X：舵中央  R／F：深く／浅く  Z：緊急浮上  C：カメラ（追従・セイル／潜望鏡）  O：世界地図  F2：客船に戻る（港で）"),
 		Hdg, *Rudder, DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn, DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor,
 		DepthM > TestDepthM ? TEXT("  ⚠ 安全深度超え") : TEXT(""));
 	// weapons and sonar
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
 	FString W = FString::Printf(TEXT("\n発射管 %d/4 装填（予備 %d）  垂直発射 %d  デコイ %d"), Loaded, TorpedoStock, MissilesLeft, DecoysLeft);
+	if (const UVoyageTrafficSubsystem* Traffic = UVoyageTrafficSubsystem::Get(this); Traffic && Traffic->NumSunk() > 0)
+	{
+		W += FString::Printf(TEXT("  撃沈 %d 隻"), Traffic->NumSunk());
+	}
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
 	W += FString::Printf(TEXT("\nソナー：%s %.0f km  %s"), bTowed ? TEXT("曳航ソナー") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
 		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f 秒"), PingTimer) : TEXT("パッシブ（方位だけ）"));
@@ -519,6 +524,10 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	Float(Dt);
 	AnimateParts(Dt);
 	UpdateOrbit(Dt);
+	if (SnapCameraFrames > 0 && Arm && --SnapCameraFrames == 0)
+	{
+		Arm->bEnableCameraLag = true;
+	}
 	UpdateBoatUnderwater();
 	UpdateWeapons(Dt);
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
@@ -991,6 +1000,86 @@ float ASubmarinePawn::FloorDepthM(const FVector& P, float SeaZ) const
 		return (SeaZ - Hit.ImpactPoint.Z) / 100.f;
 	}
 	return 10000.f;
+}
+
+// ---------------------------------------------------------------------------------------------- world voyage (Phase 20f)
+
+float ASubmarinePawn::SpeedKn() const
+{
+	return SpeedMs / SubmarineMath::KnToMs;
+}
+
+void ASubmarinePawn::VoyageSkipSteer(float Dt, float WantHeadingDeg, float MaxTurnDegS)
+{
+	// the voyage advances on its own at the cruise speed; the 3D boat only has to look the part
+	Order = SubmarineMath::MaxOrder;
+	RudderOrderDeg = 0.f;
+	const float Delta = FMath::FindDeltaAngleDegrees(HeadingDeg, WantHeadingDeg);
+	HeadingDeg = FRotator::NormalizeAxis(HeadingDeg + FMath::Clamp(Delta, -MaxTurnDegS * Dt, MaxTurnDegS * Dt));
+}
+
+void ASubmarinePawn::SurfaceForHarbour()
+{
+	DepthM = 0.f;
+	DepthOrderM = 0.f;
+	DivePitchDeg = 0.f;
+	bEmergencyBlow = false;
+	Order = FMath::Min(Order, 1);
+	SpeedMs = FMath::Min(SpeedMs, SubmarineMath::TargetSpeedMs(1, true));
+	RudderOrderDeg = 0.f;
+	FVector P = GetActorLocation();
+	P.Z = WaterZAt(P) - SurfacedAxisDepthCm;
+	SetActorLocationAndRotation(P, FRotator(0.f, HeadingDeg, 0.f));
+	SnapCameraFrames = 2;
+	if (Arm)
+	{
+		Arm->bEnableCameraLag = false;
+	}
+	Say(TEXT("入港：浮上した"));
+}
+
+void ASubmarinePawn::SetHarbourShown(bool bShown)
+{
+	for (AActor* T : PracticeTargets)
+	{
+		if (IsValid(T))
+		{
+			T->SetActorHiddenInGame(!bShown);
+			T->SetActorEnableCollision(bShown);
+		}
+	}
+}
+
+void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
+{
+	// the actor's own heading follows a turn made by the voyage (arrival / leaving for the sea)
+	if (bTurned)
+	{
+		HeadingDeg = GetActorRotation().Yaw;
+	}
+	if (!Move.IsNearlyZero())
+	{
+		for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+		{
+			It->AddActorWorldOffset(Move);
+		}
+		for (TActorIterator<ASubTargetActor> It(GetWorld()); It; ++It)
+		{
+			if (!PracticeTargets.Contains(*It))
+			{
+				It->AddActorWorldOffset(Move);   // wrecks of sunk ships stay where they went down
+			}
+		}
+		if (WatchCam)
+		{
+			WatchCam->AddActorWorldOffset(Move);
+		}
+	}
+	SnapCameraFrames = 2;
+	if (Arm)
+	{
+		Arm->bEnableCameraLag = false;
+	}
 }
 
 UMaterialInstanceDynamic* ASubmarinePawn::GetUnderwaterMID()

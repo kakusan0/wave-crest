@@ -36,6 +36,7 @@ public:
 	/** Phase 20: a ship hit by the submarine's weapons sinks and leaves the sea (its id never comes back). */
 	void SinkShip(int32 ShipId) { SunkIds.Add(ShipId); }
 	bool IsSunk(int32 ShipId) const { return SunkIds.Contains(ShipId); }
+	int32 NumSunk() const { return SunkIds.Num(); }
 
 	/**
 	 * Find up to kMaxVisible3DShips (12) AI ships within kSpawnRadiusKm (30 km) of the player,

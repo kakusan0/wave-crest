@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
@@ -100,6 +100,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> VesselMapping;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> VesselAction;
 	UPROPERTY(Transient) TObjectPtr<class ASubmarinePawn> Submarine;
+	/** O while commanding the submarine (the ship's mapping, which holds O, is off then) */
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubMapAction;
+	void SubWorldMap();
 	void SetShipHudVisible(bool bVisible);
 	void SetShipShown(bool bShown);
 	FTimerHandle InputTimer;
