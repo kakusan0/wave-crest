@@ -1100,8 +1100,102 @@ void ASubmarinePawn::SurfaceForHarbour()
 	Say(TEXT("入港：浮上した"));
 }
 
+void ASubmarinePawn::SetMooredBoats(bool bShow, const FVector& Berth, const FVector& Quay)
+{
+	for (AActor* A : MooredBoats)
+	{
+		if (IsValid(A))
+		{
+			A->Destroy();
+		}
+	}
+	MooredBoats.Reset();
+	if (!bShow || !Hull || !Hull->GetStaticMesh())
+	{
+		return;
+	}
+	// copies of this boat's visible parts (hull, sail, planes, fins, rotor...), placed relative to the actor
+	struct FPart { UStaticMesh* Mesh; FTransform Rel; TArray<UMaterialInterface*> Mats; bool bHull; };
+	TArray<FPart> Parts;
+	const FTransform Me = GetActorTransform();
+	TArray<UStaticMeshComponent*> Comps;
+	GetComponents<UStaticMeshComponent>(Comps);
+	for (UStaticMeshComponent* C : Comps)
+	{
+		if (!C || !C->GetStaticMesh() || !C->IsVisible() || GuideSegs.Contains(C))
+		{
+			continue;
+		}
+		FPart P{ C->GetStaticMesh(), C->GetComponentTransform().GetRelativeTransform(Me), {}, C == Hull };
+		for (int32 i = 0; i < C->GetNumMaterials(); ++i)
+		{
+			P.Mats.Add(C->GetMaterial(i));
+		}
+		Parts.Add(MoveTemp(P));
+	}
+	const FBoxSphereBounds B = Hull->GetStaticMesh()->GetBounds();
+	const float HalfLen = B.BoxExtent.X, HalfBeam = B.BoxExtent.Y;
+	const float Side = (Berth.Y - Quay.Y) >= 0.f ? 1.f : -1.f;   // the water side of the quay face
+	const float Gap = HalfLen * 2.f + 2500.f;
+	// alongside the quay either side of the berth (the berth itself stays free for this boat), and one moored outboard of
+	// another (nested, as submarines lie at a crowded base)
+	struct FSpot { float Along; int32 Row; float Yaw; };
+	const FSpot Spots[] = { { -Gap, 0, 0.f }, { -Gap, 1, 180.f }, { Gap, 0, 180.f } };
+	for (const FSpot& S : Spots)
+	{
+		if (FMath::Abs(S.Along) + HalfLen > Quay.Z + 2000.f)
+		{
+			continue;   // past the end of the quay
+		}
+		const FVector At(Berth.X + S.Along, Quay.Y + Side * (HalfBeam + 250.f + S.Row * (HalfBeam * 2.f + 300.f)), 0.f);
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AActor* A = GetWorld()->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, SP);
+		if (!A)
+		{
+			continue;
+		}
+		USceneComponent* Root = NewObject<USceneComponent>(A, TEXT("Root"));
+		Root->SetMobility(EComponentMobility::Movable);
+		A->SetRootComponent(Root);
+		Root->RegisterComponent();
+		for (const FPart& P : Parts)
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(A);
+			C->SetMobility(EComponentMobility::Movable);
+			C->SetStaticMesh(P.Mesh);
+			for (int32 i = 0; i < P.Mats.Num(); ++i)
+			{
+				C->SetMaterial(i, P.Mats[i]);
+			}
+			if (P.bHull)
+			{
+				// solid to the boat's hull clearance and to the chase camera
+				C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+				C->SetCollisionObjectType(ECC_WorldStatic);
+				C->SetCollisionResponseToAllChannels(ECR_Block);
+			}
+			else
+			{
+				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			}
+			C->SetupAttachment(Root);
+			C->SetRelativeTransform(P.Rel);
+			C->RegisterComponent();
+		}
+		A->SetActorLocationAndRotation(FVector(At.X, At.Y, WaterZAt(At) - SurfacedAxisDepthCm), FRotator(0.f, S.Yaw, 0.f));
+		MooredBoats.Add(A);
+	}
+	UE_LOG(LogTemp, Log, TEXT("SubMoored: %d boats along the quay (berth %s, quay y %.0f, half %.0f)"),
+		MooredBoats.Num(), *Berth.ToString(), Quay.Y, Quay.Z);
+}
+
 void ASubmarinePawn::SetHarbourShown(bool bShown)
 {
+	if (!bShown)
+	{
+		SetMooredBoats(false, FVector::ZeroVector, FVector::ZeroVector);
+	}
 	for (AActor* T : PracticeTargets)
 	{
 		if (IsValid(T))
@@ -1392,6 +1486,7 @@ void ASubmarinePawn::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	PracticeTargets.Reset();
+	SetMooredBoats(false, FVector::ZeroVector, FVector::ZeroVector);
 	if (SavedWaterUnderwaterPP >= 0)
 	{
 		if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.EnableUnderwaterPostProcess")))

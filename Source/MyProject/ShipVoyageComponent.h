@@ -90,6 +90,10 @@ public:
 	float MoverSpeedKn() const;
 	/** Show a line on the voyage banner for a while. */
 	void Say(const FString& Text, float Seconds = 10.f) { Notice = Text; NoticeTime = Seconds; }
+	/** Phase 20h: in a naval port, other submarines lie along the quay (removed elsewhere and at sea). */
+	void UpdateMooredSubs(int32 Port);
+	/** Phase 20h: the submarine was just put in the water in port (F2): where it lies and the boats moored there. */
+	void SubReady();
 
 private:
 	/** Phase 20f: the submarine reached the harbour (it counts as arrived): evaluate the leg, then the next leg or the end. */

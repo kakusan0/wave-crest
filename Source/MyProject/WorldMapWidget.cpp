@@ -20,6 +20,8 @@ namespace
 	const FLinearColor ColDone(1.f, 1.f, 1.f, 0.8f);
 	const FLinearColor ColText(1.f, 0.96f, 0.86f, 1.f);
 	const FLinearColor ColPanel(0.02f, 0.05f, 0.09f, 0.82f);
+	const FLinearColor ColNaval(0.72f, 0.62f, 1.f, 0.95f);   // Phase 20h: naval ports on the submarine's map
+	const FLinearColor ColHome(0.4f, 1.f, 0.95f, 1.f);
 
 	FSlateFontInfo Font(int32 Size, bool bBold = false) { return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size); }
 
@@ -145,6 +147,43 @@ void UWorldMapWidget::FocusOn(double Lon, double Lat, float NewZoom)
 	Centre = FVector2D((Lon + 180.0) / 360.0, (90.0 - Lat) / 180.0);
 }
 
+bool UWorldMapWidget::SubStartLocked() const
+{
+	const UVoyageSubsystem* V = Voy();
+	return bSubMode && V && V->State != EVoyageState::AtSea && V->GetPorts().IsValidIndex(V->SubAtPort);
+}
+
+void UWorldMapWidget::ResetToSubStart()
+{
+	SelPorts.Reset();
+	PreviewLegs.Reset();
+	PreviewTotalKm = 0.0;
+	Message.Reset();
+	if (const UVoyageSubsystem* V = Voy(); V && V->GetPorts().IsValidIndex(V->SubAtPort))
+	{
+		SelPorts.Add(V->SubAtPort);
+	}
+}
+
+void UWorldMapWidget::SetSubMode(bool bSub)
+{
+	bSubMode = bSub;
+	const UVoyageSubsystem* V = Voy();
+	if (!bSub || !V || !V->GetPorts().IsValidIndex(V->SubAtPort))
+	{
+		return;
+	}
+	// a new voyage (none yet, the last one finished, or a plan that does not start where the boat lies): start here
+	const bool bFresh = V->State == EVoyageState::None || (V->State == EVoyageState::Arrived && !V->HasNextLeg()) ||
+		(V->State == EVoyageState::Planned && V->CurrentLeg == 0 && V->ItineraryPorts.Num() > 0 && V->ItineraryPorts[0] != V->SubAtPort);
+	if (bFresh)
+	{
+		ResetToSubStart();
+		const FVoyagePort& P = V->GetPorts()[V->SubAtPort];
+		FocusOn(P.Lon, P.Lat, 3.f);
+	}
+}
+
 // view mapping: the map is 2:1; at Zoom 1 its width fills the widget
 FVector2D UWorldMapWidget::LonLatToLocal(const FVector2D& LL, const FVector2D& Size) const
 {
@@ -173,6 +212,10 @@ int32 UWorldMapWidget::PortAt(const FVector2D& Local, const FVector2D& Size) con
 	double BestD = 12.0 * 12.0;
 	for (const FVoyagePort& P : V->GetPorts())
 	{
+		if (!ShowsPort(P))
+		{
+			continue;
+		}
 		const double D = FVector2D::DistSquared(LonLatToLocal(FVector2D(P.Lon, P.Lat), Size), Local);
 		if (D < BestD)
 		{
@@ -242,8 +285,12 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 					PreviewLegs.Reset();
 					PreviewTotalKm = 0.0;
 					Message.Reset();
+					if (SubStartLocked())
+					{
+						ResetToSubStart();
+					}
 				}
-				else if (SelPorts.Num() > 0)
+				else if (SelPorts.Num() > (SubStartLocked() ? 1 : 0))
 				{
 					SelPorts.Pop();
 					UpdatePreview();
@@ -252,6 +299,10 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 			else if (E.GetEffectingButton() == EKeys::LeftMouseButton)
 			{
 				const int32 P = PortAt(L, Geo.GetLocalSize());
+				if (P != INDEX_NONE && SelPorts.Num() == 0 && SubStartLocked())
+				{
+					ResetToSubStart();
+				}
 				if (P != INDEX_NONE)
 				{
 					if (SelPorts.Num() > 0 && SelPorts.Last() == P)
@@ -324,7 +375,33 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		OnClose.ExecuteIfBound();
 		return FReply::Handled();
 	}
-	if (K == EKeys::BackSpace && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > 0)
+	if (K == EKeys::H && bSubMode && V)
+	{
+		// Phase 20h: make a naval port the home port (the one under the cursor, else the last one chosen)
+		int32 Port = (Hover != INDEX_NONE && V->IsNavalPort(Hover)) ? Hover : INDEX_NONE;
+		for (int32 i = SelPorts.Num() - 1; Port == INDEX_NONE && i >= 0; --i)
+		{
+			Port = V->IsNavalPort(SelPorts[i]) ? SelPorts[i] : INDEX_NONE;
+		}
+		if (Port == INDEX_NONE)
+		{
+			Message = TEXT("母港にできるのは軍港（紫の点）だけです。軍港にカーソルを合わせて H");
+		}
+		else
+		{
+			// still lying at the old home with no voyage made yet: the boat moves to the new home port
+			const bool bMove = V->State == EVoyageState::None && V->SubAtPort == V->SubHomePort;
+			V->SetSubHome(Port, bMove);
+			if (bMove)
+			{
+				ResetToSubStart();
+			}
+			Message = FString::Printf(TEXT("母港を %s にしました%s"), *V->GetPorts()[Port].Name,
+				bMove ? TEXT("（潜水艦も移りました）") : TEXT("（いまの港から航海して戻れます）"));
+		}
+		return FReply::Handled();
+	}
+	if (K == EKeys::BackSpace && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > (SubStartLocked() ? 1 : 0))
 	{
 		SelPorts.Pop();
 		UpdatePreview();
@@ -336,6 +413,10 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		PreviewLegs.Reset();
 		PreviewTotalKm = 0.0;
 		Message.Reset();
+		if (SubStartLocked())
+		{
+			ResetToSubStart();
+		}
 		return FReply::Handled();
 	}
 	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && V && V->State != EVoyageState::AtSea &&
@@ -508,14 +589,24 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	for (const FVoyagePort& P : V->GetPorts())
 	{
 		const FVector2D Pt = LonLatToLocal(FVector2D(P.Lon, P.Lat), Size);
-		if (Pt.X < -20 || Pt.Y < -20 || Pt.X > Size.X + 20 || Pt.Y > Size.Y + 20)
+		if (Pt.X < -20 || Pt.Y < -20 || Pt.X > Size.X + 20 || Pt.Y > Size.Y + 20 || !ShowsPort(P))
 		{
 			continue;
 		}
 		const TArray<int32>* Stops = PortStops.Find(P.Id);
 		const bool bSelected = (Stops && Stops->Num() > 0);
 		const bool bHot = (P.Id == Hover);
-		FLinearColor C = bHot ? ColPortHot : ColPort;
+		const bool bNavalHere = bSubMode && P.bNaval;
+		const bool bHome = bSubMode && P.Id == V->SubHomePort;
+		const bool bAt = bSubMode && P.Id == V->SubAtPort && V->State != EVoyageState::AtSea;
+		FLinearColor C = bHot ? ColPortHot : bHome ? ColHome : bNavalHere ? ColNaval : ColPort;
+		if (bNavalHere)
+		{
+			// a naval port: a larger dark-edged square under the dot
+			const float R = Dot * 2.2f;
+			FSlateDrawElement::MakeBox(Out, L + 2, Geo.ToPaintGeometry(FVector2f(R, R), FSlateLayoutTransform(FVector2f(Pt - FVector2D(R, R) * 0.5))), White,
+				ESlateDrawEffect::None, FLinearColor(0.f, 0.f, 0.f, 0.75f));
+		}
 		if (bSelected)
 		{
 			const bool bStart = (*Stops)[0] == 1;
@@ -525,19 +616,20 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		const float S = bSelected ? Dot * 2.0f : bHot ? Dot * 1.8f : Dot;
 		FSlateDrawElement::MakeBox(Out, L + 2, Geo.ToPaintGeometry(FVector2f(S, S), FSlateLayoutTransform(FVector2f(Pt - FVector2D(S, S) * 0.5))), White,
 			ESlateDrawEffect::None, C);
+		const FString Tag = bHome && bAt ? TEXT("母港・現在地 ") : bHome ? TEXT("母港 ") : bAt ? TEXT("現在地 ") : TEXT("");
 		if (bSelected)
 		{
 			TArray<FString> Nums;
 			Nums.Reserve(Stops->Num());
 			for (int32 St : *Stops) { Nums.Add(FString::FromInt(St)); }
-			const FString Label = FString::Printf(TEXT("[%s] %s"), *FString::Join(Nums, TEXT(",")), *P.Name);
+			const FString Label = FString::Printf(TEXT("[%s] %s%s"), *FString::Join(Nums, TEXT(",")), *Tag, *P.Name);
 			FSlateDrawElement::MakeText(Out, L + 3, Geo.ToPaintGeometry(FVector2f(360, 24), FSlateLayoutTransform(FVector2f(Pt + FVector2D(S * 0.7f + 3.f, -10.f)))),
 				Label, Font(13, true), ESlateDrawEffect::None, C);
 		}
-		else if (bHot || (Zoom >= 6.f && P.Rank <= 4) || Zoom >= 12.f)
+		else if (bHot || !Tag.IsEmpty() || (bNavalHere && Zoom >= 2.5f) || (Zoom >= 6.f && P.Rank <= 4) || Zoom >= 12.f)
 		{
 			FSlateDrawElement::MakeText(Out, L + 3, Geo.ToPaintGeometry(FVector2f(300, 24), FSlateLayoutTransform(FVector2f(Pt + FVector2D(S, -10)))),
-				P.Name, Font(bHot ? 13 : 10, false), ESlateDrawEffect::None, C);
+				Tag + P.Name, Font(bHot || !Tag.IsEmpty() ? 13 : 10, !Tag.IsEmpty()), ESlateDrawEffect::None, C);
 		}
 	}
 
@@ -593,7 +685,14 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	// info panel
 	const double SpeedKmh = FMath::Max(V->CruiseKn, 1.0) * 1.852;
 	TArray<FString> Lines;
-	Lines.Add(TEXT("世界の航海"));
+	Lines.Add(bSubMode ? TEXT("世界の航海（潜水艦）") : TEXT("世界の航海"));
+	if (bSubMode)
+	{
+		const FString Home = V->GetPorts().IsValidIndex(V->SubHomePort) ? V->GetPorts()[V->SubHomePort].Name : TEXT("―");
+		const FString At = V->State == EVoyageState::AtSea ? FString(TEXT("航海中"))
+			: V->GetPorts().IsValidIndex(V->SubAtPort) ? V->GetPorts()[V->SubAtPort].Name : FString(TEXT("―"));
+		Lines.Add(FString::Printf(TEXT("母港：%s   現在地：%s   （紫の点＝軍港）"), *Home, *At));
+	}
 	if (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived)
 	{
 		double El, Az;
@@ -626,9 +725,12 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		Lines.Add(FString::Printf(TEXT("日時（UTC） %s   太陽の高さ %.0f°"), *V->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")), El));
 		Lines.Add(FString::Printf(TEXT("早送り ×%.0f   （1：×1  2：×10  3：×100  4：×1000）"), V->GetWarp()));
 		const double RemFuelEst = VoyageMath::EstimateLegFuelPct(V->RemainingKm(), V->CruiseKn);
-		Lines.Add(FString::Printf(TEXT("燃料 残 %.0f%%   この区間 残り予想消費 %.0f%%%s"),
-			V->SavedFuelPct, RemFuelEst,
-			RemFuelEst > double(V->SavedFuelPct) ? TEXT("（⚠ 寄港補給・減速推奨）") : TEXT("")));
+		if (!bSubMode)   // the nuclear submarine needs no fuel (Phase 20f)
+		{
+			Lines.Add(FString::Printf(TEXT("燃料 残 %.0f%%   この区間 残り予想消費 %.0f%%%s"),
+				V->SavedFuelPct, RemFuelEst,
+				RemFuelEst > double(V->SavedFuelPct) ? TEXT("（⚠ 寄港補給・減速推奨）") : TEXT("")));
+		}
 		if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
 		{
 			Lines.Add(TEXT("天気  ") + WS->Describe());
@@ -656,7 +758,10 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 			MaxLegFuelPct = FMath::Max(MaxLegFuelPct, LegFuel);
 			TotalFuelPct += LegFuel;
 		}
-		if (DisplayLegs.Num() > 1)
+		if (bSubMode)
+		{
+		}
+		else if (DisplayLegs.Num() > 1)
 		{
 			Lines.Add(FString::Printf(TEXT("予想燃料：最長区間 %.0f%%（寄港地で満タン補給・全区間計 %.0f%%）%s"),
 				MaxLegFuelPct, TotalFuelPct,
@@ -699,8 +804,8 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	}
 	else if (SelPorts.Num() == 1 && V->GetPorts().IsValidIndex(SelPorts[0]))
 	{
-		Lines.Add(FString::Printf(TEXT("出発：%s"), *V->GetPorts()[SelPorts[0]].Name));
-		Lines.Add(TEXT("次の寄港地・到着港をクリック（最大 7 港）"));
+		Lines.Add(FString::Printf(TEXT("出発：%s%s"), *V->GetPorts()[SelPorts[0]].Name, SubStartLocked() ? TEXT("（いま停泊している港）") : TEXT("")));
+		Lines.Add(bSubMode ? TEXT("行き先の港をクリック（軍港にも民間の港にも行けます・最大 7 港）") : TEXT("次の寄港地・到着港をクリック（最大 7 港）"));
 	}
 	else
 	{
@@ -730,7 +835,9 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	}
 
 	// key help and attribution
-	const FString Help = TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
+	const FString Help = bSubMode
+		? TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：やり直す  Enter：決定  H：軍港を母港にする  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる")
+		: TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
 	FSlateDrawElement::MakeBox(Out, L + 5, Geo.ToPaintGeometry(FVector2f(Size.X, 58), FSlateLayoutTransform(FVector2f(0, Size.Y - 58))), White,
 		ESlateDrawEffect::None, ColPanel);
 	FSlateDrawElement::MakeText(Out, L + 6, Geo.ToPaintGeometry(FVector2f(Size.X - 40, 24), FSlateLayoutTransform(FVector2f(24, Size.Y - 52))),

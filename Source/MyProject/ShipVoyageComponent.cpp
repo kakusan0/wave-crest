@@ -714,6 +714,46 @@ void UShipVoyageComponent::SetVessel(ASubmarinePawn* Sub)
 	bWasSkipping = false;
 }
 
+void UShipVoyageComponent::UpdateMooredSubs(int32 Port)
+{
+	ASubmarinePawn* Sub = Vessel.Get();
+	if (!Sub)
+	{
+		return;
+	}
+	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	const UHarbourVarietyComponent* Variety = GetOwner() ? GetOwner()->FindComponentByClass<UHarbourVarietyComponent>() : nullptr;
+	if (V && Variety && V->IsNavalPort(Port))
+	{
+		FVector Berth, Quay;
+		Variety->GetBerthAndQuay(Berth, Quay);
+		Sub->SetMooredBoats(true, Berth, Quay);
+	}
+	else
+	{
+		Sub->SetMooredBoats(false, FVector::ZeroVector, FVector::ZeroVector);
+	}
+}
+
+void UShipVoyageComponent::SubReady()
+{
+	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V || !Vessel.IsValid())
+	{
+		return;
+	}
+	const TArray<FVoyagePort>& P = V->GetPorts();
+	const int32 At = V->SubAtPort;
+	UpdateMooredSubs(At);
+	if (P.IsValidIndex(At))
+	{
+		const FString Home = P.IsValidIndex(V->SubHomePort) ? P[V->SubHomePort].Name : FString();
+		Say(At == V->SubHomePort
+			? FString::Printf(TEXT("母港 %s に停泊中（O：世界地図で航海を決める）"), *Home)
+			: FString::Printf(TEXT("%s に停泊中（母港 %s）（O：世界地図で航海を決める）"), *P[At].Name, *Home), 12.f);
+	}
+}
+
 AActor* UShipVoyageComponent::Mover() const
 {
 	if (ASubmarinePawn* Sub = Vessel.Get())
@@ -752,6 +792,9 @@ void UShipVoyageComponent::FinishSubLeg()
 	}
 	const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
 	UE_LOG(LogTemp, Log, TEXT("Voyage (submarine): arrived at %s  %s"), *ToName, *Summary);
+	// Phase 20h: the submarine now lies here (its next voyage starts here); a naval port has other boats along the quay
+	V->SetSubAtPort(V->Route.ToPort);
+	UpdateMooredSubs(V->Route.ToPort);
 	if (V->HasNextLeg())
 	{
 		const int32 Done = V->CurrentLeg + 1, Total = FMath::Max(1, V->Legs.Num());

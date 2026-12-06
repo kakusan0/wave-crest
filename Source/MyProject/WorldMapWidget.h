@@ -38,7 +38,17 @@ public:
 	/** Centre the view on a lon / lat (deg) at a zoom (1 = whole world). */
 	void FocusOn(double Lon, double Lat, float NewZoom);
 
+	/** Phase 20h: the submarine's map. Naval ports are shown (the cruise ship's map leaves naval-only ports off), the
+	 *  voyage starts at the port the boat lies in (locked as the first port), H makes a naval port the home port. */
+	void SetSubMode(bool bSub);
+
 private:
+	bool bSubMode = false;
+	/** a port drawn / clickable on this map */
+	bool ShowsPort(const FVoyagePort& P) const { return bSubMode || P.bCivil; }
+	/** the submarine plans a new voyage (no voyage under way): the first port is fixed to where it lies */
+	bool SubStartLocked() const;
+	void ResetToSubStart();
 	FVector2D LonLatToLocal(const FVector2D& LonLat, const FVector2D& Size) const;
 	FVector2D LocalToLonLat(const FVector2D& P, const FVector2D& Size) const;
 	int32 PortAt(const FVector2D& Local, const FVector2D& Size) const;

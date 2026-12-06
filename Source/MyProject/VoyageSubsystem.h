@@ -16,6 +16,10 @@ struct FVoyagePort
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lon = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double Lat = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 Rank = 9;
+	/** Phase 20h: a naval port where submarines can berth (ports.csv kind naval / both, phase20/p20_naval_ports.py). */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bNaval = false;
+	/** A civilian port the cruise ship can call at (kind empty / both). Naval-only ports are left off the cruise ship's map. */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bCivil = true;
 	int32 Node = -1;
 	float SnapKm = 0.f;
 };
@@ -69,6 +73,16 @@ public:
 	UPROPERTY() double LegComfortSum = 0.0;
 	UPROPERTY() double LegComfortWeight = 0.0;
 	UPROPERTY() float SavedFuelPct = 100.f;
+};
+
+/** Phase 20h: the submarine's home port and the port it lies in (by name, so new ports in ports.csv do not break it). */
+UCLASS()
+class MYPROJECT_API USubHomeSaveGame : public USaveGame
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY() FString HomePort;
+	UPROPERTY() FString AtPort;
 };
 
 /**
@@ -194,6 +208,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Voyage") void ClearSavedVoyage();
 	UFUNCTION(BlueprintCallable, Category = "Voyage") bool LoadVoyage(const FString& Slot = TEXT("Voyage"));
 
+	// ---- Phase 20h: the submarine's home port (a naval port, chosen on the world map with H; Yokosuka at first)
+	/** The home port, and the port the submarine lies in when not at sea (its voyages start there). */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 SubHomePort = -1;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 SubAtPort = -1;
+	/** Make a naval port the home port (saved). bMoveThere: the submarine is moved there too (it lay at the old home). */
+	bool SetSubHome(int32 Port, bool bMoveThere);
+	/** The submarine came into a port (saved). */
+	void SetSubAtPort(int32 Port);
+	bool IsNavalPort(int32 Port) const { return Ports.IsValidIndex(Port) && Ports[Port].bNaval; }
+
 	// ---- maths (static, unit tested through Voyage.SelfTest)
 	static double GreatCircleKm(double Lon1, double Lat1, double Lon2, double Lat2);
 	static double InitialBearingDeg(double Lon1, double Lat1, double Lon2, double Lat2);
@@ -202,6 +226,8 @@ public:
 
 private:
 	bool LoadData();
+	void LoadSubHome();
+	void SaveSubHome() const;
 	void PointAlongRoute(double Km, double& OutLon, double& OutLat, double& OutBearing) const;
 	void RegisterCommands();
 

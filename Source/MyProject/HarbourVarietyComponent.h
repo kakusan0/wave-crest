@@ -35,6 +35,12 @@ public:
 	void SetAtSea(bool bInAtSea);
 
 	bool IsCustomStyleActive() const { return bCustomActive; }
+	/** Phase 20h: the berth (ship origin) and QuayB (berth x, quay face y, quay half length) now in use, in cm. */
+	void GetBerthAndQuay(FVector& Berth, FVector& Quay) const
+	{
+		Berth = GetShipVec(TEXT("BerthLocation"), DefaultBerthLocation);
+		Quay = GetShipVec(TEXT("QuayB"), DefaultQuayB);
+	}
 	HarbourVarietyMath::EHarbourStyle GetActiveStyle() const { return ActiveStyle; }
 	FString GetActiveStyleNameJp() const;
 	static FString StyleDisplayNameJp(HarbourVarietyMath::EHarbourStyle Style);

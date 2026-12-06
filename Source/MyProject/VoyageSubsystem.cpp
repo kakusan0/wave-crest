@@ -104,6 +104,10 @@ void UVoyageSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	SkipPasses = { TEXT("northwest"), TEXT("northeast"), TEXT("bering"), TEXT("corinth"), TEXT("kiel") };
 	const double T0 = FPlatformTime::Seconds();
 	bLoaded = LoadData();
+	if (bLoaded)
+	{
+		LoadSubHome();
+	}
 	UE_LOG(LogVoyage, Log, TEXT("Voyage data %s: %d nodes, %d edges, %d ports (%.0f ms)"), bLoaded ? TEXT("loaded") : TEXT("MISSING"),
 		Nodes.Num(), Edges.Num(), Ports.Num(), (FPlatformTime::Seconds() - T0) * 1000.0);
 	UtcNow = FDateTime::UtcNow();
@@ -269,12 +273,66 @@ bool UVoyageSubsystem::LoadData()
 		P.Rank = FCString::Atoi(*F[4]);
 		P.Node = FCString::Atoi(*F[5]);
 		P.SnapKm = FCString::Atof(*F[6]);
+		// Phase 20h: kind (8th column) naval = a naval port only, both = civilian and naval, empty = civilian
+		const FString Kind = F.Num() > 7 ? F[7].TrimStartAndEnd() : FString();
+		P.bNaval = Kind == TEXT("naval") || Kind == TEXT("both");
+		P.bCivil = Kind != TEXT("naval");
 		if (Nodes.IsValidIndex(P.Node))
 		{
 			Ports.Add(P);
 		}
 	}
 	return Nodes.Num() > 0 && Edges.Num() > 0 && Ports.Num() > 0;
+}
+
+void UVoyageSubsystem::LoadSubHome()
+{
+	SubHomePort = FindPort(TEXT("Yokosuka"));
+	SubAtPort = SubHomePort;
+	if (const USubHomeSaveGame* S = Cast<USubHomeSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("SubHome"), 0)))
+	{
+		const int32 H = FindPort(S->HomePort), A = FindPort(S->AtPort);
+		if (IsNavalPort(H))
+		{
+			SubHomePort = H;
+		}
+		SubAtPort = Ports.IsValidIndex(A) ? A : SubHomePort;
+	}
+}
+
+void UVoyageSubsystem::SaveSubHome() const
+{
+	if (USubHomeSaveGame* S = Cast<USubHomeSaveGame>(UGameplayStatics::CreateSaveGameObject(USubHomeSaveGame::StaticClass())))
+	{
+		S->HomePort = Ports.IsValidIndex(SubHomePort) ? Ports[SubHomePort].Name : FString();
+		S->AtPort = Ports.IsValidIndex(SubAtPort) ? Ports[SubAtPort].Name : FString();
+		UGameplayStatics::SaveGameToSlot(S, TEXT("SubHome"), 0);
+	}
+}
+
+bool UVoyageSubsystem::SetSubHome(int32 Port, bool bMoveThere)
+{
+	if (!IsNavalPort(Port))
+	{
+		return false;
+	}
+	SubHomePort = Port;
+	if (bMoveThere)
+	{
+		SubAtPort = Port;
+	}
+	SaveSubHome();
+	UE_LOG(LogVoyage, Log, TEXT("Sub home port: %s%s"), *Ports[Port].Name, bMoveThere ? TEXT(" (moved there)") : TEXT(""));
+	return true;
+}
+
+void UVoyageSubsystem::SetSubAtPort(int32 Port)
+{
+	if (Ports.IsValidIndex(Port))
+	{
+		SubAtPort = Port;
+		SaveSubHome();
+	}
 }
 
 int32 UVoyageSubsystem::FindPort(const FString& Name) const

@@ -422,6 +422,8 @@ void UShipKeyGuideComponent::ToggleWorldMap()
 	{
 		WorldMap->FocusOn(140.0, 30.0, 1.f);
 	}
+	// Phase 20h: the submarine's map (naval ports, the home port, voyages start where the boat lies)
+	WorldMap->SetSubMode(Submarine != nullptr);
 }
 
 void UShipKeyGuideComponent::SubWorldMap()
@@ -853,6 +855,10 @@ void UShipKeyGuideComponent::ToggleVessel()
 	SetShipHudVisible(false);
 	PC->Possess(Submarine);
 	Context.Reset();
+	if (VC)
+	{
+		VC->SubReady();   // Phase 20h: "lying at home port X", and the boats moored in a naval port
+	}
 }
 
 void UShipKeyGuideComponent::SetShipShown(bool bShown)

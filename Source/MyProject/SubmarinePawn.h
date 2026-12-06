@@ -71,6 +71,10 @@ public:
 	void SurfaceForHarbour();
 	/** the harbour's practice targets go with the harbour (hidden on the open sea) */
 	void SetHarbourShown(bool bShown);
+	/** Phase 20h: other (fictional) submarines lying along the quay of a naval port. Berth / Quay = the harbour's berth and
+	 *  QuayB (berth x, quay face y, quay half length; cm). bShow false removes them. */
+	void SetMooredBoats(bool bShow, const FVector& Berth, const FVector& Quay);
+	int32 NumMooredBoats() const { return MooredBoats.Num(); }
 	/** the voyage moved the boat (open-sea re-centring or arrival): weapons in flight, wrecks and the weapon camera move too */
 	void ShiftWithBoat(const FVector& Move, bool bTurned);
 
@@ -262,6 +266,7 @@ private:
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> TubeDoors;
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Hatches;
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> PracticeTargets;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> MooredBoats;
 	/** after a voyage teleport the chase camera's lag is switched off for a frame (no 2 km swoop) */
 	int32 SnapCameraFrames = 0;
 	TArray<TWeakObjectPtr<AActor>> Contacts;
