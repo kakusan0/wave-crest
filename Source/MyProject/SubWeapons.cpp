@@ -12,6 +12,12 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "TimerManager.h"
+#include "Components/AudioComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
+#include "UObject/StrongObjectPtr.h"
 #include "WaterBodyActor.h"
 #include "WaterBodyComponent.h"
 #include "WaterBodyTypes.h"
@@ -77,6 +83,76 @@ float SubWeapons::WaterZAt(const UObject* Ctx, const FVector& P)
 		}
 	}
 	return GWater.IsValid() ? float(GWater->GetComponentLocation().Z) : 0.f;
+}
+
+namespace
+{
+	USoundAttenuation* SubAttenuation()
+	{
+		// one shared attenuation for every submarine sound: full within 30 m, gone by 450 m, spatialised
+		static TStrongObjectPtr<USoundAttenuation> A;
+		if (!A.IsValid())
+		{
+			A.Reset(NewObject<USoundAttenuation>(GetTransientPackage(), TEXT("SubSoundAttenuation")));
+			FSoundAttenuationSettings& S = A->Attenuation;
+			S.bAttenuate = true;
+			S.bSpatialize = true;
+			S.AttenuationShape = EAttenuationShape::Sphere;
+			S.AttenuationShapeExtents = FVector(3000.f, 0.f, 0.f);
+			S.FalloffDistance = 42000.f;
+			S.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+			S.bAttenuateWithLPF = true;   // far sounds lose their top
+			S.LPFRadiusMin = 6000.f;
+			S.LPFRadiusMax = 40000.f;
+			S.LPFFrequencyAtMin = 20000.f;
+			S.LPFFrequencyAtMax = 1500.f;
+		}
+		return A.Get();
+	}
+}
+
+void SubWeapons::MuffleSound(UAudioComponent* Audio, float Volume)
+{
+	if (!Audio)
+	{
+		return;
+	}
+	const UWorld* World = Audio->GetWorld();
+	const APlayerCameraManager* Cam = World ? UGameplayStatics::GetPlayerCameraManager(World, 0) : nullptr;
+	const FVector Src = Audio->GetComponentLocation();
+	bool bCross = false;
+	if (Cam)
+	{
+		const FVector Ear = Cam->GetCameraLocation();
+		const bool bSrcUnder = Src.Z < SubWeapons::WaterZAt(Audio, Src) - 50.f;
+		const bool bEarUnder = Ear.Z < SubWeapons::WaterZAt(Audio, Ear);
+		bCross = bSrcUnder != bEarUnder;
+	}
+	// sound hardly crosses the sea surface: through it you hear a dull thud, not the hiss
+	Audio->SetLowPassFilterEnabled(bCross);
+	Audio->SetLowPassFilterFrequency(bCross ? 500.f : 20000.f);
+	Audio->SetVolumeMultiplier(Volume * (bCross ? 0.45f : 1.f));
+}
+
+UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, USceneComponent* AttachTo)
+{
+	UWorld* World = Ctx ? Ctx->GetWorld() : nullptr;
+	if (!World || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return nullptr;
+	}
+	USoundBase* Sound = LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/Audio/Sub/%s.%s"), Name, Name));
+	if (!Sound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("SubSound: missing %s"), Name);
+		return nullptr;
+	}
+	UAudioComponent* A = AttachTo
+		? UGameplayStatics::SpawnSoundAttached(Sound, AttachTo, NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, false, Volume, 1.f, 0.f, SubAttenuation(), nullptr, true)
+		: UGameplayStatics::SpawnSoundAtLocation(World, Sound, At, FRotator::ZeroRotator, Volume, 1.f, 0.f, SubAttenuation(), nullptr, true);
+	MuffleSound(A, Volume);
+	UE_LOG(LogTemp, Log, TEXT("SubSound: %s%s"), Name, A ? TEXT("") : TEXT(" (not played)"));
+	return A;
 }
 
 void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
@@ -515,6 +591,16 @@ void ASubWeaponActor::TickTorpedo(float Dt)
 		}
 	}
 	UpdateTrail();
+	if (!RunSound && Age > 0.6f)
+	{
+		RunSound = SubWeapons::PlaySound(this, TEXT("SW_Sub_TorpedoRun"), N, 0.55f, Mesh);
+	}
+	if (RunSound)
+	{
+		// the pump-jet spins up with the torpedo's speed
+		RunSound->SetPitchMultiplier(FMath::GetMappedRangeValueClamped(FVector2f(600.f, TorpedoKn * KnCms), FVector2f(0.6f, 1.1f), SpeedCms));
+		SubWeapons::MuffleSound(RunSound, 0.55f);
+	}
 	FoamTimer -= Dt;
 	if (FoamTimer <= 0.f)
 	{

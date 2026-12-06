@@ -7,6 +7,7 @@
 #include "SubmarinePawn.generated.h"
 
 class UCameraComponent;
+class UPointLightComponent;
 class USpringArmComponent;
 class UStaticMeshComponent;
 class UInputAction;
@@ -77,6 +78,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<USpringArmComponent> Arm;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UCameraComponent> ChaseCam;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UCameraComponent> SailCam;
+	/** Film fill light for the dark sea: a soft moonlight-coloured light some 30 m above the boat, on only while a camera
+	 *  of the boat is under the sea and the light from the surface is weak, so the hull's back and shoulders still read. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UPointLightComponent> NightFill;
+	/** Brightest the fill light gets (candela), in a moonless night. Sub.NightFill scales it (0 = off). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine") float NightFillCandela = 30000.f;
 
 	/** Height of the hull axis below the water surface when surfaced (cm): the deck stays about 2.4 m above the water. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine") float SurfacedAxisDepthCm = 300.f;
@@ -104,6 +110,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 TorpedoStock = 16;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 MissilesLeft = 12;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|Weapons") int32 DecoysLeft = 8;
+	/** Ammunition never runs out (user's decision, 12-06): torpedoes, missiles and decoys are not counted down. The tubes
+	 *  still take TubeReloadS to reload, and the twelve VLS hatches are used in turn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Weapons") bool bUnlimitedAmmo = true;
+	int32 MissileShots = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Weapons") float TubeReloadS = 20.f;
 	/** Passive sonar range (km): bow + flank arrays, and the towed array below 12 kn. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Submarine|Sensors") float PassiveRangeKm = 15.f;
@@ -130,6 +140,12 @@ private:
 	/** depth of the sea floor below mean sea level (m) at P; a large number where there is none */
 	float FloorDepthM(const FVector& P, float SeaZ) const;
 	void TraceForTest(float Dt);
+	bool TestLookPitch(float& OutPitch) const;
+	void UpdateNightFill(bool bUnder);
+	float NightDark = 0.f;
+	/** Rain and snow do not fall under the sea: the weather's NS_Rain / NS_Snow are hidden while a boat camera is under. */
+	void HideWeatherUnderwater(bool bUnder);
+	bool bWeatherHidden = false;   // 0 = daylight under the sea .. 1 = a moonless night (set by UpdateNightFill)
 	float TraceTimer = 0.f;
 	/** underwater post-process on the boat's own cameras (chase / sail) when they are below the surface */
 	void UpdateBoatUnderwater();
@@ -195,6 +211,14 @@ private:
 	void LaunchFromTube(int32 Tube, ESubWeapon Kind);
 	int32 PendingTube = INDEX_NONE;
 	float PendingT = 0.f;
+	/** The firing drill of a tube (FireFromTube): 0 flood, 1 equalise, 2 open the muzzle door, then fire.
+	 *  Each step plays its sound at the tube; PendingT counts down to the next step. */
+	int32 PendingStage = 0;
+	void AdvanceTubeDrill();
+	/** after the shot: the muzzle door shuts and the tube drains (counts down per tube) */
+	float DrainT[4] = { 0.f, 0.f, 0.f, 0.f };
+	/** tube sounds play at the muzzle door */
+	FVector TubeDoorWorld(int32 Tube) const;
 	ESubWeapon PendingKind = ESubWeapon::Torpedo;
 	TWeakObjectPtr<AActor> PendingTarget;
 	/** door shot / torpedo run under the sea, rising out of the water near the target */

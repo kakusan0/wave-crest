@@ -7,7 +7,8 @@ distance from the camera (a Custom HLSL node does the work):
   surface pixel (the ray goes up and the pixel lies at or above the sea surface SurfaceZ):
       the underside of the surface. Inside Snell's window (within ~48.6 deg of straight up) the bright sky light,
       outside it total internal reflection of the deep water. The rendered surface itself is not used (seen from below it
-      came out white). Water path = distance to the surface plane.
+      came out white). Water path = distance to the surface plane. The window shows SurfaceLum (the light at the surface)
+      and its fog runs WindowReach times further than the sideways fog: light from straight above carries much further.
   under-water pixel:
       SceneColor * exp(-(d + pixel depth) * Absorb)   red goes first, then green: things turn blue-green with distance
                                                        and with depth (the sunlight came down through the water too)
@@ -90,7 +91,10 @@ if (surf)
     // Snell's window: straight up is the bright sky light, past ~48.6 deg from vertical the surface reflects the deep water
     float win = smoothstep(0.60, 0.74, vz);
     float edge = smoothstep(0.58, 0.66, vz) * (1.0 - smoothstep(0.66, 0.74, vz));
-    float3 sky = SkyCol * max(Lum * WinScale * Eye, Floor * 5.0) * (0.75 + 0.25 * saturate(vz));
+    // the window shows the light at the surface (SurfLum, not dimmed by the camera's depth: the water path does that below)
+    // WinScale = how many times brighter than the in-scattered light at the surface (relative, so a dull overcast day or
+    // the floor the C++ keeps for the night still shows the window)
+    float3 sky = SkyCol * max(SurfLum * Scale * Eye, Floor) * WinScale * (0.75 + 0.25 * saturate(vz));
     float3 tir = WaterCol * litw * 0.45;
     // a little of the rendered ripples (luminance only, clamped) so the underside is not a flat sheet
     float rip = saturate(dot(sc, float3(0.3, 0.5, 0.2)) / (dot(sc, float3(0.3, 0.5, 0.2)) + 4.0));
@@ -104,7 +108,8 @@ else
     px = sc * exp(-(d + pd) * Absorb) * exp(-pd / LightFall);
     path = d;
 }
-float fog = 1.0 - exp(-path / FogCm);
+// light coming straight down carries much further than the sideways view (the window is still a bright disc at ~100 m)
+float fog = 1.0 - exp(-path / (surf ? FogCm * WinReach : FogCm));
 return lerp(px, water, fog);
 """
 
@@ -130,7 +135,9 @@ col = vparam("WaterColor", (0.05, 0.32, 0.36, 1.0), -1500, 950)
 col3 = mask(col, -1300, 950, r=True, g=True, b=True)
 sky = vparam("SkyColor", (0.55, 0.85, 0.95, 1.0), -1500, 1050)
 sky3 = mask(sky, -1300, 1050, r=True, g=True, b=True)
-winscale = sparam("WindowScale", 0.12, -1500, 1150)
+winscale = sparam("WindowScale", 6.0, -1500, 1150)
+surflum = sparam("SurfaceLum", 60000.0, -1700, 1150)
+winreach = sparam("WindowReach", 2.5, -1700, 1250)
 surfz = sparam("SurfaceZ", 0.0, -1500, 1250)
 hgt = node(unreal.MaterialExpressionSubtract, -1300, 1250)
 con(surfz, "", hgt, "A")
@@ -144,14 +151,15 @@ c.set_editor_property("code", HLSL)
 c.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 c.set_editor_property("description", "Underwater")
 names = ["Scene", "R", "H", "V", "Absorb", "FogCm", "Lum", "Scale", "WaterCol", "SkyCol", "WinScale",
-         "LightFall", "Eye", "Floor"]
+         "LightFall", "Eye", "Floor", "SurfLum", "WinReach"]
 inputs = []
 for n in names:
     ci = unreal.CustomInput()
     ci.set_editor_property("input_name", n)
     inputs.append(ci)
 c.set_editor_property("inputs", inputs)
-for n, src in zip(names, [srgb, sub, hgt, vdir, absorb3, fogcm, lum, scale, col3, sky3, winscale, fall, eye, floor]):
+for n, src in zip(names, [srgb, sub, hgt, vdir, absorb3, fogcm, lum, scale, col3, sky3, winscale, fall, eye, floor,
+                         surflum, winreach]):
     con(src, "", c, n)
 
 MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)

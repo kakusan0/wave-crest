@@ -8,6 +8,8 @@ class UStaticMeshComponent;
 class UStaticMesh;
 class UNiagaraComponent;
 class UPointLightComponent;
+class UAudioComponent;
+class USceneComponent;
 
 /** Phase 20e: weapons of the fictional submarine SSN-01 (all names and shapes are fictional). */
 UENUM(BlueprintType)
@@ -42,6 +44,12 @@ namespace SubWeapons
 	void FoamPatch(UWorld* World, const FVector& Center, float RadiusCm, float Strength, int32 Count);
 	/** A short point light (explosion flash) that fades out over DecayS. */
 	void SpawnFlash(UWorld* World, const FVector& At, const FLinearColor& Color, float PeakCandela, float RadiusCm, float DecayS);
+
+	/** Plays one of the submarine's sounds (/Game/CruiseShip/Audio/Sub/<Name>, p20_sub_sounds.py) at a world point, or
+	 *  attached to AttachTo. Heard fully within 30 m, gone by 450 m. Null when the sound is missing. */
+	UAudioComponent* PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume = 1.f, USceneComponent* AttachTo = nullptr);
+	/** Sound crossing the sea surface (source under water, listener above it or the other way) is muffled: low-pass and quieter. */
+	void MuffleSound(UAudioComponent* Audio, float Volume);
 }
 
 /** A point light that fades out (explosion flash) or flickers (a fire); destroys itself at the end. */
@@ -103,6 +111,8 @@ private:
 	/** Missile: booster flame + smoke trail. Spawned in the world (not attached) so the smoke stays after the hit. */
 	UPROPERTY(Transient) TObjectPtr<UNiagaraComponent> Trail;
 	UPROPERTY(Transient) TObjectPtr<UPointLightComponent> Glow;
+	/** torpedo: the running pump-jet (a loop that rises in pitch with speed) */
+	UPROPERTY(Transient) TObjectPtr<UAudioComponent> RunSound;
 	FVector Heading = FVector::ForwardVector;
 	FVector LastFoam = FVector::ZeroVector;
 	float Age = 0.f;

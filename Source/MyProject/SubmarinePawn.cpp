@@ -13,6 +13,7 @@
 #include "Camera/CameraActor.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/UObjectIterator.h"
 #include "HAL/IConsoleManager.h"
@@ -166,6 +167,15 @@ ASubmarinePawn::ASubmarinePawn()
 	SailCam->SetRelativeLocation(SailTopEye);
 	SailCam->SetFieldOfView(80.f);
 	SailCam->SetAutoActivate(false);
+	NightFill = CreateDefaultSubobject<UPointLightComponent>(TEXT("NightFill"));
+	NightFill->SetupAttachment(RootComponent);
+	NightFill->SetUsingAbsoluteLocation(true);   // placed straight above the boat each frame (not swung by the pitch)
+	NightFill->SetIntensityUnits(ELightUnits::Candelas);
+	NightFill->SetIntensity(0.f);
+	NightFill->SetAttenuationRadius(9000.f);
+	NightFill->SetLightColor(FLinearColor(0.55f, 0.75f, 1.f));
+	NightFill->SetCastShadows(false);
+	NightFill->SetVisibility(false);
 }
 
 void ASubmarinePawn::BeginPlay()
@@ -454,6 +464,11 @@ void ASubmarinePawn::AnimateParts(float Dt)
 			Eye.Z = WaterZAt(Eye) + 150.f;
 			SailCam->SetWorldLocation(Eye);
 		}
+		float ForcedPitch = 0.f;
+		if (TestLookPitch(ForcedPitch))
+		{
+			LookPitch = ForcedPitch;
+		}
 		SailCam->SetWorldRotation(FRotator(LookPitch, HeadingDeg + LookYaw, 0.f));
 	}
 	if (SailPlanes)
@@ -485,7 +500,9 @@ void ASubmarinePawn::UpdateHud()
 	// weapons and sonar
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
-	FString W = FString::Printf(TEXT("\n発射管 %d/4 装填（予備 %d）  垂直発射 %d  デコイ %d"), Loaded, TorpedoStock, MissilesLeft, DecoysLeft);
+	FString W = bUnlimitedAmmo
+		? FString::Printf(TEXT("\n発射管 %d/4 装填  弾数：無制限（魚雷・ミサイル・デコイ）"), Loaded)
+		: FString::Printf(TEXT("\n発射管 %d/4 装填（予備 %d）  垂直発射 %d  デコイ %d"), Loaded, TorpedoStock, MissilesLeft, DecoysLeft);
 	if (const UVoyageTrafficSubsystem* Traffic = UVoyageTrafficSubsystem::Get(this); Traffic && Traffic->NumSunk() > 0)
 	{
 		W += FString::Printf(TEXT("  撃沈 %d 隻"), Traffic->NumSunk());
@@ -532,9 +549,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	UpdateWeapons(Dt);
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
 	{
-		const int32 T = PendingTube;
-		PendingTube = INDEX_NONE;
-		LaunchFromTube(T, PendingKind);
+		AdvanceTubeDrill();
 	}
 	TraceForTest(DeltaSeconds);
 	UpdateFollowCam(DeltaSeconds);
@@ -736,6 +751,24 @@ void ASubmarinePawn::TraceForTest(float Dt)
 	}
 	UE_LOG(LogTemp, Log, TEXT("SubTrace: at (%.0f, %.0f) m  from origin %.0f m  hdg %.0f  %.1f kn  depth %.0f m  contacts %d (selected %s)  weapons %d%s"),
 		P.X / 100.f, P.Y / 100.f, FVector2D(P.X, P.Y).Size() / 100.f, FRotator::NormalizeAxis(GetActorRotation().Yaw), SpeedKn(), DepthM, Contacts.Num(), *GetNameSafe(Selected.Get()), NumWeapons, *Weapons);
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarSubLookPitch(TEXT("Sub.LookPitch"), -999.f,
+		TEXT("Test: hold the camera at this pitch (degrees; up is positive). Sail view: the view itself; chase view: the arm, so "
+			"positive puts the camera under the boat looking up at it and the surface (Snell's window). -999 = off. Exe: -SubLookPitch=<deg>."));
+}
+
+bool ASubmarinePawn::TestLookPitch(float& OutPitch) const
+{
+	float P = CVarSubLookPitch.GetValueOnGameThread();
+	if (P <= -900.f && !FParse::Value(FCommandLine::Get(), TEXT("SubLookPitch="), P))
+	{
+		return false;
+	}
+	OutPitch = FMath::Clamp(P, -85.f, 85.f);
+	return true;
 }
 
 float ASubmarinePawn::WatchMeters() const
@@ -1163,6 +1196,8 @@ void ASubmarinePawn::UpdateBoatUnderwater()
 	{
 		SetUnderwaterParams(UnderEye);
 	}
+	UpdateNightFill(bAny);
+	HideWeatherUnderwater(bAny);
 	if (bAny != bBoatUnderLogged)
 	{
 		bBoatUnderLogged = bAny;
@@ -1184,9 +1219,63 @@ void ASubmarinePawn::SetUnderwaterExposure(FPostProcessSettings& PP, bool bUnder
 	{
 		const float EyeDepthM = FMath::Max(WaterZAt(Eye) - float(Eye.Z), 0.f) / 100.f;
 		PP.AutoExposureMinBrightness = -4.f;
-		PP.AutoExposureBias = -0.3f - FMath::Clamp(EyeDepthM / 60.f, 0.f, 2.7f);
+		// and the night: auto exposure alone would lift the dark water to the daytime grey, so take the exposure down with
+		// the light at the surface (about 300 lux on an overcast day is the reference; a moonless night: -Sub.NightEV, still readable on film)
+		static IConsoleVariable* NightMax = IConsoleManager::Get().FindConsoleVariable(TEXT("Sub.NightEV"));
+		const float NightEV = FMath::Clamp(FMath::Log2((WaterLightLux() + 0.3f) / 300.f), -8.f, 0.f) / 8.f * (NightMax ? NightMax->GetFloat() : 1.5f);
+		PP.AutoExposureBias = -0.3f - FMath::Clamp(EyeDepthM / 60.f, 0.f, 2.7f) + NightEV;
 		PP.AutoExposureSpeedUp = 4.f;
 		PP.AutoExposureSpeedDown = 4.f;
+	}
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarSubNightEV(TEXT("Sub.NightEV"), 1.5f,
+		TEXT("How far (EV) the underwater exposure comes down in a moonless night (the hull should still stand out against the water)."));
+	TAutoConsoleVariable<float> CVarSubNightFill(TEXT("Sub.NightFill"), 1.f,
+		TEXT("Scale of the film fill light above the boat in the dark sea (0 = off)."));
+}
+
+void ASubmarinePawn::HideWeatherUnderwater(bool bUnder)
+{
+	if (!bUnder && !bWeatherHidden)
+	{
+		return;
+	}
+	// every frame while under: the weather blueprint may switch its rain back on when the weather changes
+	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+	{
+		UNiagaraComponent* C = *It;
+		if (C->GetWorld() != GetWorld() || !C->GetAsset())
+		{
+			continue;
+		}
+		const FString Name = C->GetAsset()->GetName();
+		if (Name == TEXT("NS_Rain") || Name == TEXT("NS_Snow"))
+		{
+			C->SetHiddenInGame(bUnder);
+		}
+	}
+	bWeatherHidden = bUnder;
+}
+
+void ASubmarinePawn::UpdateNightFill(bool bUnder)
+{
+	if (!NightFill)
+	{
+		return;
+	}
+	// how dark it is: full at moonlight or less, gone by an overcast day (~300 lux at the surface)
+	const float Lux = bUnder ? WaterLightLux() : 1e6f;
+	const float Dark = FMath::Clamp(1.f - FMath::Log2((Lux + 1.f) / 2.f) / FMath::Log2(150.f), 0.f, 1.f);
+	NightDark = bUnder ? Dark : 0.f;
+	const float Cd = NightFillCandela * Dark * FMath::Max(CVarSubNightFill.GetValueOnGameThread(), 0.f);
+	NightFill->SetVisibility(Cd > 1.f);
+	if (Cd > 1.f)
+	{
+		NightFill->SetWorldLocation(GetActorLocation() + FVector(0.f, 0.f, 3000.f));
+		NightFill->SetIntensity(Cd);
 	}
 }
 
@@ -1203,6 +1292,7 @@ void ASubmarinePawn::SetUnderwaterParams(const FVector& Eye)
 	const float Lux = WaterLightLux();
 	UnderwaterMID->SetScalarParameterValue(TEXT("WaterLum"), Lux * Light);
 	UnderwaterMID->SetScalarParameterValue(TEXT("SurfaceZ"), Surf);
+	UnderwaterMID->SetScalarParameterValue(TEXT("SurfaceLum"), Lux);   // Snell's window: the light at the surface itself
 	// the least brightness of the water on screen (pre-exposed units), so the night water is not pure black
 	const float DayFrac = FMath::Clamp(Lux / 2000.f, 0.15f, 1.f);
 	UnderwaterMID->SetScalarParameterValue(TEXT("DisplayFloor"), 0.02f * DayFrac * (0.2f + 0.8f * Light));
@@ -1221,7 +1311,8 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 	}
 	// dived: the chase camera comes in close and low and follows the boat under the sea (only ~35 m can be seen there)
 	const float Dived = FMath::Clamp((DepthM - SubmarineMath::SubmergedFromM) / 12.f, 0.f, 1.f);
-	const float ArmLen = FMath::Lerp(ChaseArmLength, 5500.f, Dived);
+	// in the dark sea the camera comes closer still (35 m): from 55 m the hull is mostly lost in the water
+	const float ArmLen = FMath::Lerp(ChaseArmLength, FMath::Lerp(5500.f, 3500.f, NightDark), Dived);
 	if (bOrbitHeld && !bSailView)
 	{
 		// development aid (no real mouse in the tests): DeckCam.Spin turns the held orbit too
@@ -1237,6 +1328,11 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		const float A = 1.f - FMath::Exp(-3.f * Dt);
 		OrbitYaw = FRotator::NormalizeAxis(OrbitYaw - FRotator::NormalizeAxis(OrbitYaw) * A);
 		OrbitPitch += (FMath::Lerp(-12.f, -6.f, Dived) - OrbitPitch) * A;
+	}
+	float ForcedPitch = 0.f;
+	if (TestLookPitch(ForcedPitch))
+	{
+		OrbitPitch = ForcedPitch;   // test: positive = the camera under the boat looking up at it and the surface
 	}
 	Arm->SetRelativeRotation(FRotator(OrbitPitch, OrbitYaw, 0.f));
 
@@ -1413,7 +1509,22 @@ void ASubmarinePawn::UpdateWeapons(float Dt)
 	{
 		if (TubeReload[K] > 0.f)
 		{
+			const float Was = TubeReload[K];
 			TubeReload[K] = FMath::Max(0.f, TubeReload[K] - Dt);
+			if (Was > 3.f && TubeReload[K] <= 3.f)
+			{
+				// the next weapon rolls in from the rack and the breech door latches
+				SubWeapons::PlaySound(this, TEXT("SW_Sub_TubeReload"), TubeDoorWorld(K), 0.7f);
+			}
+			else if (TubeReload[K] <= 0.f && PendingTube == INDEX_NONE)
+			{
+				Say(FString::Printf(TEXT("%d 番管 装填よし"), K + 1));
+			}
+		}
+		if (DrainT[K] > 0.f && (DrainT[K] -= Dt) <= 0.f)
+		{
+			DrainT[K] = 0.f;
+			SubWeapons::PlaySound(this, TEXT("SW_Sub_TubeDrain"), TubeDoorWorld(K), 0.8f);
 		}
 		DoorOpen[K] = FMath::Max(0.f, DoorOpen[K] - Dt);
 		if (TubeDoors.IsValidIndex(K) && TubeDoors[K])
@@ -1446,7 +1557,7 @@ void ASubmarinePawn::FireFromTube(ESubWeapon Kind)
 	int32 Tube = INDEX_NONE;
 	for (int32 K = 0; K < 4; ++K)
 	{
-		if (TubeReload[K] <= 0.f)
+		if (TubeReload[K] <= 0.f && DrainT[K] <= 0.f)
 		{
 			Tube = K;
 			break;
@@ -1463,15 +1574,11 @@ void ASubmarinePawn::FireFromTube(ESubWeapon Kind)
 		return;
 	}
 	const FTransform HullXf = Hull->GetComponentTransform();
-	const FVector DoorW = HullXf.TransformPosition(TubeDoorsAt[Tube]);
+	const FVector DoorW = TubeDoorWorld(Tube);
 	const bool bCam = Kind == ESubWeapon::Torpedo && (bWeaponCam || WatchMeters() > 0.f);
 	if (bCam && DoorW.Z < WaterZAt(DoorW) - 50.f && EnsureWatchCam(DoorW))
 	{
 		// weapon camera: under the sea off the bow, watch the outer door slide open, then the torpedo swims out
-		PendingTube = Tube;
-		PendingKind = Kind;
-		PendingT = 2.2f;
-		DoorOpen[Tube] = 5.f;
 		const float Side = TubeDoorsAt[Tube].Y > 0.f ? 1.f : -1.f;
 		FVector Eye = DoorW + HullXf.GetUnitAxis(EAxis::Y) * Side * 900.f + HullXf.GetUnitAxis(EAxis::X) * 1300.f;
 		Eye.Z = FMath::Min(DoorW.Z - 60.f, WaterZAt(Eye) - 200.f);
@@ -1484,21 +1591,70 @@ void ASubmarinePawn::FireFromTube(ESubWeapon Kind)
 		{
 			PC->SetViewTargetWithBlend(WatchCam, 0.f);
 		}
-		Say(FString::Printf(TEXT("%d 番管 注水・前扉開放"), Tube + 1));
 	}
-	else
+	// the firing drill (Wikipedia "Torpedo tube"; US patent 5,208,422): flood the tube from the WRT tank while the
+	// vent lets the air out, equalise with the sea, open the muzzle door, then the water ram throws the weapon out.
+	// Shortened to about 4 s for the game; each step has its sound (p20_sub_sounds.py).
+	PendingTube = Tube;
+	PendingKind = Kind;
+	PendingStage = 0;
+	AdvanceTubeDrill();
+}
+
+FVector ASubmarinePawn::TubeDoorWorld(int32 Tube) const
+{
+	return Hull->GetComponentTransform().TransformPosition(TubeDoorsAt[FMath::Clamp(Tube, 0, 3)]);
+}
+
+void ASubmarinePawn::AdvanceTubeDrill()
+{
+	const int32 Tube = PendingTube;
+	if (Tube == INDEX_NONE)
 	{
-		DoorOpen[Tube] = 3.f;
-		LaunchFromTube(Tube, Kind);
+		return;
 	}
-	if (TorpedoStock > 0)
+	const FVector At = TubeDoorWorld(Tube);
+	switch (PendingStage++)
 	{
-		--TorpedoStock;
-		TubeReload[Tube] = TubeReloadS;
+	case 0:
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_TubeFlood"), At, 0.9f);
+		Say(FString::Printf(TEXT("%d 番管 注水"), Tube + 1));
+		PendingT = 1.8f;
+		break;
+	case 1:
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_TubeEqualize"), At, 0.8f);
+		Say(FString::Printf(TEXT("%d 番管 均圧よし"), Tube + 1));
+		PendingT = 0.6f;
+		break;
+	case 2:
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_MuzzleDoor"), At, 1.f);
+		Say(FString::Printf(TEXT("%d 番管 前扉開放"), Tube + 1));
+		DoorOpen[Tube] = 1000.f;   // stays open until the shot
+		PendingT = 1.9f;
+		break;
+	default:
+	{
+		PendingTube = INDEX_NONE;
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_TubeFire"), At, 1.f);
+		LaunchFromTube(Tube, PendingKind);
+		// the door shuts 2 s after the shot (the shutter takes ~1.2 s), then the tube drains
+		DoorOpen[Tube] = 2.f;
+		DrainT[Tube] = 3.1f;
+		if (bUnlimitedAmmo)
+		{
+			TubeReload[Tube] = TubeReloadS;
+		}
+		else if (TorpedoStock > 0)
+		{
+			--TorpedoStock;
+			TubeReload[Tube] = TubeReloadS;
+		}
+		else
+		{
+			TubeReload[Tube] = 1e9f;   // empty: refilled in port
+		}
+		break;
 	}
-	else
-	{
-		TubeReload[Tube] = 1e9f;   // empty: refilled in port
 	}
 }
 
@@ -1743,7 +1899,7 @@ void ASubmarinePawn::OnMine(const FInputActionValue&)
 
 void ASubmarinePawn::OnMissile(const FInputActionValue&)
 {
-	if (MissilesLeft <= 0)
+	if (!bUnlimitedAmmo && MissilesLeft <= 0)
 	{
 		Say(TEXT("垂直発射筒は空です（港で補充）"));
 		return;
@@ -1758,8 +1914,12 @@ void ASubmarinePawn::OnMissile(const FInputActionValue&)
 		Say(TEXT("垂直発射は浮上中か潜望鏡深度（30 m より浅い所）で（F で浅く）"));
 		return;
 	}
-	const int32 K = 12 - MissilesLeft;
-	--MissilesLeft;
+	const int32 K = bUnlimitedAmmo ? MissileShots % 12 : 12 - MissilesLeft;
+	++MissileShots;
+	if (!bUnlimitedAmmo)
+	{
+		--MissilesLeft;
+	}
 	HatchOpen[K] = 4.f;
 	const FVector C(2800.f + 230.f * (K / 2), (K % 2) ? -120.f : 120.f, 545.f);
 	const FVector At = Hull->GetComponentTransform().TransformPosition(C + FVector(0.f, 0.f, 300.f));
@@ -1790,12 +1950,15 @@ void ASubmarinePawn::OnMissile(const FInputActionValue&)
 
 void ASubmarinePawn::OnDecoy(const FInputActionValue&)
 {
-	if (DecoysLeft <= 0)
+	if (!bUnlimitedAmmo && DecoysLeft <= 0)
 	{
 		Say(TEXT("デコイは残っていません"));
 		return;
 	}
-	--DecoysLeft;
+	if (!bUnlimitedAmmo)
+	{
+		--DecoysLeft;
+	}
 	const FVector Back = -FRotator(0.f, HeadingDeg, 0.f).Vector();
 	const FVector At = Hull->GetComponentTransform().TransformPosition(FVector(-3800.f, 0.f, -200.f));
 	FActorSpawnParameters SP;
