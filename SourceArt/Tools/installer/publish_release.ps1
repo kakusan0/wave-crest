@@ -18,8 +18,12 @@ $remote = (git rev-parse origin/main).Trim()
 if ($head -ne $remote) { throw "HEAD $head is not origin/main $remote (commit and push first)" }
 $dirty = git status --porcelain --untracked-files=no
 if ($dirty) { throw "uncommitted changes:`n$dirty" }
-gh release view $tag --repo kakusan0/wave-crest 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) { throw "release $tag already exists (bump ProjectVersion)" }
+# (gh writes "release not found" to stderr; do not let that stop the script)
+$ErrorActionPreference = "Continue"
+gh release view $tag --repo kakusan0/wave-crest *> $null
+$exists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = "Stop"
+if ($exists) { throw "release $tag already exists (bump ProjectVersion)" }
 
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 $mb = [math]::Round((Get-Item $setup).Length / 1MB)
