@@ -16,6 +16,19 @@ and reloaded. Each step gets a sound:
   SW_Sub_TubeReload    the next weapon rolls in on the rack, the breech door latches            ~3.0 s
   SW_Sub_TorpedoRun    the running torpedo's pump-jet (a 2 s seamless loop)
 
+Missiles and hits (cold launch: a gas generator throws the missile out of the cell, the booster lights in the air; a
+solid booster roars and crackles, then a small turbofan cruises; an underwater blast is a deep thud and the roar of
+the water column falling back; a blast in the air is a sharp crack and a rolling rumble):
+
+  SW_Sub_VlsEject      the hatch thuds open, the gas generator's blast of steam and spray      ~3.0 s
+  SW_Sub_MissileIgnite the booster lights: a crack and the roar building                       ~3.0 s
+  SW_Sub_MissileBoost  the booster's roar and crackle (3 s seamless loop)
+  SW_Sub_MissileCruise the turbofan's whine and rush (2 s seamless loop)
+  SW_Sub_ExplosionWater a torpedo or mine under the keel: thud, column, the water raining back  ~9.0 s
+  SW_Sub_ExplosionAir  a missile hit: crack, boom, rolling rumble, debris splashing            ~7.0 s
+  SW_Sub_ShipBreak     the hull breaking and going down: groans, snaps, rushing water          ~8.0 s
+  SW_Sub_FireLoop      a burning ship: roar and crackle (3 s seamless loop)
+
 All are mono: the game plays them at the tube door in 3D and muffles them when the listener is above the water.
 """
 import os
@@ -228,6 +241,127 @@ def torpedo_run():
     return x / np.max(np.abs(x)) * 0.7                                       # no fades: it loops
 
 
+# ------------------------------------------------------------------------------------------------ missiles and hits
+def periodic_noise(sec, lo, hi, tilt=0.5):
+    """Noise that loops seamlessly (built in the spectrum of the loop length), falling off as f^-tilt."""
+    n = int(sec * SR)
+    fr = np.fft.rfftfreq(n, 1 / SR)
+    X = np.zeros(n // 2 + 1, complex)
+    sel = (fr > lo) & (fr < hi)
+    X[sel] = (rng.standard_normal(sel.sum()) + 1j * rng.standard_normal(sel.sum())) / (fr[sel] / lo) ** tilt
+    x = np.fft.irfft(X, n)
+    return x / np.max(np.abs(x))
+
+
+def crackle(sec, rate, gain=1.0, loop=False):
+    """Sharp random clicks (burning propellant, wood and paint in a fire)."""
+    n = int(sec * SR)
+    out = np.zeros(n)
+    k = rng.poisson(rate * sec)
+    for i in rng.integers(0, n, k):
+        m = int(rng.uniform(0.0005, 0.003) * SR)
+        c = rng.standard_normal(m) * np.exp(-np.arange(m) / (m * 0.3)) * rng.uniform(0.2, 1.0)
+        j = np.arange(i, i + m) % n if loop else np.arange(i, min(i + m, n))
+        out[j] += c[:len(j)]
+    return out * gain
+
+
+def loop_norm(x, peak=0.7):
+    x = x - x.mean()
+    return x / (np.max(np.abs(x)) + 1e-9) * peak
+
+
+def vls_eject():
+    S = 3.0
+    n = int(S * SR)
+    hatch = clank(S, 0.0, [55, 300, 720, 1500], 0.3, 0.8) + thump(S, 90, 50, 0.2, 0.0)
+    blast = band(noise(S), 80, 5000) * env(n, [(0, 0), (0.55, 0), (0.6, 1.3), (1.0, 0.8), (1.8, 0.25), (S, 0)])   # gas generator
+    thud = thump(S, 70, 35, 0.35, 0.58) * 1.6
+    hiss = band(noise(S), 2000, 10000) * env(n, [(0, 0), (0.6, 0), (0.7, 0.4), (2.6, 0.05), (S, 0)])               # steam
+    splash = band(noise(S), 300, 4000) * env(n, [(0, 0), (1.0, 0), (1.3, 0.35), (2.5, 0.08), (S, 0)]) * (0.5 + 0.5 * smooth_noise(S, 30))
+    return norm(hatch + blast + thud + hiss + splash, 0.9)
+
+
+def missile_ignite():
+    S = 3.0
+    n = int(S * SR)
+    crack = np.zeros(n)
+    crack[:int(0.004 * SR)] = rng.standard_normal(int(0.004 * SR)) * 3
+    crack = band(crack, 200, 12000) + thump(S, 120, 50, 0.15, 0.0)
+    roar = band(noise(S), 30, 3500) * env(n, [(0, 0), (0.05, 0.8), (0.6, 1.0), (S, 1.0)])
+    roar += band(noise(S), 20, 200) * env(n, [(0, 0), (0.1, 1.2), (S, 1.0)]) * 1.5
+    cr = crackle(S, 220, 0.8) * env(n, [(0, 0), (0.2, 1), (S, 1)])
+    x = crack + roar + cr
+    fade = int(0.3 * SR)
+    x[-fade:] *= np.linspace(1, 0.6, fade)   # hands over to the boost loop
+    return norm(x, 0.95)
+
+
+def missile_boost():
+    S = 3.0
+    x = periodic_noise(S, 25, 8000, 0.75) * 1.0 + periodic_noise(S, 20, 180, 0.2) * 0.8
+    x += crackle(S, 260, 0.9, loop=True)
+    return loop_norm(x, 0.75)
+
+
+def missile_cruise():
+    S = 2.0
+    t = t_of(S)
+    ph = 2 * np.pi * 2350.0 * t                                              # whole cycles over the loop
+    whine = (np.sin(ph) + 0.3 * np.sin(2 * ph)) * 0.15
+    x = periodic_noise(S, 80, 9000, 0.35) * 0.8 + whine
+    return loop_norm(x, 0.6)
+
+
+def explosion_water():
+    S = 9.0
+    n = int(S * SR)
+    thud = thump(S, 45, 22, 0.9, 0.0) * 2.0 + band(noise(S), 15, 120) * env(n, [(0, 0), (0.02, 1.8), (0.8, 0.4), (2.5, 0)])
+    slap = band(noise(S), 200, 3000) * env(n, [(0, 0), (0.08, 0), (0.1, 0.7), (0.5, 0.2), (1.0, 0)])      # the dome breaking
+    rise = band(noise(S), 60, 2500) * env(n, [(0, 0), (0.3, 0.2), (1.5, 0.8), (3.0, 0.6), (4.0, 0.2), (S, 0)])
+    fall = band(noise(S), 400, 9000) * env(n, [(0, 0), (2.5, 0), (3.5, 0.7), (5.5, 0.5), (8.0, 0.1), (S, 0)])   # water raining back
+    fall *= 0.6 + 0.4 * smooth_noise(S, 20)
+    drops = bubbles(S, lambda x: 0 if x < 3.0 else 160 * np.exp(-(x - 3.0) / 2.0), 400, 2500, 0.25)
+    return norm(thud + slap + rise + fall + drops, 0.95)
+
+
+def explosion_air():
+    S = 7.0
+    n = int(S * SR)
+    crack = np.zeros(n)
+    crack[:int(0.003 * SR)] = rng.standard_normal(int(0.003 * SR)) * 4
+    crack = band(crack, 100, 14000)
+    boom = thump(S, 70, 28, 0.7, 0.0) * 2.2 + band(noise(S), 20, 400) * env(n, [(0, 0), (0.01, 2.0), (0.4, 0.8), (1.5, 0.2), (S, 0)])
+    rumble = band(noise(S), 20, 150) * env(n, [(0, 0), (0.3, 0.9), (2.0, 0.6), (5.0, 0.2), (S, 0)]) * (0.6 + 0.4 * smooth_noise(S, 4)) * 1.6
+    fireball = band(noise(S), 100, 3000) * env(n, [(0, 0), (0.05, 0.6), (1.2, 0.3), (3.0, 0.05), (S, 0)])
+    debris = sum(band(noise(S), 300, 5000) * env(n, [(0, 0), (a, 0), (a + 0.01, g), (a + 0.25, 0), (S, 0)])
+                 for a, g in zip(rng.uniform(1.0, 4.5, 14), rng.uniform(0.05, 0.25, 14)))
+    return norm(crack + boom + rumble + fireball + debris, 0.95)
+
+
+def ship_break():
+    S = 8.0
+    n = int(S * SR)
+    t = t_of(S)
+    groan = np.zeros(n)
+    for f0, a, b in [(55, 0.2, 3.5), (82, 1.5, 5.5), (40, 3.5, 7.5)]:      # steel groaning: slow, wobbling low tones
+        f = f0 * (1 + 0.25 * smooth_noise(S, 1.5)) * (1 + 0.1 * np.sin(2 * np.pi * 0.7 * t))
+        ph = 2 * np.pi * np.cumsum(f) / SR
+        groan += (np.sin(ph) + 0.6 * np.sin(2 * ph + 1) + 0.4 * np.sin(3.1 * ph)) * env(n, [(0, 0), (a, 0), (a + 0.6, 0.6), (b - 0.5, 0.5), (b, 0), (S, 0)])
+    groan = band(groan, 30, 900) * (0.5 + 0.5 * smooth_noise(S, 6))
+    snaps = sum(clank(S, a, [130, 470, 1100], 0.25, g) for a, g in zip([1.1, 2.4, 2.6, 4.2, 5.9], [1.0, 0.6, 0.8, 1.0, 0.5]))
+    rush = band(noise(S), 50, 1500) * env(n, [(0, 0), (1.0, 0.1), (3.0, 0.7), (6.5, 0.6), (S, 0)]) * (0.6 + 0.4 * smooth_noise(S, 10))
+    bub = bubbles(S, lambda x: 25 + 60 * (x > 3), 80, 500, 0.6)
+    return norm(groan * 1.2 + snaps + rush + bub, 0.9)
+
+
+def fire_loop():
+    S = 3.0
+    x = periodic_noise(S, 30, 4000, 0.7) * 1.0
+    x += crackle(S, 90, 2.0, loop=True) + crackle(S, 400, 0.5, loop=True)
+    return loop_norm(x, 0.7)
+
+
 if __name__ == "__main__":
     save("SW_Sub_TubeFlood", flood())
     save("SW_Sub_TubeEqualize", equalize())
@@ -236,3 +370,11 @@ if __name__ == "__main__":
     save("SW_Sub_TubeDrain", drain())
     save("SW_Sub_TubeReload", reload())
     save("SW_Sub_TorpedoRun", torpedo_run())
+    save("SW_Sub_VlsEject", vls_eject())
+    save("SW_Sub_MissileIgnite", missile_ignite())
+    save("SW_Sub_MissileBoost", missile_boost())
+    save("SW_Sub_MissileCruise", missile_cruise())
+    save("SW_Sub_ExplosionWater", explosion_water())
+    save("SW_Sub_ExplosionAir", explosion_air())
+    save("SW_Sub_ShipBreak", ship_break())
+    save("SW_Sub_FireLoop", fire_loop())

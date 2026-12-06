@@ -87,27 +87,30 @@ float SubWeapons::WaterZAt(const UObject* Ctx, const FVector& P)
 
 namespace
 {
-	USoundAttenuation* SubAttenuation()
+	USoundAttenuation* SubAttenuation(float RangeCm)
 	{
-		// one shared attenuation for every submarine sound: full within 30 m, gone by 450 m, spatialised
-		static TStrongObjectPtr<USoundAttenuation> A;
-		if (!A.IsValid())
+		// one attenuation per range (tube noises carry a few hundred metres, explosions kilometres), spatialised
+		static TMap<int32, TStrongObjectPtr<USoundAttenuation>> Cache;
+		const int32 Key = FMath::RoundToInt(RangeCm / 100.f);
+		if (TStrongObjectPtr<USoundAttenuation>* Found = Cache.Find(Key))
 		{
-			A.Reset(NewObject<USoundAttenuation>(GetTransientPackage(), TEXT("SubSoundAttenuation")));
-			FSoundAttenuationSettings& S = A->Attenuation;
-			S.bAttenuate = true;
-			S.bSpatialize = true;
-			S.AttenuationShape = EAttenuationShape::Sphere;
-			S.AttenuationShapeExtents = FVector(3000.f, 0.f, 0.f);
-			S.FalloffDistance = 42000.f;
-			S.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
-			S.bAttenuateWithLPF = true;   // far sounds lose their top
-			S.LPFRadiusMin = 6000.f;
-			S.LPFRadiusMax = 40000.f;
-			S.LPFFrequencyAtMin = 20000.f;
-			S.LPFFrequencyAtMax = 1500.f;
+			return Found->Get();
 		}
-		return A.Get();
+		USoundAttenuation* A = NewObject<USoundAttenuation>(GetTransientPackage());
+		FSoundAttenuationSettings& S = A->Attenuation;
+		S.bAttenuate = true;
+		S.bSpatialize = true;
+		S.AttenuationShape = EAttenuationShape::Sphere;
+		S.AttenuationShapeExtents = FVector(RangeCm * 0.07f, 0.f, 0.f);
+		S.FalloffDistance = RangeCm * 0.93f;
+		S.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+		S.bAttenuateWithLPF = true;   // far sounds lose their top
+		S.LPFRadiusMin = RangeCm * 0.13f;
+		S.LPFRadiusMax = RangeCm * 0.9f;
+		S.LPFFrequencyAtMin = 20000.f;
+		S.LPFFrequencyAtMax = 1500.f;
+		Cache.Add(Key, TStrongObjectPtr<USoundAttenuation>(A));
+		return A;
 	}
 }
 
@@ -134,7 +137,7 @@ void SubWeapons::MuffleSound(UAudioComponent* Audio, float Volume)
 	Audio->SetVolumeMultiplier(Volume * (bCross ? 0.45f : 1.f));
 }
 
-UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, USceneComponent* AttachTo)
+UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, USceneComponent* AttachTo, float RangeCm)
 {
 	UWorld* World = Ctx ? Ctx->GetWorld() : nullptr;
 	if (!World || World->GetNetMode() == NM_DedicatedServer)
@@ -148,11 +151,43 @@ UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FV
 		return nullptr;
 	}
 	UAudioComponent* A = AttachTo
-		? UGameplayStatics::SpawnSoundAttached(Sound, AttachTo, NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, false, Volume, 1.f, 0.f, SubAttenuation(), nullptr, true)
-		: UGameplayStatics::SpawnSoundAtLocation(World, Sound, At, FRotator::ZeroRotator, Volume, 1.f, 0.f, SubAttenuation(), nullptr, true);
+		? UGameplayStatics::SpawnSoundAttached(Sound, AttachTo, NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, false, Volume, 1.f, 0.f, SubAttenuation(RangeCm), nullptr, true)
+		: UGameplayStatics::SpawnSoundAtLocation(World, Sound, At, FRotator::ZeroRotator, Volume, 1.f, 0.f, SubAttenuation(RangeCm), nullptr, true);
 	MuffleSound(A, Volume);
 	UE_LOG(LogTemp, Log, TEXT("SubSound: %s%s"), Name, A ? TEXT("") : TEXT(" (not played)"));
 	return A;
+}
+
+void SubWeapons::PlaySoundFar(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, float RangeCm, float ExtraDelayS)
+{
+	UWorld* World = Ctx ? Ctx->GetWorld() : nullptr;
+	if (!World)
+	{
+		return;
+	}
+	float Delay = ExtraDelayS;
+	if (const APlayerCameraManager* Cam = UGameplayStatics::GetPlayerCameraManager(World, 0))
+	{
+		const FVector Ear = Cam->GetCameraLocation();
+		const bool bBothUnder = Ear.Z < WaterZAt(World, Ear) && At.Z < WaterZAt(World, At) - 50.f;
+		Delay += FMath::Min(FVector::Dist(Ear, At) / (bBothUnder ? 150000.f : 34300.f), 20.f);
+	}
+	if (Delay < 0.03f)
+	{
+		PlaySound(World, Name, At, Volume, nullptr, RangeCm);
+		return;
+	}
+	const FString N(Name);
+	TWeakObjectPtr<UWorld> WeakWorld(World);
+	FTimerHandle H;
+	World->GetTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([WeakWorld, N, At, Volume, RangeCm]()
+	{
+		if (UWorld* W = WeakWorld.Get())
+		{
+			PlaySound(W, *N, At, Volume, nullptr, RangeCm);
+		}
+	}), Delay, false);
+	UE_LOG(LogTemp, Log, TEXT("SubSound: %s in %.1f s"), Name, Delay);
 }
 
 void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
@@ -321,10 +356,12 @@ void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 		FVector P = Loc + Fwd * Along;
 		P.Z = WaterZAt(World, P);
 		SpawnWaterColumn(World, P, By == ESubWeapon::Mine ? 1.2f : 1.f);
+		PlaySoundFar(World, TEXT("SW_Sub_ExplosionWater"), P + FVector(0.f, 0.f, 100.f), 1.f, 900000.f);
 	}
 	else
 	{
 		SpawnFireball(World, At, 1.f);
+		PlaySoundFar(World, TEXT("SW_Sub_ExplosionAir"), At, 1.f, 1000000.f);
 	}
 	ASubTargetActor* Victim = Cast<ASubTargetActor>(Target);
 	if (AAIShipActor* S = Cast<AAIShipActor>(Target))
@@ -452,6 +489,7 @@ void ASubWeaponActor::Launch(ESubWeapon InKind, AActor* InTarget, const FVector&
 		// the gas generator throws the missile out of the cell in a cloud of steam; then the booster lights
 		// (cold launch: the booster lights only when the missile is clear of the boat, IgniteBooster)
 		SubWeapons::SpawnFx(World, TEXT("NS_SubLaunchSteam"), FVector(P.X, P.Y, Sea + 200.f), 1.f, 1.f, 1.f, 0.9f);
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_VlsEject"), P, 1.f, nullptr, 150000.f);
 	}
 	else if (Kind == ESubWeapon::Torpedo || Kind == ESubWeapon::Mine)
 	{
@@ -482,12 +520,21 @@ void ASubWeaponActor::IgniteBooster()
 	Glow->SetAttenuationRadius(20000.f);
 	Glow->SetCastShadows(false);
 	BoostLeft = 4.f;   // real boosters burn ~10 s; shortened to the short ranges of the game
+	// the booster lights with a crack, then roars (a loop that follows the missile until burnout)
+	SubWeapons::PlaySound(this, TEXT("SW_Sub_MissileIgnite"), GetActorLocation(), 1.f, Mesh, 400000.f);
+	BoostSound = SubWeapons::PlaySound(this, TEXT("SW_Sub_MissileBoost"), GetActorLocation(), 0.9f, Mesh, 400000.f);
 	UpdateTrail();
 }
 
 void ASubWeaponActor::BoosterBurnout()
 {
 	bBoosterDone = true;
+	if (BoostSound)
+	{
+		BoostSound->FadeOut(0.6f, 0.f);
+	}
+	// the small turbofan: a whine and a rush, heard only nearby
+	BoostSound = SubWeapons::PlaySound(this, TEXT("SW_Sub_MissileCruise"), GetActorLocation(), 0.6f, Mesh, 150000.f);
 	if (Trail)
 	{
 		Trail->Deactivate();   // the smoke already in the sky stays and drifts
@@ -548,10 +595,13 @@ void ASubWeaponActor::Detonate(AActor* Victim)
 		const FVector S(P.X, P.Y, SubWeapons::WaterZAt(this, P));
 		SubWeapons::SpawnFireball(GetWorld(), S + FVector(0.f, 0.f, 200.f), 0.6f);
 		SubWeapons::SpawnFx(GetWorld(), TEXT("NS_BowSpray"), S, 2.f, 6.f, 20.f, 0.5f);
+		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionAir"), S + FVector(0.f, 0.f, 200.f), 0.6f, 700000.f);
 	}
 	else
 	{
-		SubWeapons::SpawnWaterColumn(GetWorld(), FVector(P.X, P.Y, SubWeapons::WaterZAt(this, P)), 0.6f);
+		const FVector S(P.X, P.Y, SubWeapons::WaterZAt(this, P));
+		SubWeapons::SpawnWaterColumn(GetWorld(), S, 0.6f);
+		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), S + FVector(0.f, 0.f, 100.f), 0.6f, 600000.f);
 	}
 	Destroy();
 }
@@ -828,6 +878,9 @@ void ASubTargetActor::Sink(bool bBreak)
 	// broken in two: two copies of the hull pivot about midships in a V; the half of each copy that points down is
 	// under the water, so the bow and the stern are seen rising out of the sea on either side of the break
 	bBroken = true;
+	bGroaned = true;
+	// the keel breaks: steel groans and snaps, water rushes in (after the blast)
+	SubWeapons::PlaySoundFar(this, TEXT("SW_Sub_ShipBreak"), GetActorLocation(), 0.9f, 300000.f, 1.5f);
 	auto MakeHalf = [this](const TCHAR* Name)
 	{
 		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this, Name);
@@ -854,6 +907,10 @@ void ASubTargetActor::StartFire(const FVector& WorldAt)
 		return;
 	}
 	UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_SubShipFire.NS_SubShipFire"));
+	if (!FireSound)
+	{
+		FireSound = SubWeapons::PlaySound(this, TEXT("SW_Sub_FireLoop"), WorldAt, 0.8f, Mesh, 250000.f);
+	}
 	const FVector Loc = GetActorLocation();
 	const FVector Fwd = FRotator(0.f, Heading, 0.f).Vector();
 	const float Sea = SubWeapons::WaterZAt(this, Loc);
@@ -947,6 +1004,12 @@ void ASubTargetActor::Tick(float DeltaSeconds)
 	{
 		// burning: stays afloat for a while and lists, then settles by the stern and goes under
 		const float U = FMath::Max(SinkTime - 12.f, 0.f);
+		if (!bGroaned && U > 0.f)
+		{
+			// the burnt-out ship settles by the stern: the hull groans as it goes
+			bGroaned = true;
+			SubWeapons::PlaySoundFar(this, TEXT("SW_Sub_ShipBreak"), P, 0.7f, 300000.f);
+		}
 		Down = FMath::Min(SinkTime, 12.f) * 15.f + 4.5f * U * U;
 		P.Z = Sea - Down;
 		SetActorLocationAndRotation(P, FRotator(-FMath::Min(U * 0.6f, 16.f), Heading, FMath::Min(SinkTime * 0.9f, 28.f)));
@@ -963,6 +1026,10 @@ void ASubTargetActor::Tick(float DeltaSeconds)
 	{
 		// the sea puts the fires out; the smoke already in the air drifts away
 		bFiresOut = true;
+		if (FireSound)
+		{
+			FireSound->FadeOut(3.f, 0.f);
+		}
 		for (UNiagaraComponent* C : Fires)
 		{
 			if (C)

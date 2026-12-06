@@ -46,8 +46,12 @@ namespace SubWeapons
 	void SpawnFlash(UWorld* World, const FVector& At, const FLinearColor& Color, float PeakCandela, float RadiusCm, float DecayS);
 
 	/** Plays one of the submarine's sounds (/Game/CruiseShip/Audio/Sub/<Name>, p20_sub_sounds.py) at a world point, or
-	 *  attached to AttachTo. Heard fully within 30 m, gone by 450 m. Null when the sound is missing. */
-	UAudioComponent* PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume = 1.f, USceneComponent* AttachTo = nullptr);
+	 *  attached to AttachTo. Heard fully within 7% of RangeCm (default: 30 m), gone at RangeCm (450 m); far sounds lose
+	 *  their top. Null when the sound is missing. */
+	UAudioComponent* PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume = 1.f, USceneComponent* AttachTo = nullptr, float RangeCm = 45000.f);
+	/** A loud sound far away (explosions): arrives after the time sound takes to reach the camera (343 m/s in air,
+	 *  1500 m/s when both are under the sea; at most 20 s), plus ExtraDelayS. */
+	void PlaySoundFar(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, float RangeCm, float ExtraDelayS = 0.f);
 	/** Sound crossing the sea surface (source under water, listener above it or the other way) is muffled: low-pass and quieter. */
 	void MuffleSound(UAudioComponent* Audio, float Volume);
 }
@@ -113,6 +117,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UPointLightComponent> Glow;
 	/** torpedo: the running pump-jet (a loop that rises in pitch with speed) */
 	UPROPERTY(Transient) TObjectPtr<UAudioComponent> RunSound;
+	/** missile: the booster's roar, then the turbofan */
+	UPROPERTY(Transient) TObjectPtr<UAudioComponent> BoostSound;
 	FVector Heading = FVector::ForwardVector;
 	FVector LastFoam = FVector::ZeroVector;
 	float Age = 0.f;
@@ -151,6 +157,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> BowHalf;
 	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SternHalf;
 	UPROPERTY(Transient) TArray<TObjectPtr<UNiagaraComponent>> Fires;
+	/** the fire's roar and crackle while it burns */
+	UPROPERTY(Transient) TObjectPtr<UAudioComponent> FireSound;
+	bool bGroaned = false;
 	TWeakObjectPtr<ASubFlashActor> FireLight;
 	bool bSinking = false;
 	bool bBroken = false;

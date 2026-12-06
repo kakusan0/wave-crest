@@ -2,7 +2,7 @@
 
     UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_import_sounds.py -unattended -nosplash -nop4
 
-SourceArt/Audio/Submarine/*.wav -> /Game/CruiseShip/Audio/Sub/ (re-imports over the old ones). SW_Sub_TorpedoRun loops.
+SourceArt/Audio/Submarine/*.wav -> /Game/CruiseShip/Audio/Sub/ (re-imports over the old ones). The *Run, *Boost, *Cruise and *Loop sounds loop.
 """
 import glob
 import os
@@ -31,7 +31,7 @@ for t in tasks:
         unreal.log_error("P20SND missing " + name)
         fails += 1
         continue
-    w.set_editor_property("looping", name == "SW_Sub_TorpedoRun")
+    w.set_editor_property("looping", name in ("SW_Sub_TorpedoRun", "SW_Sub_MissileBoost", "SW_Sub_MissileCruise", "SW_Sub_FireLoop"))
     unreal.EditorAssetLibrary.save_loaded_asset(w)
     unreal.log("P20SND %s %.2f s" % (name, w.get_editor_property("duration")))
 unreal.log("P20SND done, %d failures" % fails)
