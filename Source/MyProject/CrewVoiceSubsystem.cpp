@@ -1,5 +1,6 @@
 ﻿#include "CrewVoiceSubsystem.h"
 #include "CrewMath.h"
+#include "CrewPaths.h"
 #include "AudioCaptureCore.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -135,6 +136,11 @@ void UCrewVoiceSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	TArray<FString> VoiceLines;
 	GConfig->GetArray(Sec, TEXT("Voice"), VoiceLines, GGameIni);
 	GConfig->GetString(Sec, TEXT("VoiceModels"), VoiceModelsDir, GGameIni);
+	// installer I-b: {CrewAI} / {Game} in the paths (CrewPaths.h)
+	WhisperExe = CrewPaths::Expand(WhisperExe);
+	WhisperModel = CrewPaths::Expand(WhisperModel);
+	AivisExe = CrewPaths::Expand(AivisExe);
+	VoiceModelsDir = CrewPaths::Expand(VoiceModelsDir);
 	for (const FString& L : VoiceLines)
 	{
 		// <role>:<voice name>:<pitch>:<speed>
@@ -186,6 +192,10 @@ FString UCrewVoiceSubsystem::StateText() const
 	if (!bEnabled)
 	{
 		return TEXT("声：切（-CrewVoice=off）");
+	}
+	if (!HasEars() && !FPaths::FileExists(AivisExe))
+	{
+		return FString::Printf(TEXT("声：%s"), CrewPaths::NoPackText());
 	}
 	return FString::Printf(TEXT("声：聞き取り %s・乗員の声 %s"), bEarsReady ? TEXT("よし") : TEXT("準備中"), CanSpeak() ? TEXT("よし") : TEXT("準備中"));
 }

@@ -1,4 +1,5 @@
 ﻿#include "CrewAISubsystem.h"
+#include "CrewPaths.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HttpModule.h"
@@ -34,6 +35,9 @@ void UCrewAISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	GConfig->GetInt(Sec, TEXT("Context"), Context, GGameIni);
 	GConfig->GetFloat(Sec, TEXT("TimeoutS"), TimeoutS, GGameIni);
 	GConfig->GetFloat(Sec, TEXT("CapFps"), CapFps, GGameIni);
+	// installer I-b: {CrewAI} / {Game} in the paths (CrewPaths.h)
+	ServerExe = CrewPaths::Expand(ServerExe);
+	ModelPath = CrewPaths::Expand(ModelPath);
 	FString Arg;
 	if (FParse::Value(FCommandLine::Get(), TEXT("-AICrew="), Arg) && Arg.Equals(TEXT("off"), ESearchCase::IgnoreCase))
 	{
@@ -68,10 +72,11 @@ void UCrewAISubsystem::Deinitialize()
 
 FString UCrewAISubsystem::FindServerExe() const
 {
-	if (!ServerExe.IsEmpty())
+	if (!ServerExe.IsEmpty() && FPaths::FileExists(ServerExe))
 	{
 		return ServerExe;
 	}
+	// not in the pack: one on PATH (a developer's own llama.cpp)
 	const FString Path = FPlatformMisc::GetEnvironmentVariable(TEXT("PATH"));
 	TArray<FString> Dirs;
 	Path.ParseIntoArray(Dirs, TEXT(";"), true);
@@ -110,14 +115,14 @@ void UCrewAISubsystem::EnsureStarted()
 		if (Exe.IsEmpty())
 		{
 			State = EState::Failed;
-			FailReason = TEXT("llama-server.exe が見つからない");
+			FailReason = CrewPaths::HasPack() ? TEXT("llama-server.exe が見つからない") : CrewPaths::NoPackText();
 			UE_LOG(LogTemp, Warning, TEXT("CrewAI: %s"), *StateText());
 			return;
 		}
 		if (ModelPath.IsEmpty() || !FPaths::FileExists(ModelPath))
 		{
 			State = EState::Failed;
-			FailReason = FString::Printf(TEXT("モデルがない：%s"), *ModelPath);
+			FailReason = CrewPaths::HasPack() ? FString::Printf(TEXT("モデルがない：%s"), *ModelPath) : FString(CrewPaths::NoPackText());
 			UE_LOG(LogTemp, Warning, TEXT("CrewAI: %s"), *StateText());
 			return;
 		}

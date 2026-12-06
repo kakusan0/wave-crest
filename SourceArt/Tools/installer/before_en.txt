@@ -1,0 +1,15 @@
+﻿Before installing WAVE CREST
+
+About the game
+- WAVE CREST is free. The cruise ship and the submarine are fictional; no real ships, companies or logos appear.
+- It needs Windows 10 / 11 (64-bit) and a DirectX 12 graphics card.
+
+Internet and privacy
+- The weather at sea comes from Open-Meteo (open-meteo.com). To get it, the game sends the in-game position of your ship (latitude and longitude) to Open-Meteo. Your name and information about your PC are not sent.
+- Weather data: Open-Meteo (CC BY 4.0). Sea routes: Eurostat SeaRoute (EUPL-1.2). Map and ports: Natural Earth.
+
+Saves
+- Saves and settings are kept in %LOCALAPPDATA%\WaveCrest. When you uninstall, you are asked whether to delete them.
+
+Software used
+- Made with Unreal Engine. Other licences are listed in NOTICES.txt in the install folder.

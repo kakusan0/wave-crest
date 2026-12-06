@@ -104,6 +104,12 @@ CrewAI\
 
 **I-0 の結果（12-06 夜、できた・未コミット）**：`WaveCrest.uproject`・`Source/WaveCrest.Target.cs`・`WaveCrestEditor.Target.cs`（モジュール `MyProject` とフォルダはそのまま）。`MyProject.cpp` の `FWaveCrestGameModule` が、パッケージ版の最初の起動で `%LOCALAPPDATA%\MyProject\Saved\SaveGames\*.sav` と `GameUserSettings.ini` を新しい場所に写す（新しい所にセーブが無いときだけ。古いのは残す）。アイコンは `SourceArt/Tools/installer/make_icon.py`（numpy で描く）→ `Build/Windows/Application.ico`、見本 `SourceArt/Previews/app_icon.png`。`DefaultGame.ini` に `CompanyName`・`CopyrightNotice`（「WAVE CREST Project」。後で変えられる）。スクリプト・資料の名前を 76 か所直した。確かめたこと（`i0_exetest.ps1`、`i0x_sheet.png`）：ビルド・パッケージ成功、`Packaged/Windows/WaveCrest.exe`、セーブ 2 つ（Route1・ShipLoadout）が写って前の天気のまま、港・F2・O が動く。気づいたこと：外側の `WaveCrest.exe`（UE の起動用 BootstrapPackagedGame）は、アイコンは新しいが、バージョン情報は Epic のまま（中の `WaveCrest-Win64-Shipping.exe` は「WAVE CREST」）。I-a でショートカットの先と署名の対象を決めるときに考える。
 
+**I-a・I-b の結果（12-06 夜、できた・未コミット）**：
+- Inno Setup 6.7.3 を winget で入れた（ユーザーの了承。`%LOCALAPPDATA%\Programs\Inno Setup 6\`）。台本 `SourceArt/Tools/installer/WaveCrest.iss`、作る `build_installer.ps1 [-Package]` → `Packaged/Installer/WAVE_CREST_Setup_<版>.exe`（約 375 MB）。ユーザーごと・管理者なし（`%LOCALAPPDATA%\Programs\WAVE CREST`）、日本語と英語、始める前の説明（`before_ja.txt`・`before_en.txt`：無料・架空・Open-Meteo に船の位置を送る・セーブの場所）、スタートメニュー（ゲーム・取扱説明書・アンインストール）とデスクトップ（任意）、VC++ ランタイムが無いときだけ入れる（UE の `vc_redist.x64.exe`、それだけ管理者の確認が出る）、アンインストールでセーブを消すか聞く（既定は残す）。署名は `/DSign` で（I-e）。
+- I-b：`CrewPaths.h`。設定のパスに `%CREWAI%`（パック）と `%INSTALLDIR%`。`{…}` は UE の設定の読み込みで括弧が消えたので `%…%` にした。パックの場所は `-CrewAIDir=` → `<ゲーム>\CrewAIDir.txt` → エディタだけ `DefaultEditor.ini` の `[CrewAI] PackDir`（`D:\CrewAIPack`、`make_dev_pack.ps1` で D: の物へのジャンクション）→ `<ゲーム>\CrewAI`。パックが無いと副長が「AI 乗員パックなし（インストーラで追加できます）」。
+- 確かめたこと：エディタ版で 3 つのサーバーが `D:/CrewAIPack` から起動・AI 準備よし（`g_i0b.log`）。`install_test.ps1`：静かに入れる 18 秒・30 ファイル 561 MB、スタートメニュー 3 つ、アンインストールの登録「WAVE CREST (WAVE CREST Project)」、入れたゲームが動く、Q でパックなしの案内、静かに消すとフォルダとスタートメニューが消えてセーブは残る（`inst_sheet.png`・`inst_wizard.png`）。
+- GitHub の Releases：ユーザーの指示「コミット・プッシュ時にインストーラを合わせて GitHub の Releases に公開したい」。`publish_release.ps1 -NotesFile <ノート>`（タグ `v<ProjectVersion>`、プッシュ済みか・版がまだ無いかを確かめ、SHA-256 をノートに書く）。リポジトリは公開なので Releases も公開。最初の版のために ProjectVersion を 0.14.0 にした。
+
 ## 9. 決めてほしいこと（1 は決まった）
 
 1. ~~誰に配るか~~ → **一般に公開**（12-06 夜）。

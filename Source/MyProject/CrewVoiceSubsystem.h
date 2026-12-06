@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "HAL/PlatformProcess.h"
+#include "Misc/Paths.h"
 #include "HAL/CriticalSection.h"
 #include "Containers/Ticker.h"
 #include "AudioCaptureCore.h"
@@ -37,6 +38,8 @@ public:
 	/** start both servers (or find them already running); harmless when they are up */
 	void EnsureStarted();
 	bool CanHear() const { return bEarsReady; }
+	/** the recogniser and its model are installed (installer I-b: they come with the AI crew pack) */
+	bool HasEars() const { return FPaths::FileExists(WhisperExe) && FPaths::FileExists(WhisperModel); }
 	bool CanSpeak() const { return bVoiceReady && Styles.Num() > 0; }
 	FString StateText() const;
 
