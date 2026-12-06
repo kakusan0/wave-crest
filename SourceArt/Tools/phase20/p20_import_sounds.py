@@ -1,6 +1,6 @@
 """Phase 20: import the synthesised torpedo-tube sounds (p20_sub_sounds.py) as SoundWaves.
 
-    UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_import_sounds.py -unattended -nosplash -nop4
+    UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_import_sounds.py -unattended -nosplash -nop4
 
 SourceArt/Audio/Submarine/*.wav -> /Game/CruiseShip/Audio/Sub/ (re-imports over the old ones). The *Run, *Boost, *Cruise and *Loop sounds loop.
 """

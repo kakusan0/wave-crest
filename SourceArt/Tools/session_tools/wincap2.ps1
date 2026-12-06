@@ -1,4 +1,4 @@
-﻿param([string]$Out, [string]$Keys = "", [string]$Proc = "MyProject-Win64-Shipping")
+﻿param([string]$Out, [string]$Keys = "", [string]$Proc = "WaveCrest-Win64-Shipping")
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;

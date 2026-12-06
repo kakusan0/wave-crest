@@ -1,7 +1,7 @@
 """Phase 20 look (film shots): the submarine hull master material and the fire / smoke particle materials.
 
 Run with the editor closed, after `blender -b --factory-startup --python SourceArt/Tools/build_sub_textures.py`:
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_look_materials.py -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_look_materials.py -unattended -nosplash -nop4
 
   /Game/CruiseShip/Meshes/Submarine/T_SubTile_N, T_SubTile_M, T_SubGrime   (textures)
   /Game/CruiseShip/Meshes/Submarine/M_SubHull      opaque, lit. Anechoic tiles (normal + seams + a few missing tiles

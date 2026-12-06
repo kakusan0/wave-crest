@@ -323,20 +323,20 @@ DataAsset の主な項目：WindDir（風が吹いてくる方角、北=0°・�
 - 詳しくは `Prompts/Phase16_RealVoyage.md`・`Prompts/Phase17_VoyagePolish.md`・`Prompts/Phase18_HarbourVariety.md` を見てください。
 ## exe（Windows 版）の作り方
 
-- 出力先：`Packaged/Windows/MyProject.exe`（フォルダごと配布。約 740MB）。起動すると港（L_Harbor）から始まり、1920×1080 のウィンドウで開きます。
+- 出力先：`Packaged/Windows/WaveCrest.exe`（フォルダごと配布。約 740MB）。起動すると港（L_Harbor）から始まり、1920×1080 のウィンドウで開きます。
 - 作り直すときは、エディタを閉じて PowerShell で次を実行します（約 1〜15 分。ログは `Saved/package_log.txt`）。
 
 ```powershell
-& "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=C:\UnrealProjects\MyProject\MyProject.uproject" -noP4 -platform=Win64 -clientconfig=Shipping -build -cook -stage -pak -iostore -archive "-archivedirectory=C:\UnrealProjects\MyProject\Packaged" -utf8output -unattended -nocompileeditor
+& "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=C:\UnrealProjects\MyProject\WaveCrest.uproject" -noP4 -platform=Win64 -clientconfig=Shipping -build -cook -stage -pak -iostore -archive "-archivedirectory=C:\UnrealProjects\MyProject\Packaged" -utf8output -unattended -nocompileeditor
 ```
 
 - 設定は `Config/DefaultGame.ini` と `DefaultEngine.ini` にあります。
   - 起動マップと、exe に入れるマップ（L_Harbor・L_InteriorLab）
   - 常に入れるフォルダ（Materials/Decals・Weather）
 - MCP 関連のプラグインはエディタ専用で、exe には入りません。
-- C++ に UPROPERTY を足したら、先にエディタ（MyProjectEditor）をビルドしてからパッケージを作ってください。古いエディタでデータを変換すると、exe の起動時に「Bad export index」で落ちます（`-nocompileeditor` を付けると、エディタのビルドが省かれます）。
+- C++ に UPROPERTY を足したら、先にエディタ（WaveCrestEditor）をビルドしてからパッケージを作ってください。古いエディタでデータを変換すると、exe の起動時に「Bad export index」で落ちます（`-nocompileeditor` を付けると、エディタのビルドが省かれます）。
 - `-walkfps` を付けて起動すると、歩くモードの説明の行に fps を表示します。
-- セーブデータは、遊ぶ PC の `%LOCALAPPDATA%\MyProject\Saved\SaveGames` に保存されます。
+- セーブデータは、遊ぶ PC の `%LOCALAPPDATA%\WaveCrest\Saved\SaveGames` に保存されます。
 - 新しいマップや、C++ からパスで読むアセットを足したら、`DefaultGame.ini` の MapsToCook / DirectoriesToAlwaysCook にも追加してください。
 
 ## フォルダ構成

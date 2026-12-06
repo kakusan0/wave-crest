@@ -12,7 +12,7 @@ public class W {
   public struct RECT { public int L, T, R, B; }
 }
 "@
-$p = Get-Process | Where-Object { $_.ProcessName -eq "MyProject-Win64-Shipping" } | Select-Object -First 1
+$p = Get-Process | Where-Object { $_.ProcessName -eq "WaveCrest-Win64-Shipping" } | Select-Object -First 1
 if (-not $p) { "no game"; exit 1 }
 $h = $p.MainWindowHandle
 New-Item -ItemType Directory -Force $Dir | Out-Null

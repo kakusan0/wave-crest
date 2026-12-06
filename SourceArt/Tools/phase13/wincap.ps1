@@ -10,7 +10,7 @@ public class W {
   public struct RECT { public int L, T, R, B; }
 }
 "@
-$p = Get-Process | Where-Object { $_.ProcessName -eq "MyProject-Win64-Shipping" } | Select-Object -First 1
+$p = Get-Process | Where-Object { $_.ProcessName -eq "WaveCrest-Win64-Shipping" } | Select-Object -First 1
 if (-not $p) { "no game process"; exit 1 }
 $h = $p.MainWindowHandle
 foreach ($k in ($Keys -split "," | Where-Object { $_ })) {

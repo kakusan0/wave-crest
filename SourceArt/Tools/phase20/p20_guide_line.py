@@ -4,7 +4,7 @@
 same brightness on screen by day and by night. Opacity = Color.A. Drawn on stretched /Engine/BasicShapes/Cylinder
 segments by ASubmarinePawn::UpdateGuideLine.
 
-UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_guide_line.py -unattended -nosplash -nop4
+UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_guide_line.py -unattended -nosplash -nop4
 """
 import unreal
 

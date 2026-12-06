@@ -6,10 +6,10 @@ $Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game"
 $w = "C:\UnrealProjects\MyProject\SourceArt\Tools\session_tools\wincap2.ps1"
 function Shot($n) { powershell -File $w -Out "$Dir\${Tag}_$n.png" | Out-Null }
 function Key($k) { powershell -File $w -Keys $k | Out-Null; Start-Sleep -Milliseconds 700 }
-$sg = "$env:LOCALAPPDATA\MyProject\Saved\SaveGames"
+$sg = "$env:LOCALAPPDATA\WaveCrest\Saved\SaveGames"
 $saves = @("ShipLoadout.sav", "SubHome.sav", "Voyage.sav")
 foreach ($s in $saves) { if (Test-Path "$sg\$s") { Move-Item "$sg\$s" "$sg\$s.x21" -Force } }
-$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\MyProject.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900 -SubIgnoreFloor" -PassThru
+$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\WaveCrest.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900 -SubIgnoreFloor" -PassThru
 $t0 = Get-Date
 function At($s) { $d = $s - ((Get-Date) - $t0).TotalSeconds; if ($d -gt 0) { Start-Sleep -Seconds $d } }
 At 40
@@ -28,7 +28,7 @@ foreach ($i in 1..2) { Key "Hyphen" }
 Start-Sleep 1; Shot "m3"
 Key "O"; Start-Sleep 2; Shot "e"
 Stop-Process $p -Force -ErrorAction SilentlyContinue
-Get-Process MyProject-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process WaveCrest-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process llama-server, whisper-server -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process run -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*AivisSpeech*" } | Stop-Process -Force
 Start-Sleep 2

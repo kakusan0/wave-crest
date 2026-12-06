@@ -23,7 +23,7 @@ distance from the camera (a Custom HLSL node does the work):
 WaterLum (lux) is set every frame by the C++: the sun and moon (illuminance times height) times exp(-camera depth /
 LightFall), so the water darkens as the boat goes deeper. SurfaceZ is the sea surface above the camera (cm, world).
 
-UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_underwater_pp.py -unattended -nosplash -nop4
+UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_underwater_pp.py -unattended -nosplash -nop4
 """
 import unreal
 

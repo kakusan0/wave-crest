@@ -1,7 +1,7 @@
 """Phase 20a: import the fictional submarine SSN-01 "Abyss" and make its materials.
 
 Run with the editor closed (after `blender -b --factory-startup --python SourceArt/Tools/build_submarine.py -- meshes`):
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_import_submarine.py -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_import_submarine.py -unattended -nosplash -nop4
 
 Meshes and material instances go to /Game/CruiseShip/Meshes/Submarine (cooked with /Game/CruiseShip/Meshes).
 The materials are instances of the interior master M_Interior (two colours, a pattern, normal, roughness, emissive):

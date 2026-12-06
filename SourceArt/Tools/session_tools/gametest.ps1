@@ -4,7 +4,7 @@
 param([string]$Tag, [string]$Exec = "", [string]$Shots = "", [int]$Wait = 75, [string]$Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game")
 New-Item -ItemType Directory -Force $Dir | Out-Null
 $w = Join-Path $PSScriptRoot "wincap2.ps1"
-$a = '"C:\UnrealProjects\MyProject\MyProject.uproject" -game -windowed -ResX=1600 -ResY=900 -nosplash -walkfps -log=g_' + $Tag + '.log'
+$a = '"C:\UnrealProjects\MyProject\WaveCrest.uproject" -game -windowed -ResX=1600 -ResY=900 -nosplash -walkfps -log=g_' + $Tag + '.log'
 if ($Exec) { $a += ' -ExecCmds="' + $Exec + '"' }
 $p = Start-Process "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $a -PassThru
 Start-Sleep $Wait

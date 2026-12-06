@@ -8,7 +8,7 @@
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
-$UProject = Join-Path $ProjectRoot "MyProject.uproject"
+$UProject = Join-Path $ProjectRoot "WaveCrest.uproject"
 $BuildBat = Join-Path $UE5Dir "Engine\Build\BatchFiles\Build.bat"
 $RunUatBat = Join-Path $UE5Dir "Engine\Build\BatchFiles\RunUAT.bat"
 $EditorCmd = Join-Path $UE5Dir "Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
@@ -38,8 +38,8 @@ if (-not $SkipBlender) {
     Write-Host "`n[1/3] Blender 生成をスキップしました (-SkipBlender)" -ForegroundColor Yellow
 }
 
-Write-Host "`n[2/3] UE 5.8 C++ (MyProjectEditor) をビルド中..." -ForegroundColor Green
-& $BuildBat MyProjectEditor Win64 Development "-Project=$UProject" -WaitMutex
+Write-Host "`n[2/3] UE 5.8 C++ (WaveCrestEditor) をビルド中..." -ForegroundColor Green
+& $BuildBat WaveCrestEditor Win64 Development "-Project=$UProject" -WaitMutex
 if ($LASTEXITCODE -ne 0) { throw "C++ ビルドに失敗しました (exit $LASTEXITCODE)" }
 
 Write-Host "`n[3/3] UE 5.8 コマンドレットで港メッシュを /Game/CruiseShip/Meshes/Harbours へ取り込み中..." -ForegroundColor Green

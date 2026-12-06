@@ -1,7 +1,7 @@
 """Phase 19a: import the casino furniture, make the Casino theme and the DA_RoomType_ShipCasino room.
 
 Run with the editor closed (after `blender -b --factory-startup --python SourceArt/Tools/build_casino.py -- meshes`):
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase19/p19_import_casino.py -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase19/p19_import_casino.py -unattended -nosplash -nop4
 
 Room layout (room-local cm; the room is 24 m (X, ship aft -> forward) x 28 m (Y, port -> starboard), door in the east wall
 toward the deck-7 cross passage, the pool-deck exit in the middle of the west wall, a 3 m aisle along Y = 1400):

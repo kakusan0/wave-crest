@@ -1,7 +1,7 @@
 """Offline UE 5.8 commandlet script to import Phase 18 harbour style FBX meshes.
 
 Run with Unreal Editor closed:
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase18/p18_import_harbours.py -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase18/p18_import_harbours.py -unattended -nosplash -nop4
 """
 from pathlib import Path
 

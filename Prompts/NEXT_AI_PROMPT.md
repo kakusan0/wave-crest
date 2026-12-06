@@ -87,7 +87,7 @@
    - 仕様は `Phase17_VoyagePolish.md` にある。
 3. **exe で外洋を走る確認**
    - Shipping の exe ではコンソールが使えないので、世界地図のクリックが要る。本物のマウスを動かさない約束なので、自分では試さない。
-   - 代わりに、エディタ版で「保存した航海」を作り、exe 用の保存場所（`%LOCALAPPDATA%\MyProject\Saved\SaveGames\Voyage.sav`）にコピーする。exe の世界地図で R キーを押して再開し、外洋を撮る。
+   - 代わりに、エディタ版で「保存した航海」を作り、exe 用の保存場所（`%LOCALAPPDATA%\WaveCrest\Saved\SaveGames\Voyage.sav`）にコピーする。exe の世界地図で R キーを押して再開し、外洋を撮る。
    - コピーする前に、元のファイルがあればバックアップする。
 4. **README と取扱説明書にフェーズ17 を書く**
    - 書くこと：寄港地、区間の評価と報酬、外洋の燃料と補給、AI の船、レーダー（Tab）、外洋ではタグボートを呼べないこと。
@@ -127,7 +127,7 @@
 - 港を出ると外洋に切り替わり、到着港の手前で港に戻って入港する。
 - 自動セーブと、世界地図の R での再開。
 
-**exe**：`Packaged/Windows/MyProject.exe`（2026-11-27 版。Shipping、嵐の上からのカメラで 144 fps）。
+**exe**：`Packaged/Windows/WaveCrest.exe`（2026-11-27 版。Shipping、嵐の上からのカメラで 144 fps）。
 
 **確かめていないこと**
 - 世界の航海で、着岸して「航海完了」になるところ。
@@ -197,7 +197,7 @@
 
 - **C++ を変えたら**：
   1. エディタを閉じる。
-  2. `Build.bat MyProjectEditor Win64 Development` でビルドする。
+  2. `Build.bat WaveCrestEditor Win64 Development` でビルドする。
   3. `gametest.ps1`（エディタ版の `-game` で起動し、ゲームのウィンドウだけを撮る）で試す。
   4. 最後に RunUAT で Shipping にパッケージし、exe で確かめる。
 - **アセット**：エディタを閉じたまま、Python のコマンドレット（`UnrealEditor-Cmd.exe ... -run=pythonscript`）で作るのが一番確実。

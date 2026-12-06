@@ -15,11 +15,11 @@
   - Blueprint のグラフを自動で大量に書くと、エディタが数分固まった。
 - ビルドはエディタを閉じてから：
   ```
-  "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" MyProjectEditor Win64 Development "-Project=C:\UnrealProjects\MyProject\MyProject.uproject" -WaitMutex
+  "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" WaveCrestEditor Win64 Development "-Project=C:\UnrealProjects\MyProject\WaveCrest.uproject" -WaitMutex
   ```
   - Visual Studio Community 2026（MSVC 14.52）。「推奨より新しい」という警告は出るが、ビルドは通る。
   - `UnrealEditor -game` が残っていると DLL がつかまれて失敗する。CrashReportClientEditor も止める。
-- UPROPERTY を足したら、パッケージ（BuildCookRun）の前に必ず MyProjectEditor をビルドする。古いままクックすると、exe が読み込みで「Bad export index」で落ちる。
+- UPROPERTY を足したら、パッケージ（BuildCookRun）の前に必ず WaveCrestEditor をビルドする。古いままクックすると、exe が読み込みで「Bad export index」で落ちる。
 - 日本語を含む C++ は UTF-8（BOM 付き）で保存する。
 - `MyProject.Build.cs` は `bUseUnity = false`。無名名前空間の定数がファイル間でぶつかるため。
 
@@ -27,7 +27,7 @@
 
 - 既存アセットの上書き・作り直しは、エディタを閉じて Python のコマンドレットで行う：
   ```
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=<file.py> -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=<file.py> -unattended -nosplash -nop4
   ```
   - 例：`SourceArt/Tools/phase13/p16_interior_import.py`（内装）、`SourceArt/Tools/phase19/p19_import_casino.py`（カジノ。FBX・テーマの MI・DataAsset・固定の家具を 1 本で作る）。
 - `/Game/...` のパスは PowerShell から渡す。Git Bash から渡すと `C:/Program Files/Git/Game/...` に化ける（`MSYS_NO_PATHCONV=1` でも防げる）。
@@ -62,7 +62,7 @@
 - `powershell -File x.ps1 -Param -900:...` のように、`-` で始まる値は引数名と取り違えられる。既定値をスクリプトの中に書く。
 - 自動着岸（`4`）のあいだは早送りが効かない（MissionState 1 で DockStage 0 のときだけ早送りが効く）。`Voyage.Skip 37.4` から着岸まで、実時間で 7〜8 分かかる。
 - 燃料は `Voyage.Fuel <％>` で設定できる。`Voyage.Skip` は燃料を減らさないので、燃料を減らす試験は ×10 以上の早送りで行う。
-- fps の目安：エディタ版の -game や PIE は遅い（歩くモードで 20〜40 fps）。Shipping の exe では 55〜117 fps。fps の判断は `MyProject.exe -walkfps` で行う。
+- fps の目安：エディタ版の -game や PIE は遅い（歩くモードで 20〜40 fps）。Shipping の exe では 55〜117 fps。fps の判断は `WaveCrest.exe -walkfps` で行う。
 - 同じプロジェクトで、別の AI のセッションが同時にビルドやゲームを使うことがある。始める前に、`Get-CimInstance Win32_Process` のコマンドライン（`-log=g_<tag>.log`）で、ほかの UnrealEditor が動いていないかを確かめる。
 
 ## 6. Unreal MCP（エディタを開いているとき）

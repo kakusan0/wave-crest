@@ -29,7 +29,7 @@
 
 ## 環境
 
-- Windows 11。プロジェクトは `C:\UnrealProjects\MyProject`（`MyProject.uproject`）。
+- Windows 11。プロジェクトは `C:\UnrealProjects\MyProject`（`WaveCrest.uproject`）。
 - Unreal Engine 5.8：`C:\Program Files\Epic Games\UE_5.8`。
 - Blender 5.3：`D:\software\steamapps\common\Blender\blender.exe`。
 - C++ のモジュールは `Source/MyProject`。日本語を含むファイルは UTF-8（BOM 付き）で保存する。

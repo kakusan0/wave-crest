@@ -7,7 +7,7 @@ light with depth, does not put it out). The boat's meshes draw into custom depth
 depth changes from "boat" to "nothing", or jumps between parts of the boat (sail, rudders), a line is drawn in
 LineColor. Strength (0..1) is set by the C++ (deeper and darker = stronger; CVar Sub.Outline, N hides it).
 
-UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase21/p21_sub_outline.py -unattended -nosplash -nop4
+UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase21/p21_sub_outline.py -unattended -nosplash -nop4
 """
 import unreal
 

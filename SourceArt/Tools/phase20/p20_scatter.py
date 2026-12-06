@@ -7,7 +7,7 @@ light scatters through them. This adds
 to M_SprayParticle and M_SmokeParticle. The sun's illuminance comes from the sky atmosphere (light 0), so the fill
 follows the time of day, and a sun-height factor (0 below the horizon, 1 from ~6 degrees up) turns it off at night. Re-runnable: the old fill nodes are removed first.
 
-UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_scatter.py -unattended -nosplash -nop4
+UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase20/p20_scatter.py -unattended -nosplash -nop4
 """
 import unreal
 

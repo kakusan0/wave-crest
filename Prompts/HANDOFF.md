@@ -1,6 +1,6 @@
 # 引き継ぎ書（別のセッションで作業を続けるために）
 
-最終更新：2026-12-06 夜（潜水艦の自由航行・方位と距離で地点に撃つ・世界地図のホイール・深い所のシルエット。未コミット。その前に フェーズ21e 声で号令（Q とマイク）と乗員の声ができた。未コミット。その前に声のモデルを入れて試した。その前に 21c ローカルの AI を副長にした。未コミット。その前に 21a・21b、20h 潜水艦の母港と軍港（コミット済み）。その前にソナーのピン・反響・デコイの音。12-06 夕方に main へコミット・プッシュ。exe は 12-06 夕方 2 版。その前に爆発とミサイルの音を main `2c5f900` へコミット・プッシュ。その前に発射管の音・弾数無制限・20d の見上げと夜を main `1de6940` へコミット・プッシュ）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
+最終更新：2026-12-06 夜（インストーラの仕様と I-0：exe を WaveCrest.exe に。未コミット。その前に 潜水艦の自由航行・方位と距離で地点に撃つ・世界地図のホイール・深い所のシルエット。未コミット。その前に フェーズ21e 声で号令（Q とマイク）と乗員の声ができた。未コミット。その前に声のモデルを入れて試した。その前に 21c ローカルの AI を副長にした。未コミット。その前に 21a・21b、20h 潜水艦の母港と軍港（コミット済み）。その前にソナーのピン・反響・デコイの音。12-06 夕方に main へコミット・プッシュ。フェーズ21 は main `0d75707`。exe は 12-06 21:04 版。その前に爆発とミサイルの音を main `2c5f900` へコミット・プッシュ。その前に発射管の音・弾数無制限・20d の見上げと夜を main `1de6940` へコミット・プッシュ）。WAVE CREST / 波頭（UE 5.8 ＋ Blender の客船ゲーム）。
 
 この文書だけで、新しいセッションが作業を続けられるように書いています。各フェーズの詳しい設計は `Prompts/Phase*.md` にあります。
 
@@ -30,6 +30,8 @@
 6. **ユーザーに次の順番を聞くこと**：客船・港・海の見た目（映画の別の場面）、カジノ 19b（スロットとチップ。始める前に必ず確かめる）、潜水艦の続きの案（敵の魚雷・駆逐艦・沈めたときの警報など。20f では「何も起きない」に決めた）。
 7. **気づいている問題**（手が空いたら）：カジノからプールデッキに出て E で戻ると暗い救命艇の場所に出る。RATING と ★ の評価の食い違い。燃料 14% の試験の後に半速後進になっていた。起動直後に `ShipOrbit: start` が 3 回出たこと（1 回だけ）。港のタグボートが潜水艦の前をふさぐ。エディタ版 -game で水中のポストプロセスが出たり出なかったりする（12-06 の 20f の試験では出た）。
 
+**12-06 夜：インストーラの仕様（案だけ。ユーザーの指示「インストーラの仕様を考えて」）**：`Prompts/Installer_Spec.md`。本体（約 0.8 GB）と AI 乗員パック（約 5〜6 GB、配布元から落とす）に分け、Inno Setup 6・ユーザーごと・管理者なし。ゲーム側はパスの置き換え `{CrewAI}` とパックが無いときの案内が要る。ユーザーが「一般に公開・無料・itch.io・署名する・WaveCrest.exe・ユーザーごとに管理者なし」を選んだ → 10 節にライセンスの確認（Open-Meteo の無料 API は商用不可、AivisSpeech は LGPL-3.0、声の ACML 1.0 は原文が見つからず要確認）。残りはユーザーが調べること（署名の手段の申し込み、乗員の声 6 つの AivisHub の条件）。**I-0（exe の名前を WaveCrest.exe に）ができた（12-06 夜、未コミット）**：プロジェクトは `WaveCrest.uproject`、ターゲットは `WaveCrest`・`WaveCrestEditor`（C++ のモジュールとフォルダ `C:\UnrealProjects\MyProject` はそのまま）、exe のセーブは `%LOCALAPPDATA%\WaveCrest\`（最初の起動で古い所から写す）、アイコン。詳しくは `Installer_Spec.md` の「I-0 の結果」。次は I-a（本体のインストーラ）。
+
 **12-06 夜：フェーズ21 ローカルの AI を潜水艦の乗員にする（計画だけ。ユーザーの指示「ローカルのAIを潜水艦の船員として各システム、操舵等を制御したいプランを作成して」）**
 - 計画は `Prompts/Phase21_SubAICrew.md`。llama.cpp の `llama-server`（winget で入っている。モデルはまだない）に JSON スキーマで縛った命令を出させ、C++ が確かめてから実行する。速い制御（針路・深さ・発射管）は C++ の乗員のルール。段階は 21a 命令の入口 → 21b 乗員と艦内の通話 → 21c AI とつなぐ → 21d 号令の試験セット → 21e 副長に任せる → 21f 声 → 21g 資料。
 - 決まったこと（0 節）：艦長モード（AI が自分で指揮）と副長モード（プレイヤーが声で号令）を K で切り替える。撃つのは既定で艦長の許可が要る（外せる）。号令は声だけ（Q を押して話す。試験は `Crew.Say`）。乗員の返事は声＋字幕。セリフは決まった文＋副長と AI 艦長だけ AI。サーバーはゲームが自動で起動する。
@@ -43,8 +45,8 @@
 - **潜れる深さを直した（12-06 夜、ユーザーの指示「原子力潜水艦が潜航可能な水深を web 検索し反映」。未コミット）**：Web の推定値（Seawolf 級）で、試験深度 300 → 490 m、圧壊深度 450 → 730 m、R／F の段は 浮上・18・40・80・150・250・350・490 m。出典と言葉は `Phase20_Submarine.md` の「潜れる深さ」。
 - **潜水艦で Y・T、潜航中のカメラ（12-06 夜、ユーザーの指示「ゲーム内で変更できない？」「潜航時にスクリューがカメラいっぱいで、どこに向かっているかわかりにくい」。未コミット）**：潜水艦でも Y で天気・T で時刻（客船の BP の `CycleWeather`・`CycleTimeOfDay` を `ShipKeyGuideComponent` が呼ぶ。操作ガイドにも）。潜るとカメラが右舷の斜め後ろ 50°・40 m・やや上（−14°）に回り、追いかけを速く（遅れ 12）。水中の見通しを 35 → 60 m（`M_PP_Underwater` の `FogCm` を C++ から 6000。シェーダーは変えていない）、深い所では昼も艦に弱い照明（`NightFill` が水深で暗くなるのを見る）。`Sub.IgnoreFloor` で港の海底より下に潜る試験では、カメラも海底を無視する（真上の海底に当たってスクリューに寄っていた）。確認：`p21_subwxtest.ps1`（`subwx3_*`、87 m で艦が横から見える）。
 - **マイクでの 2 回目（12-06 夜、ユーザー）**：聞き取りは通るが、ユーザーが起動したゲームでは AivisSpeech が既定の声 2 つしか見つけず、乗員の声が出なかった（このセッションが `%APPDATA%\AivisSpeech-Engine\Models` に写した 6 つの声が、ユーザーの起動したプログラムからは見えないらしい）。→ 声が足りなければゲームが `D:\modelsivis\*.aivmx` をエンジンの `/aivm_models/install` で入れる（`[CrewVoice] VoiceModels`）。「全身、半速」→ 前進全速（AI の間違い）も見つかった。**未確認：ユーザーの起動で声が出るか**。
-- **自由航行・地点に撃つ（12-06 夜、ユーザーの指示「世界地図から目的を設定しないと深い深度までいけませんか？ 目標を設定しなくても地点を設定するだけで発射可能としたい」。未コミット。exe は作り直していない）**：潜水艦は航海を決めずに港から 2 km 出ると、その港の沖の外洋に出る（行き先なし・早送りなし・保存しない。O で港をクリック → Enter でいまの位置から航路）。声で「方位 090、距離 5 キロに魚雷発射」「北東 3 キロにミサイル発射」「方位 180、1000 メートルに機雷敷設」。エディタ版 -game で全部確かめた（`p21_freesail.ps1`、`free21_*`）。詳しくは `Phase21_SubAICrew.md` の 10.10 節。
-- **世界地図のホイール（ユーザーの指示）**：地図の部品がマウスを受けていなかった（`UUserWidget` の既定 SelfHitTestInvisible）→ Visible に。＋／− でも拡大・縮小。**本物のマウスでの確認はユーザーに**（クリック・ドラッグも同じ原因で効いていなかったはず）。
+- **自由航行・地点に撃つ（12-06 夜、ユーザーの指示「世界地図から目的を設定しないと深い深度までいけませんか？ 目標を設定しなくても地点を設定するだけで発射可能としたい」。main `0d75707` にコミット・プッシュ。exe は 12-06 21:04 版＝ここまで入り）**：潜水艦は航海を決めずに港から 2 km 出ると、その港の沖の外洋に出る（行き先なし・早送りなし・保存しない。O で港をクリック → Enter でいまの位置から航路）。声で「方位 090、距離 5 キロに魚雷発射」「北東 3 キロにミサイル発射」「方位 180、1000 メートルに機雷敷設」。エディタ版 -game で全部確かめた（`p21_freesail.ps1`、`free21_*`）。詳しくは `Phase21_SubAICrew.md` の 10.10 節。
+- **世界地図のホイール（ユーザーの指示）**：地図の部品がマウスを受けていなかった（`UUserWidget` の既定 SelfHitTestInvisible）→ Visible に。＋／− でも拡大・縮小。**本物のマウスでの確認はユーザーに**（クリック・ドラッグも同じ原因で効いていなかったはず）。 exe（21:04 版）で PageUp／PageDown の拡大・縮小を確認（`x21zoom_sheet.png`）。＋ は日本語配列では Semicolon として届くので効かなかった → `EKeys::Semicolon` も拡大にした（exe には次の版から）。
 - **深い所のシルエット（ユーザーの指示「光が届かない深度の場合は潜水艦のシルエットがわかるように」）**：暗いときは水に弱い明るさを残す（`Sub.DeepGlow`。夜はほぼ効かない）。それに加えて、ユーザーの指示「船体のラインに沿って色を付ける」で、深い所・暗い所では艦の輪郭と部品の線を水色で描く（新しいポストプロセス `M_PP_SubOutline`、トーンマップの後、カスタム深度から。`Sub.Outline`、N で消える）。夜の 300 m で確認（`deep21o_sheet.png`）。水中のシェーダーは変えていない。
 
 **12-06 夕方（続き 2）：20h 潜水艦の母港と軍港（ユーザーの指示「潜水艦の母港を設定し、そこから他の潜水艦が停泊可能な軍港までのルートを世界地図で設定したい。実際に世界地図を利用し進行して」。未コミット。exe は 12-06 夕方 3 版＝ここまで入り）**
@@ -120,7 +122,7 @@
 - 武装カメラ（G）・水中の魚雷カメラ（前扉 → 水中を並走 → 着弾前に水上へ）・水中の見え方 `M_PP_Underwater`・距離の表示・ガイドライン（N）・ミサイルのブースターの燃え尽きを足した（1.4 節。Web で調べた内容と出典も）。
 - 撮影用カメラ：`-SubWatch=<m>`（exe）／`Sub.Watch <m>`（エディタ版）。撃つと標的の近くのカメラへ、C で戻る。
 - exe（12-05 夕方の版）で昼に確かめた（`Saved/Shots/game/p20xf_*`〜`p20xi_*`）。エディタ版 -game は空が黒く映るので、煙の判断は exe で。
-- 試験のやり方：`SourceArt/Tools/session_tools/p20_exefx.ps1 -Tag <名前>`（`%LOCALAPPDATA%\MyProject\Saved\SaveGames\ShipLoadout.sav` を退避 → T T で昼 → F2 → 1 → P・Tab・2 → W）。
+- 試験のやり方：`SourceArt/Tools/session_tools/p20_exefx.ps1 -Tag <名前>`（`%LOCALAPPDATA%\WaveCrest\Saved\SaveGames\ShipLoadout.sav` を退避 → T T で昼 → F2 → 1 → P・Tab・2 → W）。
 
 **12-05 に確かめたこと（エディタ版 -game）**：
 - **港の見た目 5 種類**：`p18_build_and_import.ps1` で Blender 生成（FBX 25）・ビルド・取り込み（エラー 0）。`Voyage.Plan` で大阪（国際ハブ）・東京（地中海）・神戸（工業、180° 逆向き進入）・高雄（南国）・タリン（北欧）に `Voyage.Skip 999` で入港 → 景観と進入の向き（000°・018°・180°・342°・000°）が港ごとに変わる。`Voyage.Skip` の到着飛び越しの修正も効いている（`Saved/Shots/game/p18h_*`）。
@@ -167,7 +169,7 @@
      - 嵐の波面カメラで、船首 5 点計測による `NS_BowSpray` 水塊の出方を撮影・確認（必要なら `BowSprayImmersionCm` 等を調整）。
      - `T` キーの夕方 → 夜遷移で、地平線上のオレンジが残らないこと（`bFadeSunBelowHorizon`・`TwilightEndDeg = 6°`）を確認。
    - **フェーズ 17 の残り確認**：燃料 15%／0% 警告と 46% 非常低速、最終港「航海完了」とセーブ消去、`Voyage.Skip` 到着飛び越し修正の動作。
-3. **パッケージ版 `MyProject.exe` での確認**：世界地図のマウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と外洋→入港の通し確認。
+3. **パッケージ版 `WaveCrest.exe` での確認**：世界地図のマウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と外洋→入港の通し確認。
 4. **カジノ（フェーズ19a）の確認**：エディタ版 -game を `-ExecCmds="Walk.Start -900:0:180"` で起動し V。客室から歩いて入る道は、`Walk.Start` なしで V → 廊下を船尾へ。マージ後のジャンプ（航行中に Space）もここで確かめる。
 5. 共有版の取扱説明書（`claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA`）へフェーズ 17・18・19a の変更を反映（ローカルの `README.md`・`Docs/WAVE_CREST_取扱説明書.md` は反映済み）。
 
@@ -203,7 +205,7 @@
    - 画像：`Saved/Shots/game/p17fuelA_*`（15%）、`p17fuelB_*`（0%）、`p17fuel14_*`。警告は `LogTemp: Voyage fuel: low/empty warning` としてログにも出す。
    - 注意：`Voyage.Skip` は燃料を減らさない（×1 の間は実際の速さで計算するため）。燃料を減らす試験は ×10 以上の早送りで行う。
 5. **exe で外洋**（16:18 に Shipping を作り直した。全員の修正入り）
-   - 手順：エディタ版 -game で `-ExecCmds="Voyage.Plan Yokohama Busan Shanghai,Voyage.Depart,Voyage.Skip 12,Voyage.Save"` → `Saved/SaveGames/Voyage.sav` を `%LOCALAPPDATA%\MyProject\Saved\SaveGames\` にコピー（元は無かった）→ exe の世界地図（O）に「保存した航海」が出る → R で再開 → O で閉じると外洋。
+   - 手順：エディタ版 -game で `-ExecCmds="Voyage.Plan Yokohama Busan Shanghai,Voyage.Depart,Voyage.Skip 12,Voyage.Save"` → `Saved/SaveGames/Voyage.sav` を `%LOCALAPPDATA%\WaveCrest\Saved\SaveGames\` にコピー（元は無かった）→ exe の世界地図（O）に「保存した航海」が出る → R で再開 → O で閉じると外洋。
    - 確認：`[1/2] Yokohama → Busan 残り 465 海里`、雨の外洋、レーダー「30 km 11 隻」、W で全速 18 kn まで加速（快適度 100%）、世界地図の早送り、B の波面カメラ（船体の横）、V で船内（ラウンジ）を歩く・Space。歩くモードで 55〜60 fps（1920×1080）。
    - 画像：`Saved/Shots/game/p17exe_*.png`（一覧 `p17exe_sheetA.png`・`p17exe_sheetB.png`）。試験の後、exe 側の Voyage.sav は消して元に戻した。
    - **確かめられなかったこと**：Tab でレーダーを消す操作（PostMessage で送った Tab では切り替わらなかった。Slate のフォーカス移動に取られた可能性。実際のキーボードで試してもらう）。exe での着岸・航海完了（エディタ版でだけ確認）。
@@ -243,9 +245,9 @@
 
 **Windows 実機での未確認事項（1〜3 は 2026-11-28 に済み）**：
 1. Blender で AI 船 3 船種の FBX を生成：`blender.exe -b --factory-startup --python SourceArt/Tools/build_traffic_ships.py`
-2. UE 5.8 コマンドレットで `/Game/CruiseShip/Meshes/Traffic` へ取り込み：`UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4`
-3. UE 5.8（`Build.bat MyProjectEditor Win64 Development`）で C++ ビルドとリンクを確認。
-4. エディタ版の `-game` およびパッケージ版 `MyProject.exe` で以下を通し確認（すべて未確認）：
+2. UE 5.8 コマンドレットで `/Game/CruiseShip/Meshes/Traffic` へ取り込み：`UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4`
+3. UE 5.8（`Build.bat WaveCrestEditor Win64 Development`）で C++ ビルドとリンクを確認。
+4. エディタ版の `-game` およびパッケージ版 `WaveCrest.exe` で以下を通し確認（すべて未確認）：
    - 世界地図（`O`）のマウス操作（連続クリック最大 7 港、右クリック／BackSpace 戻し、ホイール・ドラッグ・Enter）と予想燃料表示・近隣 AI 船表示
    - 寄港地への入港 → 着岸 → 小計報酬支給（★・`VoyageRewardMul`）→ 自動満タン補給 → 次区間再出港 → 最終到着「航海完了」
    - 外洋の燃料消費（3 乗則・機関室連動・15%/0% 警告と 46% 非常低速）、早送り（×10 以上）中の 3D 船自動追従、外洋 AI 船 3D 表示・`Tab` の PPI レーダー HUD
@@ -272,7 +274,7 @@
 | 船上カメラ（L）・ホイール押しの見回し | 2026-12-05 追加。L：上部構造のてっぺんからマウスで 360° 見回す。ホイール押し：押している間、船（潜水艦は追従カメラ）のまわりを 360° 回る | `Source/MyProject/ShipDeckCamComponent.*`, `ShipKeyGuideComponent.cpp` |
 | 架空の原子力潜水艦（フェーズ20） | **20a・20b・20c（潜航）・20d（水中の見え方・見上げと夜）・20e（武装、弾数無制限、発射管の手順と音）・20f（世界の航海）・20h（母港と実在の地名の軍港 26・停泊中の潜水艦。12-06 夕方、未コミット）できた、映画向けの見た目（1.3 節）ができた（2026-12-05、main にコミット済み）**。SSN-01「アビス」。F2 で港から乗り換え、水上の操船、魚雷・巡航ミサイル・デコイ・機雷・ソナー、港の演習標的。水柱・火災と黒煙・折れて沈む標的・航跡の泡・艦体のマテリアル・撮影用カメラ（`-SubWatch=`）。潜航・水中・世界の航海はこれから | `Prompts/Phase20_Submarine.md`, `Source/MyProject/SubmarineMath.h`, `SubmarinePawn.*`, `SubWeapons.*`, `SourceArt/Tools/build_submarine.py`, `SourceArt/Tools/phase20/`, `Content/CruiseShip/Meshes/Submarine/` |
 | AI の乗員（フェーズ21） | **計画（`Prompts/Phase21_SubAICrew.md`）と 21a 命令の入口・21b 乗員と艦内の通話・21c AI（Qwen3.5-4B ＋ llama-server）ができた（2026-12-06、未コミット）**。命令の確かめ・操舵員の針路保持・号令の読み取り・開発用 `Crew.Say`／`Crew.Ask`／`Crew.Cmd`・探知の番号 S1…・乗員の報告・右下の艦内の通話・AI の副長（号令の試験セット 42/42）・21e 声で号令（Q・マイク・whisper）と乗員の声（AivisSpeech）。潜水艦の自由航行（港を出ると行き先なしで外洋）と、声の方位・距離で地点に撃つ。2 つのモードはこれから | `Source/MyProject/CrewMath.h`, `SubmarineCrew.cpp`, `CrewAISubsystem.*`, `CrewVoiceSubsystem.*`, `SubmarinePawn.*`, `Config/DefaultGame.ini`（[CrewAI]）, `SourceArt/Tools/phase21/`, `SourceArt/Tools/session_tools/p21_crewtest.ps1`〜`p21_crewtest4.ps1` |
-| exe | `Packaged/Windows/MyProject.exe`。**2026-12-06 夕方 3 版**（20h 母港と軍港まで入り。`x20h_*`）。その前の夕方 2 版（ソナーのピン・反響・デコイの音まで入り。`x20son_sheet.png`）。その前の夕方版（爆発・ミサイルの音。`x20snd_sheet.png`）。その前の 12:45 版（20d の見上げと夜・弾数無制限・発射管の手順と音。`x20tN_*`・`x20tD_*` で確認）。**2026-12-05 夕方版**（映画向けの見た目まで入り。`p20xi_*` で確認）。その前の **11:10 版**（main `259937d` ＋ 12-05 の未コミットの変更：船上カメラ・潜水艦 20a/20b/20e とディテール・港の見た目の生成物の作り直し）。11:10 版で、F2 → 魚雷・P・Tab・ミサイル・デコイ・機雷 → F2 で客船に戻る、を確認（124〜146 fps、`Saved/Shots/game/p20exw_*`）。10:47 版では港で 131 fps、L の船上カメラ、F2 で潜水艦（125 fps、前進・セイルの上のカメラ・客船に戻る）を確認（`Saved/Shots/game/p20exe_*`）。`Packaged/Windows/取扱説明書.md` も更新 | — |
+| exe | `Packaged/Windows/WaveCrest.exe`（12-06 夜から。前は `MyProject.exe`）。**2026-12-06 22:00 版**（I-0 の名前の変更まで入り。`i0x_sheet.png`）。**2026-12-06 21:04 版**（自由航行・地点に撃つ・地図のホイール・深い所の輪郭まで入り。`p21_exefree.ps1`：夜の 136〜493 m で水色の輪郭、港から 2 km で「自由航行（Yokosuka の沖）」、地図。`x21free_*`・`x21zoom_*`）。その前の **2026-12-06 夕方 3 版**（20h 母港と軍港まで入り。`x20h_*`）。その前の夕方 2 版（ソナーのピン・反響・デコイの音まで入り。`x20son_sheet.png`）。その前の夕方版（爆発・ミサイルの音。`x20snd_sheet.png`）。その前の 12:45 版（20d の見上げと夜・弾数無制限・発射管の手順と音。`x20tN_*`・`x20tD_*` で確認）。**2026-12-05 夕方版**（映画向けの見た目まで入り。`p20xi_*` で確認）。その前の **11:10 版**（main `259937d` ＋ 12-05 の未コミットの変更：船上カメラ・潜水艦 20a/20b/20e とディテール・港の見た目の生成物の作り直し）。11:10 版で、F2 → 魚雷・P・Tab・ミサイル・デコイ・機雷 → F2 で客船に戻る、を確認（124〜146 fps、`Saved/Shots/game/p20exw_*`）。10:47 版では港で 131 fps、L の船上カメラ、F2 で潜水艦（125 fps、前進・セイルの上のカメラ・客船に戻る）を確認（`Saved/Shots/game/p20exe_*`）。`Packaged/Windows/取扱説明書.md` も更新 | — |
 
 実行時に船へ付くコンポーネント（BP を変えずに `ShipKeyGuideComponent` が付ける）：
 
@@ -293,11 +295,11 @@ GameInstance のサブシステム（レベルを変えても残る）：`UVoyag
    - 残ったら Stop-Process。CrashReportClientEditor も止める（DLL をつかんでビルドが失敗する）。
 2. エディタのモジュールをビルドする：
    ```
-   "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" MyProjectEditor Win64 Development "-Project=C:\UnrealProjects\MyProject\MyProject.uproject" -WaitMutex
+   "C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" WaveCrestEditor Win64 Development "-Project=C:\UnrealProjects\MyProject\WaveCrest.uproject" -WaitMutex
    ```
 3. パッケージする（UPROPERTY を足したら、先に 2. をやる）：
    ```
-   RunUAT.bat BuildCookRun -project=...\MyProject.uproject -noP4 -platform=Win64 -clientconfig=Shipping -build -cook -stage -pak -iostore -archive -archivedirectory=C:\UnrealProjects\MyProject\Packaged -utf8output -unattended
+   RunUAT.bat BuildCookRun -project=...\WaveCrest.uproject -noP4 -platform=Win64 -clientconfig=Shipping -build -cook -stage -pak -iostore -archive -archivedirectory=C:\UnrealProjects\MyProject\Packaged -utf8output -unattended
    ```
    - ゲームの exe を動かしたままだと失敗する。
 4. エディタを起動するときは PowerShell の Start-Process を使う。
@@ -340,7 +342,7 @@ GameInstance のサブシステム（レベルを変えても残る）：`UVoyag
   - ゲームのウィンドウにキーを送り、PrintWindow で撮る。`:ms` は押し続ける時間。
 - キーを続けて送ると 2 つ目が落ちる。0.5 秒以上あける。
 - 動画：`rec.ps1 -Dir <dir> -Plan "1:Space;4:3;24:B;END:70"` で約 40 fps の JPEG を撮り、ffmpeg（choco 版）で MP4 にする。
-- `MyProject.exe -walkfps` で起動すると、fps を表示する（歩行中は下の行、航海中は上のお知らせ行）。
+- `WaveCrest.exe -walkfps` で起動すると、fps を表示する（歩行中は下の行、航海中は上のお知らせ行）。
 - 天気は港で Y を押して切り替える。順番は 快晴 → 曇り → 雨 → 霧 → 嵐 → 雪 → 変わる天気。
 - 時刻は T で 夕方 → 夜 → 昼。ゲームを終えても天気と時刻は保存される。
 

@@ -1,9 +1,9 @@
 using UnrealBuildTool;
 using System.Collections.Generic;
 
-public class MyProjectEditorTarget : TargetRules
+public class WaveCrestEditorTarget : TargetRules
 {
-	public MyProjectEditorTarget(TargetInfo Target) : base(Target)
+	public WaveCrestEditorTarget(TargetInfo Target) : base(Target)
 	{
 		Type = TargetType.Editor;
 		DefaultBuildSettings = BuildSettingsVersion.V7;

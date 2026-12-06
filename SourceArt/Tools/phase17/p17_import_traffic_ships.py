@@ -1,7 +1,7 @@
 """Offline UE 5.8 commandlet script to import Phase 17 AI traffic ship FBX meshes.
 
 Run with Unreal Editor closed:
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=SourceArt/Tools/phase17/p17_import_traffic_ships.py -unattended -nosplash -nop4
 """
 from pathlib import Path
 

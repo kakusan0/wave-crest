@@ -6,10 +6,10 @@ $Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game"
 $w = "C:\UnrealProjects\MyProject\SourceArt\Tools\session_tools\wincap2.ps1"
 function Shot($n) { powershell -File $w -Out "$Dir\${Tag}_$n.png" | Out-Null }
 function Key($k) { powershell -File $w -Keys $k | Out-Null; Start-Sleep -Milliseconds 700 }
-$sav = "$env:LOCALAPPDATA\MyProject\Saved\SaveGames\ShipLoadout.sav"
+$sav = "$env:LOCALAPPDATA\WaveCrest\Saved\SaveGames\ShipLoadout.sav"
 $had = Test-Path $sav
 if ($had) { Copy-Item $sav "$sav.bak" -Force; Remove-Item $sav -Force }
-$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\MyProject.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900 -SubWatch=$Watch" -PassThru
+$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\WaveCrest.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900 -SubWatch=$Watch" -PassThru
 Start-Sleep 40
 foreach ($k in ($Pre -split "," | Where-Object { $_ })) { Key $k; Start-Sleep 2 }
 Start-Sleep 4
@@ -26,7 +26,7 @@ Key "C"; Start-Sleep 1; Key "C"; Start-Sleep 1
 foreach ($k in 1..3) { Key "W" }
 Start-Sleep 20; Shot "d1"; Start-Sleep 10; Shot "d2"
 Stop-Process $p -Force -ErrorAction SilentlyContinue
-Get-Process MyProject-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process WaveCrest-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
 if ($had) { Copy-Item "$sav.bak" $sav -Force } elseif (Test-Path $sav) { Remove-Item $sav -Force }
 "exefx done"

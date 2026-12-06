@@ -1,7 +1,7 @@
 """Interior realism (Phase 16): reimport the interior kit and add relief/wear to M_Interior.
 
 Run with the editor closed:
-  UnrealEditor-Cmd.exe MyProject.uproject -run=pythonscript -script=<this file> -unattended -nosplash
+  UnrealEditor-Cmd.exe WaveCrest.uproject -run=pythonscript -script=<this file> -unattended -nosplash
 """
 import unreal
 

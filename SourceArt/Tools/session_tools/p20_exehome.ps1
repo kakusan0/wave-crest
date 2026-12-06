@@ -5,10 +5,10 @@ $Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game"
 $w = "C:\UnrealProjects\MyProject\SourceArt\Tools\session_tools\wincap2.ps1"
 function Shot($n) { powershell -File $w -Out "$Dir\${Tag}_$n.png" | Out-Null }
 function Key($k) { powershell -File $w -Keys $k | Out-Null; Start-Sleep -Milliseconds 700 }
-$sg = "$env:LOCALAPPDATA\MyProject\Saved\SaveGames"
+$sg = "$env:LOCALAPPDATA\WaveCrest\Saved\SaveGames"
 $saves = @("ShipLoadout.sav", "SubHome.sav")
 foreach ($s in $saves) { if (Test-Path "$sg\$s") { Move-Item "$sg\$s" "$sg\$s.x20h" -Force } }
-$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\MyProject.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900" -PassThru
+$p = Start-Process "C:\UnrealProjects\MyProject\Packaged\Windows\WaveCrest.exe" -ArgumentList "-windowed -ResX=1600 -ResY=900" -PassThru
 Start-Sleep 40
 foreach ($k in ($Pre -split "," | Where-Object { $_ })) { Key $k; Start-Sleep 2 }
 Start-Sleep 4
@@ -19,7 +19,7 @@ Key "O"; Start-Sleep 3; Shot "m1"      # the submarine's world map
 Key "H"; Start-Sleep 2; Shot "m2"
 Key "O"; Start-Sleep 2; Shot "z1"
 Stop-Process $p -Force -ErrorAction SilentlyContinue
-Get-Process MyProject-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process WaveCrest-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
 foreach ($s in $saves) {
     if (Test-Path "$sg\$s") { Remove-Item "$sg\$s" -Force }
