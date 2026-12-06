@@ -95,7 +95,7 @@ void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
 	}
 	for (TActorIterator<AAIShipActor> It(const_cast<UWorld*>(World)); It; ++It)
 	{
-		if (!It->IsHidden())
+		if (It->IsTracked())   // sonar hears ships the lookout cannot see (fog, night)
 		{
 			Out.Add(*It);
 		}
@@ -237,7 +237,7 @@ void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 	{
 		// the column rises under the ship, at the point of the keel nearest the hit
 		FVector Origin, Extent;
-		Target->GetActorBounds(true, Origin, Extent);
+		Target->GetActorBounds(!Target->IsA<AAIShipActor>(), Origin, Extent);   // AI ships carry no collision: use the hull mesh
 		const FVector Loc = Target->GetActorLocation();
 		const FVector Fwd = FRotator(0.f, Target->GetActorRotation().Yaw, 0.f).Vector();
 		const float Half = FMath::Max(Extent.X, Extent.Y);
@@ -270,7 +270,8 @@ void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 			Victim->Label = SubWeapons::TargetName(S);
 			Victim->MakeWreckOf(Look ? Look->GetStaticMesh() : nullptr, Look ? Look->GetComponentScale() : FVector::OneVector);
 		}
-		S->SetActorHiddenInGame(true);
+		S->Untrack();
+		UE_LOG(LogTemp, Log, TEXT("SubHit: AI ship %s sunk by %s at (%.0f, %.0f) m"), *GetNameSafe(S), By == ESubWeapon::Missile ? TEXT("missile") : By == ESubWeapon::Mine ? TEXT("mine") : TEXT("torpedo"), At.X / 100.f, At.Y / 100.f);
 	}
 	if (Victim)
 	{
@@ -452,7 +453,7 @@ bool ASubWeaponActor::Touches(const AActor* A, float MarginCm) const
 		return false;
 	}
 	FVector Origin, Extent;
-	A->GetActorBounds(true, Origin, Extent);
+	A->GetActorBounds(!A->IsA<AAIShipActor>(), Origin, Extent);   // AI ships carry no collision: use the hull mesh
 	const FVector P = GetActorLocation();
 	return FMath::Abs(P.X - Origin.X) < Extent.X + MarginCm && FMath::Abs(P.Y - Origin.Y) < Extent.Y + MarginCm
 		&& FMath::Abs(P.Z - Origin.Z) < Extent.Z + MarginCm + 1500.f;
@@ -519,7 +520,10 @@ void ASubWeaponActor::TickTorpedo(float Dt)
 	{
 		// a faint line of bubbles on the surface above the run
 		FoamTimer = 0.15f;
-		ASeaStateDirector::AddFoam(this, LastFoam, N, 160.f, 0.3f);
+		if (FVector::DistSquared2D(LastFoam, N) < FMath::Square(5000.f))   // not across a jump of the voyage (2 km)
+		{
+			ASeaStateDirector::AddFoam(this, LastFoam, N, 160.f, 0.3f);
+		}
 		LastFoam = N;
 	}
 	if (Target.IsValid() && Touches(Target.Get(), 300.f))
@@ -654,6 +658,16 @@ void ASubWeaponActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	const float Dt = FMath::Min(DeltaSeconds, 0.1f);
 	Age += Dt;
+	if (Target.IsValid())
+	{
+		// the target left the scene: the harbour's practice targets are hidden on the open sea, an AI ship that falls
+		// out of the 30 km picture no longer stands for anything. Run on straight instead of chasing it.
+		const AAIShipActor* Ship = Cast<AAIShipActor>(Target.Get());
+		if (Ship ? !Ship->IsTracked() : Target->IsHidden())
+		{
+			Target = nullptr;
+		}
+	}
 	switch (Kind)
 	{
 	case ESubWeapon::Torpedo: TickTorpedo(Dt); break;

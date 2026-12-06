@@ -536,6 +536,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 		PendingTube = INDEX_NONE;
 		LaunchFromTube(T, PendingKind);
 	}
+	TraceForTest(DeltaSeconds);
 	UpdateFollowCam(DeltaSeconds);
 	UpdateTargetMarker();
 	UpdateGuideLine();
@@ -709,6 +710,32 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarSubWatch(TEXT("Sub.Watch"), 0.f,
 		TEXT("Film: after a torpedo or missile is fired, ride along with it (weapon camera) and cut to a camera this many metres from the target ~2 s before the hit (0 = off). C returns to the boat."));
+}
+
+namespace
+{
+	TAutoConsoleVariable<float> CVarSubTrace(TEXT("Sub.Trace"), 0.f,
+		TEXT("Test: every this many seconds, log the boat's position, distance from the origin, heading, speed, depth and the weapons in flight (0 = off)."));
+}
+
+void ASubmarinePawn::TraceForTest(float Dt)
+{
+	const float Every = CVarSubTrace.GetValueOnGameThread();
+	if (Every <= 0.f || (TraceTimer -= Dt) > 0.f)
+	{
+		return;
+	}
+	TraceTimer = Every;
+	const FVector P = GetActorLocation();
+	int32 NumWeapons = 0;
+	FString Weapons;
+	for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+	{
+		++NumWeapons;
+		Weapons += FString::Printf(TEXT(" [%s %.0f m, target %s]"), *It->GetName(), FVector::Dist(It->GetActorLocation(), P) / 100.f, *GetNameSafe(It->Target.Get()));
+	}
+	UE_LOG(LogTemp, Log, TEXT("SubTrace: at (%.0f, %.0f) m  from origin %.0f m  hdg %.0f  %.1f kn  depth %.0f m  contacts %d (selected %s)  weapons %d%s"),
+		P.X / 100.f, P.Y / 100.f, FVector2D(P.X, P.Y).Size() / 100.f, FRotator::NormalizeAxis(GetActorRotation().Yaw), SpeedKn(), DepthM, Contacts.Num(), *GetNameSafe(Selected.Get()), NumWeapons, *Weapons);
 }
 
 float ASubmarinePawn::WatchMeters() const
@@ -1074,6 +1101,7 @@ void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
 		{
 			WatchCam->AddActorWorldOffset(Move);
 		}
+		UE_LOG(LogTemp, Log, TEXT("SubShift: moved %.0f m with the boat (weapons and wrecks carried along)"), Move.Size() / 100.f);
 	}
 	SnapCameraFrames = 2;
 	if (Arm)

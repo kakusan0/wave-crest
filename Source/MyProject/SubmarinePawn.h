@@ -129,6 +129,8 @@ private:
 	void OnEmergencyBlow(const FInputActionValue& V);
 	/** depth of the sea floor below mean sea level (m) at P; a large number where there is none */
 	float FloorDepthM(const FVector& P, float SeaZ) const;
+	void TraceForTest(float Dt);
+	float TraceTimer = 0.f;
 	/** underwater post-process on the boat's own cameras (chase / sail) when they are below the surface */
 	void UpdateBoatUnderwater();
 	class UMaterialInstanceDynamic* GetUnderwaterMID();

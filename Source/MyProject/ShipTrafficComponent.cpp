@@ -93,7 +93,7 @@ void UShipTrafficComponent::HideAllPool()
 	{
 		if (IsValid(A))
 		{
-			A->UpdatePose(FVector::ZeroVector, 0.f, 0.f, 0.f, false);
+			A->Untrack();
 		}
 	}
 }
@@ -136,19 +136,51 @@ void UShipTrafficComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	const UOceanFFTSubsystem* FFT = UOceanFFTSubsystem::Get(this);
 	constexpr double KmToCm = 100000.0;
 
+	// each ship keeps its pool actor while it stays near (the list is sorted by range and reorders as ships pass):
+	// a torpedo homing on an actor must not find it standing for another ship the next frame
+	TArray<AAIShipActor*> ActorFor;
+	ActorFor.SetNumZeroed(CachedNearby.Num());
+	TArray<bool> Used;
+	Used.SetNumZeroed(Pool.Num());
+	for (int32 n = 0; n < CachedNearby.Num(); ++n)
+	{
+		for (int32 i = 0; i < Pool.Num(); ++i)
+		{
+			if (!Used[i] && IsValid(Pool[i]) && Pool[i]->IsTracked() && Pool[i]->GetAssignedShipId() == CachedNearby[n].Id)
+			{
+				ActorFor[n] = Pool[i];
+				Used[i] = true;
+				break;
+			}
+		}
+	}
+	for (int32 n = 0; n < CachedNearby.Num(); ++n)
+	{
+		for (int32 i = 0; i < Pool.Num() && !ActorFor[n]; ++i)
+		{
+			if (!Used[i] && IsValid(Pool[i]))
+			{
+				ActorFor[n] = Pool[i];
+				Used[i] = true;
+			}
+		}
+	}
 	for (int32 i = 0; i < Pool.Num(); ++i)
 	{
-		AAIShipActor* Actor = Pool[i];
-		if (!IsValid(Actor))
+		if (!Used[i] && IsValid(Pool[i]))
+		{
+			Pool[i]->Untrack();
+		}
+	}
+
+	for (int32 n = 0; n < CachedNearby.Num(); ++n)
+	{
+		AAIShipActor* Actor = ActorFor[n];
+		if (!Actor)
 		{
 			continue;
 		}
-		if (i >= CachedNearby.Num())
-		{
-			Actor->UpdatePose(FVector::ZeroVector, 0.f, 0.f, 0.f, false);
-			continue;
-		}
-		const VoyageTrafficMath::FNearbyShip& Nb = CachedNearby[i];
+		const VoyageTrafficMath::FNearbyShip& Nb = CachedNearby[n];
 		// Game axes: +X = north, +Y = east
 		FVector WorldLoc(
 			PlayerLoc.X + Nb.RelNorthKm * KmToCm,

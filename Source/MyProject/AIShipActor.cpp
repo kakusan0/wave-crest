@@ -26,10 +26,18 @@ void AAIShipActor::Configure(UStaticMesh* Mesh, VoyageTrafficMath::EShipClass In
 
 void AAIShipActor::UpdatePose(const FVector& WorldLoc, float YawDeg, float PitchDeg, float RollDeg, bool bVisible)
 {
-	const bool bShow = bVisible && HullMesh && HullMesh->GetStaticMesh() != nullptr;
-	SetActorHiddenInGame(!bShow);
-	if (bShow)
+	const bool bHasMesh = HullMesh && HullMesh->GetStaticMesh() != nullptr;
+	bTracked = bHasMesh;
+	SetActorHiddenInGame(!(bVisible && bHasMesh));
+	if (bHasMesh)
 	{
 		SetActorLocationAndRotation(WorldLoc, FRotator(PitchDeg, YawDeg, RollDeg), false, nullptr, ETeleportType::TeleportPhysics);
 	}
+}
+
+void AAIShipActor::Untrack()
+{
+	bTracked = false;
+	AssignedShipId = -1;
+	SetActorHiddenInGame(true);
 }
