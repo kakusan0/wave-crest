@@ -10,6 +10,8 @@
 
 namespace
 {
+	/** Free sailing at sea (no route): the ports clicked are destinations from the ship's position. */
+	bool IsFreeSail(const UVoyageSubsystem* V) { return V && V->State == EVoyageState::AtSea && V->bFreeSail; }
 	const FLinearColor ColPort(1.f, 0.82f, 0.45f, 0.9f);
 	const FLinearColor ColPortHot(1.f, 1.f, 1.f, 1.f);
 	const FLinearColor ColFrom(0.35f, 1.f, 0.55f, 1.f);
@@ -131,6 +133,9 @@ void UWorldMapWidget::NativeConstruct()
 	MapBrush.ImageSize = FVector2D(4096, 2048);
 	MapBrush.DrawAs = ESlateBrushDrawType::Image;
 	SetIsFocusable(true);
+	// a user widget is SelfHitTestInvisible by default: the map has no child widgets, so without this it never got
+	// the mouse (wheel zoom, clicks, drags)
+	SetVisibility(ESlateVisibility::Visible);
 	if (const UVoyageSubsystem* V = Voy())
 	{
 		if (V->ItineraryPorts.Num() >= 2 || V->Route.IsValid())
@@ -231,6 +236,22 @@ bool UWorldMapWidget::UpdatePreview()
 	PreviewLegs.Reset();
 	PreviewTotalKm = 0.0;
 	Message.Reset();
+	if (const UVoyageSubsystem* V = Voy(); IsFreeSail(V))
+	{
+		TArray<int32> Ports;
+		if (SelPorts.Num() == 0)
+		{
+			return true;
+		}
+		if (!V->PlanFromSea(SelPorts, Ports, PreviewLegs, PreviewTotalKm))
+		{
+			PreviewLegs.Reset();
+			PreviewTotalKm = 0.0;
+			Message = TEXT("いまの位置からの航路が見つかりません");
+			return false;
+		}
+		return true;
+	}
 	if (SelPorts.Num() < 2)
 	{
 		return true;
@@ -274,7 +295,7 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 	if (!bDragMoved)
 	{
 		const UVoyageSubsystem* V = Voy();
-		const bool bLocked = V && (V->State == EVoyageState::AtSea);
+		const bool bLocked = V && (V->State == EVoyageState::AtSea) && !IsFreeSail(V);
 		if (!bLocked)
 		{
 			if (E.GetEffectingButton() == EKeys::RightMouseButton)
@@ -316,7 +337,7 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 					else
 					{
 						SelPorts.Add(P);
-						if (SelPorts.Num() >= 2 && !UpdatePreview())
+						if ((SelPorts.Num() >= 2 || IsFreeSail(V)) && !UpdatePreview())
 						{
 							SelPorts.Pop();
 							UpdatePreview();
@@ -370,6 +391,15 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 {
 	const FKey K = E.GetKey();
 	UVoyageSubsystem* V = Voy();
+	// zoom from the keyboard too (+ / - / PageUp / PageDown), about the middle of the map
+	// (on a Japanese keyboard the "; +" key arrives as Semicolon, not Equals)
+	const bool bIn = K == EKeys::Add || K == EKeys::Equals || K == EKeys::Semicolon || K == EKeys::PageUp;
+	const bool bOut = K == EKeys::Subtract || K == EKeys::Hyphen || K == EKeys::PageDown;
+	if (bIn || bOut)
+	{
+		Zoom = FMath::Clamp(Zoom * (bIn ? 1.25f : 0.8f), 1.f, 40.f);
+		return FReply::Handled();
+	}
 	if (K == EKeys::O || K == EKeys::Escape)
 	{
 		OnClose.ExecuteIfBound();
@@ -401,13 +431,13 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		}
 		return FReply::Handled();
 	}
-	if (K == EKeys::BackSpace && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > (SubStartLocked() ? 1 : 0))
+	if (K == EKeys::BackSpace && (!V || V->State != EVoyageState::AtSea || IsFreeSail(V)) && SelPorts.Num() > (SubStartLocked() ? 1 : 0))
 	{
 		SelPorts.Pop();
 		UpdatePreview();
 		return FReply::Handled();
 	}
-	if (K == EKeys::Delete && (!V || V->State != EVoyageState::AtSea) && SelPorts.Num() > 0)
+	if (K == EKeys::Delete && (!V || V->State != EVoyageState::AtSea || IsFreeSail(V)) && SelPorts.Num() > 0)
 	{
 		SelPorts.Reset();
 		PreviewLegs.Reset();
@@ -416,6 +446,20 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		if (SubStartLocked())
 		{
 			ResetToSubStart();
+		}
+		return FReply::Handled();
+	}
+	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && IsFreeSail(V) && SelPorts.Num() >= 1)
+	{
+		if (V->SetItineraryFromSea(SelPorts))
+		{
+			const FString ToName = V->GetPorts().IsValidIndex(SelPorts.Last()) ? V->GetPorts()[SelPorts.Last()].Name : TEXT("");
+			Message = FString::Printf(TEXT("いまの位置から %s へ向かう航海に決めました（地図を閉じると航路に沿って進めます）"), *ToName);
+			SyncFromSubsystem(V);
+		}
+		else
+		{
+			Message = TEXT("いまの位置からの航路が見つかりません");
 		}
 		return FReply::Handled();
 	}
@@ -436,6 +480,11 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 			}
 			FocusOn(V->Lon, V->Lat, 4.f);
 		}
+		return FReply::Handled();
+	}
+	if (IsFreeSail(V) && (K == EKeys::Two || K == EKeys::Three || K == EKeys::Four))
+	{
+		Message = TEXT("自由航行では早送りできません（行き先を決めると使えます）");
 		return FReply::Handled();
 	}
 	if (V && V->State == EVoyageState::AtSea)
@@ -537,7 +586,7 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	}
 
 	// route preview / active multi-leg itinerary, with completed/active/upcoming states
-	const bool bShowActive = (V->State == EVoyageState::AtSea) || MatchesActiveItinerary(V);
+	const bool bShowActive = (V->State == EVoyageState::AtSea && !IsFreeSail(V)) || MatchesActiveItinerary(V);
 	const TArray<int32>& DisplayPorts = bShowActive ? V->ItineraryPorts : SelPorts;
 	const TArray<FVoyageRoute>& DisplayLegs = bShowActive ? V->Legs : PreviewLegs;
 	const bool bTrackProgress = bShowActive && (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived ||
@@ -693,7 +742,29 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 			: V->GetPorts().IsValidIndex(V->SubAtPort) ? V->GetPorts()[V->SubAtPort].Name : FString(TEXT("―"));
 		Lines.Add(FString::Printf(TEXT("母港：%s   現在地：%s   （紫の点＝軍港）"), *Home, *At));
 	}
-	if (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived)
+	if (IsFreeSail(V))
+	{
+		const FString Off = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("");
+		Lines.Add(FString::Printf(TEXT("自由航行（%s の沖・行き先なし）"), *Off));
+		Lines.Add(FString::Printf(TEXT("位置  %.2f°%s  %.2f°%s   針路 %03.0f°"), FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"),
+			FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"), V->HeadingDeg));
+		if (SelPorts.Num() > 0 && PreviewLegs.Num() > 0)
+		{
+			AppendPortChainLines(V, SelPorts, Lines);
+			Lines.Add(FString::Printf(TEXT("いまの位置から %.0f 海里（%.0f km）  所要 %s（%.0f kn）"),
+				PreviewTotalKm / 1.852, PreviewTotalKm, *Hours(PreviewTotalKm / SpeedKmh), V->CruiseKn));
+			Lines.Add(TEXT("Enter：この航海に決める（右クリック／BackSpace で 1 港戻す）"));
+		}
+		else
+		{
+			Lines.Add(TEXT("行き先の港をクリックして Enter（いまの位置から航路を引きます・最大 6 港）"));
+		}
+		if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
+		{
+			Lines.Add(TEXT("天気  ") + WS->Describe());
+		}
+	}
+	else if (V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived)
 	{
 		double El, Az;
 		V->GetSun(El, Az);
@@ -836,8 +907,8 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 
 	// key help and attribution
 	const FString Help = bSubMode
-		? TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：やり直す  Enter：決定  H：軍港を母港にする  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる")
-		: TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール：拡大  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
+		? TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：やり直す  Enter：決定  H：軍港を母港にする  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる")
+		: TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
 	FSlateDrawElement::MakeBox(Out, L + 5, Geo.ToPaintGeometry(FVector2f(Size.X, 58), FSlateLayoutTransform(FVector2f(0, Size.Y - 58))), White,
 		ESlateDrawEffect::None, ColPanel);
 	FSlateDrawElement::MakeText(Out, L + 6, Geo.ToPaintGeometry(FVector2f(Size.X - 40, 24), FSlateLayoutTransform(FVector2f(24, Size.Y - 52))),

@@ -1,0 +1,914 @@
+﻿#pragma once
+
+#include "SubmarineMath.h"
+#include <cmath>
+#include <cstdint>
+#include <cwchar>
+#include <string>
+#include <vector>
+
+/**
+ * Phase 21a: the AI crew's orders - engine-independent (unit-tested in SourceArt/Tools/phase21/tests).
+ * An order from the captain (spoken, typed with Crew.Say, or produced by the local LLM as JSON) becomes FCmd values;
+ * Validate checks them against the boat's state before ASubmarinePawn::ExecuteCrewCommand carries them out.
+ * Text is wchar_t (TCHAR on Windows). Angles in degrees, depths in metres.
+ */
+namespace CrewMath
+{
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel };
+	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
+
+	struct FCmd
+	{
+		ECmd Type = ECmd::None;
+		/** Engine: order -3..+3. Rudder: degrees, + = starboard (面舵). Heading: 0..360, < 0 = steady on the present
+		 *  heading (ヨーソロー). Depth: metres (0 = surface). */
+		float Value = 0.f;
+		/** Heading: +1 come right, -1 come left, 0 the shorter way. */
+		int32_t Turn = 0;
+		/** Target: contact number from 0 (S1), -1 = the next one. */
+		int32_t Index = -1;
+		EWeapon Weapon = EWeapon::Torpedo;
+		/** Sonar: true = active (ping), false = passive. */
+		bool bOn = true;
+		/** Fire at a point instead of the target: AimKm > 0 is the range (km), AimBearing the true bearing
+		 *  (0..360; < 0 = straight ahead on the present heading). */
+		float AimBearing = -1.f;
+		float AimKm = -1.f;
+	};
+
+	/** How far each weapon may be sent to a point (km): the torpedo's run, the missile's fuel, the mine's own motor. */
+	constexpr float TorpedoAimMaxKm = 20.f;
+	constexpr float MissileAimMaxKm = 30.f;
+	constexpr float MineAimMaxKm = 5.f;
+	constexpr float AimMinKm = 0.3f;
+
+	/** What the crew needs to know to accept an order. */
+	struct FBoatState
+	{
+		float DepthM = 0.f;
+		float ReachM = 10000.f;   // the deepest the sea floor lets the boat go here
+		bool bEmergencyBlow = false;
+		int32_t NumContacts = 0;
+		bool bTubeFree = true;    // a loaded tube and no drill in progress
+	};
+
+	enum class EVerdict : uint8_t { Ok, Clamped, Unknown, TooDeepForFloor, BelowCrush, Blowing, MissileTooDeep, NoTarget, NoContact, TubesBusy };
+
+	constexpr float MissileMaxDepthM = 30.f;
+
+	inline bool Accepted(EVerdict V) { return V == EVerdict::Ok || V == EVerdict::Clamped; }
+
+	/** Checks an order and brings numbers into range (Clamped). Orders that cannot be carried out are refused. */
+	inline EVerdict Validate(FCmd& C, const FBoatState& S)
+	{
+		using namespace SubmarineMath;
+		auto Clamp = [](float V, float Lo, float Hi) { return V < Lo ? Lo : (V > Hi ? Hi : V); };
+		switch (C.Type)
+		{
+		case ECmd::Engine:
+		{
+			const float V = std::round(Clamp(C.Value, float(MinOrder), float(MaxOrder)));
+			const EVerdict R = V != C.Value ? EVerdict::Clamped : EVerdict::Ok;
+			C.Value = V;
+			return R;
+		}
+		case ECmd::Rudder:
+		{
+			const float V = Clamp(C.Value, -MaxRudderDeg, MaxRudderDeg);
+			const EVerdict R = V != C.Value ? EVerdict::Clamped : EVerdict::Ok;
+			C.Value = V;
+			return R;
+		}
+		case ECmd::Heading:
+			if (C.Value >= 0.f)
+			{
+				C.Value = std::fmod(C.Value, 360.f);
+			}
+			C.Turn = C.Turn > 0 ? 1 : (C.Turn < 0 ? -1 : 0);
+			return EVerdict::Ok;
+		case ECmd::Depth:
+			if (C.Value < 0.f)
+			{
+				return EVerdict::Unknown;
+			}
+			if (S.bEmergencyBlow && C.Value > 0.f)
+			{
+				return EVerdict::Blowing;
+			}
+			if (C.Value > CrushDepthM)
+			{
+				return EVerdict::BelowCrush;
+			}
+			if (C.Value > S.ReachM + 3.f)
+			{
+				return EVerdict::TooDeepForFloor;
+			}
+			return EVerdict::Ok;
+		case ECmd::EmergencyBlow:
+			return S.DepthM <= 0.5f ? EVerdict::Unknown : EVerdict::Ok;
+		case ECmd::Target:
+			// whether S<n> is held is up to the sonar's contact list (ASubmarinePawn::ContactByNo)
+			return S.NumContacts <= 0 ? EVerdict::NoContact : EVerdict::Ok;
+		case ECmd::Fire:
+		{
+			bool bClamped = false;
+			if (C.AimKm > 0.f)
+			{
+				const float Max = C.Weapon == EWeapon::Missile ? MissileAimMaxKm : (C.Weapon == EWeapon::Mine ? MineAimMaxKm : TorpedoAimMaxKm);
+				const float Km = Clamp(C.AimKm, AimMinKm, Max);
+				bClamped = Km != C.AimKm;
+				C.AimKm = Km;
+				if (C.AimBearing >= 0.f)
+				{
+					C.AimBearing = std::fmod(std::fmod(C.AimBearing, 360.f) + 360.f, 360.f);
+				}
+			}
+			if (C.Weapon == EWeapon::Missile)
+			{
+				if (S.DepthM > MissileMaxDepthM)
+				{
+					return EVerdict::MissileTooDeep;
+				}
+				if (C.AimKm <= 0.f && S.NumContacts <= 0)
+				{
+					return EVerdict::NoTarget;
+				}
+				return bClamped ? EVerdict::Clamped : EVerdict::Ok;
+			}
+			if (!S.bTubeFree)
+			{
+				return EVerdict::TubesBusy;
+			}
+			return bClamped ? EVerdict::Clamped : EVerdict::Ok;
+		}
+		case ECmd::Sonar:
+		case ECmd::Decoy:
+		case ECmd::Report:
+		case ECmd::Cancel:
+			return EVerdict::Ok;
+		default:
+			return EVerdict::Unknown;
+		}
+	}
+
+	// ------------------------------------------------------------------------------------------ the helmsman
+
+	/** Degrees to turn from Cur to Want (+ = to starboard). With a turn direction ordered, the long way round is kept
+	 *  until the boat is within 10 degrees. */
+	inline float HeadingErrorDeg(float CurDeg, float WantDeg, int32_t Turn)
+	{
+		float D = std::fmod(WantDeg - CurDeg, 360.f);
+		if (D > 180.f) { D -= 360.f; }
+		else if (D <= -180.f) { D += 360.f; }
+		if (Turn > 0 && D < -10.f) { D += 360.f; }
+		else if (Turn < 0 && D > 10.f) { D -= 360.f; }
+		return D;
+	}
+
+	/** Rudder the helmsman orders: full rudder far off, easing off over the last ~10 degrees (no overshoot with this hull's
+	 *  rudder-rate-limited turn), checked by the rate of turn. */
+	inline float HelmRudderDeg(float ErrDeg, float YawRateDegS, float Kp = 3.f, float Kd = 2.f)
+	{
+		const float R = Kp * ErrDeg - Kd * YawRateDegS;
+		const float M = SubmarineMath::MaxRudderDeg;
+		return R > M ? M : (R < -M ? -M : R);
+	}
+
+	// ------------------------------------------------------------------------------------------ quick parser
+
+	namespace Detail
+	{
+		inline bool At(const std::wstring& S, size_t I, const wchar_t* K)
+		{
+			const size_t N = std::wcslen(K);
+			return S.compare(I, N, K) == 0;
+		}
+
+		inline std::wstring Normalise(const wchar_t* Text)
+		{
+			std::wstring S;
+			for (const wchar_t* P = Text; *P; ++P)
+			{
+				wchar_t C = *P;
+				if (C >= L'０' && C <= L'９') { C = wchar_t(L'0' + (C - L'０')); }
+				else if (C >= L'Ａ' && C <= L'Ｚ') { C = wchar_t(L'A' + (C - L'Ａ')); }
+				else if (C >= L'ａ' && C <= L'ｚ') { C = wchar_t(L'A' + (C - L'ａ')); }
+				else if (C >= L'a' && C <= L'z') { C = wchar_t(L'A' + (C - L'a')); }
+				else if (C == L'　') { C = L' '; }
+				S.push_back(C);
+			}
+			return S;
+		}
+
+		inline int KanjiDigit(wchar_t C)
+		{
+			static const wchar_t* D = L"〇一二三四五六七八九";
+			for (int I = 0; I < 10; ++I) { if (D[I] == C) { return I; } }
+			return C == L'零' ? 0 : -1;
+		}
+
+		/** Reads a number after a keyword: 090 / ０９０ / 一五〇 / 百五十 / まるきゅうまる. Returns characters used (0 = none). */
+		inline size_t ReadNumber(const std::wstring& S, size_t I0, float& Out)
+		{
+			size_t I = I0;
+			// skip spaces and particles
+			while (I < S.size() && (S[I] == L' ' || S[I] == L'を' || S[I] == L'に' || S[I] == L'へ' || S[I] == L'は' || S[I] == L'、' || S[I] == L':' || S[I] == L'：'))
+			{
+				++I;
+			}
+			// ASCII digits
+			size_t J = I;
+			while (J < S.size() && ((S[J] >= L'0' && S[J] <= L'9') || (S[J] == L'.' && J > I)))
+			{
+				++J;
+			}
+			if (J > I)
+			{
+				Out = float(std::wcstod(S.substr(I, J - I).c_str(), nullptr));
+				return J - I0;
+			}
+			// kanji: positional (百五十) or digit by digit (一五〇)
+			J = I;
+			bool bPos = false;
+			while (J < S.size() && (KanjiDigit(S[J]) >= 0 || S[J] == L'十' || S[J] == L'百'))
+			{
+				bPos |= S[J] == L'十' || S[J] == L'百';
+				++J;
+			}
+			if (J > I)
+			{
+				int Total = 0, Cur = 0;
+				for (size_t K = I; K < J; ++K)
+				{
+					const int D = KanjiDigit(S[K]);
+					if (!bPos) { Total = Total * 10 + D; continue; }
+					if (D >= 0) { Cur = D; }
+					else if (S[K] == L'百') { Total += (Cur ? Cur : 1) * 100; Cur = 0; }
+					else { Total += (Cur ? Cur : 1) * 10; Cur = 0; }
+				}
+				Out = float(Total + (bPos ? Cur : 0));
+				return J - I0;
+			}
+			// kana digits as read out on the bridge
+			static const wchar_t* Words[] = { L"まる", L"ゼロ", L"ひと", L"いち", L"ふた", L"さん", L"よん", L"ご", L"ろく", L"なな", L"はち", L"きゅう" };
+			static const int Vals[] = { 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+			int Total = 0, N = 0;
+			for (bool bMore = true; bMore;)
+			{
+				bMore = false;
+				for (int W = 0; W < 12; ++W)
+				{
+					if (At(S, J, Words[W]))
+					{
+						Total = Total * 10 + Vals[W];
+						J += std::wcslen(Words[W]);
+						++N;
+						bMore = true;
+						break;
+					}
+				}
+			}
+			if (N >= 2)
+			{
+				Out = float(Total);
+				return J - I0;
+			}
+			return 0;
+		}
+	}
+
+	/** Understands the common bridge orders without the LLM. Returns how many orders were written to Out (0 = not
+	 *  understood: hand the sentence to the LLM). Examples: 「面舵、針路 090、深さ 150、強速」「潜望鏡深度」「魚雷発射」.
+	 *  bWhole (optional) tells whether every word of the sentence was understood; when it is false (「全速で南へ」 gives only
+	 *  the engine order) the game hands the whole sentence to the LLM and uses these orders only if the LLM is not there. */
+	inline int ParseQuick(const wchar_t* Text, FCmd* Out, int MaxOut, bool* bWhole = nullptr)
+	{
+		using namespace Detail;
+		const std::wstring S = Normalise(Text);
+		std::wstring Covered(S.size(), L'0');
+		FCmd Found[16];
+		int N = 0;
+		EWeapon Weapon = EWeapon::Torpedo;
+		bool bDecoyFired = false;
+		// a point to fire at: 「方位 090、距離 5 km」「北東 3 キロ」
+		float RangeKm = -1.f, CompassDeg = -1.f;
+		int BearingAt = -1;
+		auto Add = [&](const FCmd& C) { if (N < 16) { Found[N++] = C; } };
+		// a number with a unit of distance after it (km by default when bUnitOptional): returns characters used
+		auto ReadRange = [&](size_t I0, bool bUnitOptional, float& OutKm) -> size_t
+		{
+			float V = 0.f;
+			const size_t U = ReadNumber(S, I0, V);
+			if (!U)
+			{
+				return 0;
+			}
+			size_t K = I0 + U;
+			while (K < S.size() && S[K] == L' ') { ++K; }
+			struct FUnit { const wchar_t* W; float Km; };
+			static const FUnit Units[] = { { L"キロメートル", 1.f }, { L"キロ", 1.f }, { L"KM", 1.f }, { L"海里", 1.852f }, { L"マイル", 1.852f },
+				{ L"メートル", 0.001f }, { L"M", 0.001f } };
+			for (const FUnit& Un : Units)
+			{
+				if (At(S, K, Un.W))
+				{
+					OutKm = V * Un.Km;
+					return K + std::wcslen(Un.W) - I0;
+				}
+			}
+			if (!bUnitOptional)
+			{
+				return 0;
+			}
+			OutKm = V;
+			return U;
+		};
+
+		struct FWord { const wchar_t* W; int Kind; float V; };
+		// longest first where words share a beginning
+		enum { kRudderR, kRudderL, kMid, kSteady, kHeading, kDepth, kDepthTo, kBlow, kEngine, kActive, kPassive, kNext, kContact,
+			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass };
+		static const FWord Words[] = {
+			{ L"緊急浮上", kBlow, 0.f }, { L"メインタンクブロー", kBlow, 0.f },
+			{ L"潜望鏡深度", kDepthTo, SubmarineMath::PeriscopeDepthM }, { L"潜望鏡", kDepthTo, SubmarineMath::PeriscopeDepthM },
+			{ L"浮上", kDepthTo, 0.f }, { L"ふじょう", kDepthTo, 0.f }, { L"潜航", kDepthTo, 40.f }, { L"せんこう", kDepthTo, 40.f },
+			{ L"深さ", kDepth, 0.f }, { L"深度", kDepth, 0.f }, { L"ふかさ", kDepth, 0.f },
+			{ L"面舵", kRudderR, 0.f }, { L"おもかじ", kRudderR, 0.f }, { L"オモカジ", kRudderR, 0.f },
+			{ L"取舵", kRudderL, 0.f }, { L"とりかじ", kRudderL, 0.f }, { L"トリカジ", kRudderL, 0.f },
+			{ L"舵中央", kMid, 0.f }, { L"舵戻せ", kMid, 0.f }, { L"もどせ", kMid, 0.f }, { L"戻せ", kMid, 0.f },
+			{ L"ヨーソロー", kSteady, 0.f }, { L"ヨーソロ", kSteady, 0.f }, { L"ようそろ", kSteady, 0.f }, { L"宜候", kSteady, 0.f },
+			{ L"針路", kHeading, 0.f }, { L"しんろ", kHeading, 0.f }, { L"方位", kBearing, 0.f },
+			{ L"距離", kRange, 0.f }, { L"きょり", kRange, 0.f },
+			{ L"北東", kCompass, 45.f }, { L"南東", kCompass, 135.f }, { L"南西", kCompass, 225.f }, { L"北西", kCompass, 315.f },
+			{ L"北", kCompass, 0.f }, { L"東", kCompass, 90.f }, { L"南", kCompass, 180.f }, { L"西", kCompass, 270.f },
+			{ L"後進一杯", kEngine, -3.f }, { L"後進いっぱい", kEngine, -3.f }, { L"後進全速", kEngine, -3.f }, { L"後進半速", kEngine, -2.f }, { L"後進微速", kEngine, -1.f }, { L"後進", kEngine, -1.f },
+			{ L"前進一杯", kEngine, 3.f }, { L"前進いっぱい", kEngine, 3.f }, { L"前進全速", kEngine, 3.f }, { L"前進強速", kEngine, 3.f }, { L"前進原速", kEngine, 2.f },
+			{ L"前進半速", kEngine, 2.f }, { L"前進微速", kEngine, 1.f }, { L"前進", kEngine, 1.f },
+			{ L"全速", kEngine, 3.f }, { L"強速", kEngine, 3.f }, { L"原速", kEngine, 2.f }, { L"半速", kEngine, 2.f }, { L"微速", kEngine, 1.f },
+			{ L"機関停止", kEngine, 0.f }, { L"停止", kEngine, 0.f },
+			{ L"アクティブ", kActive, 0.f }, { L"探信", kActive, 0.f }, { L"ピン", kActive, 0.f }, { L"パッシブ", kPassive, 0.f },
+			{ L"次の目標", kNext, 0.f }, { L"目標変更", kNext, 0.f }, { L"目標切り替え", kNext, 0.f }, { L"エス", kContact, 0.f }, { L"S", kContact, 0.f },
+			{ L"魚雷", kWeapon, float(int(EWeapon::Torpedo)) }, { L"ミサイル", kWeapon, float(int(EWeapon::Missile)) }, { L"機雷", kWeapon, float(int(EWeapon::Mine)) },
+			{ L"発射", kFireWord, 0.f }, { L"撃て", kFireWord, 0.f }, { L"うて", kFireWord, 0.f }, { L"敷設", kFireWord, 0.f },
+			{ L"デコイ", kDecoy, 0.f },
+			{ L"報告", kReport, 0.f }, { L"状況", kReport, 0.f }, { L"現状", kReport, 0.f },
+			{ L"取り消し", kCancel, 0.f }, { L"とりけし", kCancel, 0.f }, { L"中止", kCancel, 0.f }, { L"撃ち方やめ", kCancel, 0.f }, { L"やめ", kCancel, 0.f },
+		};
+
+		for (size_t I = 0; I < S.size();)
+		{
+			const FWord* Hit = nullptr;
+			for (const FWord& W : Words)
+			{
+				if (At(S, I, W.W) && (!Hit || std::wcslen(W.W) > std::wcslen(Hit->W)))
+				{
+					Hit = &W;
+				}
+			}
+			if (!Hit)
+			{
+				++I;
+				continue;
+			}
+			const size_t Start = I;
+			I += std::wcslen(Hit->W);
+			float Num = 0.f;
+			FCmd C;
+			switch (Hit->Kind)
+			{
+			case kRudderR:
+			case kRudderL:
+			{
+				const float Sign = Hit->Kind == kRudderR ? 1.f : -1.f;
+				size_t K = I;
+				while (K < S.size() && S[K] == L' ') { ++K; }
+				float Deg = 15.f;
+				if (At(S, K, L"一杯") || At(S, K, L"いっぱい")) { Deg = SubmarineMath::MaxRudderDeg; I = K + (At(S, K, L"一杯") ? 2 : 4); }
+				else if (const size_t U = ReadNumber(S, I, Num)) { Deg = Num; I += U; }
+				C.Type = ECmd::Rudder;
+				C.Value = Sign * Deg;
+				Add(C);
+				break;
+			}
+			case kMid:
+				C.Type = ECmd::Rudder;
+				C.Value = 0.f;
+				Add(C);
+				break;
+			case kSteady:
+				C.Type = ECmd::Heading;
+				C.Value = -1.f;
+				Add(C);
+				break;
+			case kHeading:
+				if (const size_t U = ReadNumber(S, I, Num)) { I += U; C.Type = ECmd::Heading; C.Value = Num; Add(C); }
+				break;
+			case kBearing:
+				// 方位 090: a heading, or with a range and a fire order the bearing of the point to fire at
+				if (const size_t U = ReadNumber(S, I, Num))
+				{
+					I += U;
+					C.Type = ECmd::Heading;
+					C.Value = Num;
+					BearingAt = N;
+					Add(C);
+					float Km = 0.f;
+					if (const size_t R = ReadRange(I, false, Km)) { I += R; RangeKm = Km; }
+				}
+				break;
+			case kRange:
+			{
+				float Km = 0.f;
+				if (const size_t R = ReadRange(I, true, Km)) { I += R; RangeKm = Km; }
+				break;
+			}
+			case kCompass:
+			{
+				CompassDeg = Hit->V;
+				float Km = 0.f;
+				if (const size_t R = ReadRange(I, false, Km)) { I += R; RangeKm = Km; }
+				break;
+			}
+			case kDepth:
+				if (const size_t U = ReadNumber(S, I, Num)) { I += U; C.Type = ECmd::Depth; C.Value = Num; Add(C); }
+				break;
+			case kDepthTo:
+				C.Type = ECmd::Depth;
+				C.Value = Hit->V;
+				Add(C);
+				break;
+			case kBlow:
+				C.Type = ECmd::EmergencyBlow;
+				Add(C);
+				break;
+			case kEngine:
+				C.Type = ECmd::Engine;
+				C.Value = Hit->V;
+				Add(C);
+				break;
+			case kActive:
+			case kPassive:
+				C.Type = ECmd::Sonar;
+				C.bOn = Hit->Kind == kActive;
+				Add(C);
+				break;
+			case kNext:
+				C.Type = ECmd::Target;
+				C.Index = -1;
+				Add(C);
+				break;
+			case kContact:
+			{
+				// S2 / エス2: only with a number right after it
+				size_t K = I;
+				float V = 0.f;
+				if (K < S.size() && S[K] >= L'0' && S[K] <= L'9' && ReadNumber(S, K, V) && V >= 1.f)
+				{
+					I += ReadNumber(S, K, V);
+					C.Type = ECmd::Target;
+					C.Index = int32_t(V) - 1;
+					Add(C);
+				}
+				break;
+			}
+			case kWeapon:
+				Weapon = EWeapon(int(Hit->V));
+				break;
+			case kFireWord:
+				if (bDecoyFired)
+				{
+					bDecoyFired = false;   // デコイ発射: the decoy, not a torpedo
+					break;
+				}
+				C.Type = ECmd::Fire;
+				C.Weapon = Weapon;
+				Add(C);
+				break;
+			case kDecoy:
+				C.Type = ECmd::Decoy;
+				Add(C);
+				bDecoyFired = true;
+				break;
+			case kReport:
+				C.Type = ECmd::Report;
+				Add(C);
+				break;
+			case kCancel:
+				C.Type = ECmd::Cancel;
+				Add(C);
+				break;
+			}
+			for (size_t K = Start; K < I && K < S.size(); ++K)
+			{
+				Covered[K] = L'1';
+			}
+		}
+		if (bWhole)
+		{
+			// what is left may only be particles, order endings and units: 「針路を 090 にしろ」「深さ百メートルだ」
+			static const wchar_t* Filler = L" 、。，,.!！?？・ーをにへはでのとがだよろせしてくれさいなるまで度メトルM";
+			*bWhole = N > 0;
+			for (size_t K = 0; K < S.size() && *bWhole; ++K)
+			{
+				*bWhole = Covered[K] == L'1' || std::wcschr(Filler, S[K]) != nullptr;
+			}
+		}
+
+		// a fire order with a range: the weapon goes to that point. 方位 then gives the point's bearing, not a new heading.
+		bool bAimed = false;
+		if (RangeKm > 0.f)
+		{
+			for (int K = 0; K < N; ++K)
+			{
+				if (Found[K].Type == ECmd::Fire)
+				{
+					Found[K].AimKm = RangeKm;
+					Found[K].AimBearing = CompassDeg >= 0.f ? CompassDeg : (BearingAt >= 0 ? Found[BearingAt].Value : -1.f);
+					bAimed = true;
+				}
+			}
+			if (bAimed && BearingAt >= 0)
+			{
+				Found[BearingAt].Type = ECmd::None;
+			}
+		}
+		if (bWhole && *bWhole && (CompassDeg >= 0.f || RangeKm > 0.f) && !bAimed)
+		{
+			*bWhole = false;   // 「北東へ」「5 km 進め」: not ours to read; the AI may
+		}
+		// 「面舵、針路 090」: the rudder word gives the direction of the turn to the new heading
+		int HeadingAt = -1;
+		for (int K = 0; K < N; ++K)
+		{
+			if (Found[K].Type == ECmd::Heading && Found[K].Value >= 0.f) { HeadingAt = K; }
+		}
+		int M = 0;
+		FCmd Merged[16];
+		for (int K = 0; K < N; ++K)
+		{
+			FCmd C = Found[K];
+			if (C.Type == ECmd::None)
+			{
+				continue;
+			}
+			if (HeadingAt >= 0 && C.Type == ECmd::Rudder && C.Value != 0.f)
+			{
+				Found[HeadingAt].Turn = C.Value > 0.f ? 1 : -1;
+				continue;
+			}
+			if (HeadingAt >= 0 && C.Type == ECmd::Heading && C.Value < 0.f)
+			{
+				continue;   // 「針路 090 ヨーソロー」
+			}
+			Merged[M++] = C;
+		}
+		// copy the turn set above into the merged heading, then keep only the last of each kind of setting
+		for (int K = 0; K < M; ++K)
+		{
+			if (Merged[K].Type == ECmd::Heading && Merged[K].Value >= 0.f && HeadingAt >= 0) { Merged[K].Turn = Found[HeadingAt].Turn; }
+		}
+		int Count = 0;
+		for (int K = 0; K < M; ++K)
+		{
+			const ECmd T = Merged[K].Type;
+			bool bLater = false;
+			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar
+				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow)   // 「状況報告」 is one report
+			{
+				for (int L = K + 1; L < M; ++L) { bLater |= Merged[L].Type == T; }
+			}
+			if (!bLater && Count < MaxOut)
+			{
+				Out[Count++] = Merged[K];
+			}
+		}
+		return Count;
+	}
+
+	// ------------------------------------------------------------------ 21e: fixing what speech recognition misheard
+
+	namespace Reading
+	{
+		/** consonant class and vowel of a katakana mora: voiced and unvoiced share a class (カ/ガ, ス/ズ, ハ/バ/パ) */
+		struct FMoraSound { wchar_t C = 0; wchar_t V = 0; };
+
+		inline FMoraSound SoundOf(wchar_t Ch)
+		{
+			// rows of the kana table: consonant class, then the five vowels in order
+			struct FRow { wchar_t C; const wchar_t* Kana; };
+			static const FRow Rows[] = {
+				{ L'-', L"アイウエオ" }, { L'-', L"ァィゥェォ" },
+				{ L'k', L"カキクケコ" }, { L'k', L"ガギグゲゴ" },
+				{ L's', L"サシスセソ" }, { L's', L"ザジズゼゾ" },
+				{ L't', L"タチツテト" }, { L't', L"ダヂヅデド" },
+				{ L'n', L"ナニヌネノ" }, { L'h', L"ハヒフヘホ" }, { L'h', L"バビブベボ" }, { L'h', L"パピプペポ" },
+				{ L'm', L"マミムメモ" }, { L'y', L"ヤ\0ユ\0ヨ" }, { L'y', L"ャ\0ュ\0ョ" }, { L'r', L"ラリルレロ" }, { L'w', L"ワ\0\0\0ヲ" },
+			};
+			static const wchar_t Vowels[] = L"aiueo";
+			for (const FRow& R : Rows)
+			{
+				for (int I = 0; I < 5; ++I)
+				{
+					if (R.Kana[I] == Ch && Ch != 0)
+					{
+						return { R.C, Vowels[I] };
+					}
+				}
+			}
+			if (Ch == L'ヴ') { return { L'h', L'u' }; }
+			if (Ch == L'ン') { return { L'N', L'N' }; }
+			if (Ch == L'ッ') { return { L'Q', L'Q' }; }
+			if (Ch == L'ー') { return { L'R', L'R' }; }
+			return { Ch, Ch };
+		}
+
+		inline bool IsSmall(wchar_t Ch)
+		{
+			return Ch == L'ャ' || Ch == L'ュ' || Ch == L'ョ' || Ch == L'ァ' || Ch == L'ィ' || Ch == L'ゥ' || Ch == L'ェ' || Ch == L'ォ';
+		}
+
+		/** hiragana -> katakana, then cut into morae (キョ is one mora) */
+		inline std::vector<std::wstring> Morae(const std::wstring& Text)
+		{
+			std::vector<std::wstring> Out;
+			for (wchar_t Ch : Text)
+			{
+				if (Ch >= 0x3041 && Ch <= 0x3096)
+				{
+					Ch = wchar_t(Ch + 0x60);
+				}
+				if (IsSmall(Ch) && !Out.empty())
+				{
+					Out.back().push_back(Ch);
+				}
+				else
+				{
+					Out.push_back(std::wstring(1, Ch));
+				}
+			}
+			return Out;
+		}
+
+		/** 0 the same, 0.5 the same consonant class or the same vowel (トリ / オリ, オウ / コウ), 1 otherwise */
+		inline float MoraCost(const std::wstring& A, const std::wstring& B)
+		{
+			if (A == B)
+			{
+				return 0.f;
+			}
+			const FMoraSound SA = SoundOf(A[0]), SB = SoundOf(B[0]);
+			const wchar_t VA = A.size() > 1 ? SoundOf(A.back()).V : SA.V;
+			const wchar_t VB = B.size() > 1 ? SoundOf(B.back()).V : SB.V;
+			if (SA.C == L'N' || SA.C == L'Q' || SA.C == L'R' || SB.C == L'N' || SB.C == L'Q' || SB.C == L'R')
+			{
+				return 1.f;
+			}
+			return (SA.C == SB.C || VA == VB) ? 0.5f : 1.f;
+		}
+
+		/** weighted edit distance between two runs of morae; an extra ッ / ン / ー / ウ / イ in what was heard costs half */
+		inline float Distance(const std::vector<std::wstring>& A, size_t A0, size_t ALen, const std::vector<std::wstring>& B)
+		{
+			auto Soft = [](const std::wstring& M) { const wchar_t C = M[0]; return C == L'ッ' || C == L'ン' || C == L'ー' || C == L'ウ' || C == L'イ'; };
+			const size_t N = ALen, M = B.size();
+			std::vector<float> Prev(M + 1), Cur(M + 1);
+			// a mora of the word that was not heard costs 1 (シロ is not シンロ); an extra soft mora heard costs 0.5
+			for (size_t J = 0; J <= M; ++J) { Prev[J] = float(J); }
+			for (size_t I = 1; I <= N; ++I)
+			{
+				const std::wstring& X = A[A0 + I - 1];
+				Cur[0] = Prev[0] + (Soft(X) ? 0.5f : 1.f);
+				for (size_t J = 1; J <= M; ++J)
+				{
+					const float Sub = Prev[J - 1] + MoraCost(X, B[J - 1]);
+					const float Del = Prev[J] + (Soft(X) ? 0.5f : 1.f);
+					const float Ins = Cur[J - 1] + 1.f;
+					Cur[J] = std::fmin(Sub, std::fmin(Del, Ins));
+				}
+				std::swap(Prev, Cur);
+			}
+			return Prev[M];
+		}
+
+		struct FWord { const wchar_t* Kana; const wchar_t* Word; bool bDigitAfter; bool bExact = false; };   // bExact: only as heard, never "corrected" into
+
+		/** the words of the orders, read the way the speech engine reads them (long vowels as オ / ウ) */
+		inline const std::vector<FWord>& Words()
+		{
+			static const std::vector<FWord> W = {
+				{ L"オモカジ", L"面舵", false }, { L"トリカジ", L"取舵", false }, { L"カジチュウオオ", L"舵中央", false },
+				{ L"ヨオソロオ", L"ヨーソロー", false }, { L"ヨオソロ", L"ヨーソロー", false },
+				{ L"シンロ", L"針路", false }, { L"ケイロ", L"針路", false }, { L"ホオイ", L"方位", false }, { L"ヘンシン", L"変針", false }, { L"ハンテン", L"反転", false },
+				{ L"フカサ", L"深さ", false }, { L"センボオキョオシンド", L"潜望鏡深度", false }, { L"センボオキョオ", L"潜望鏡", false },
+				{ L"キンキュウフジョオ", L"緊急浮上", false }, { L"フジョオ", L"浮上", false }, { L"センコオ", L"潜航", false },
+				{ L"ゼンシン", L"前進", false }, { L"コオシン", L"後進", false }, { L"ゼンソク", L"全速", false }, { L"キョオソク", L"強速", false },
+				{ L"ハンソク", L"半速", false }, { L"ビソク", L"微速", false }, { L"テイシ", L"停止", false }, { L"イッパイ", L"いっぱい", false },
+				{ L"アクティブ", L"アクティブ", false }, { L"パッシブ", L"パッシブ", false }, { L"ソナア", L"ソナー", false },
+				{ L"ギョライ", L"魚雷", false }, { L"ミサイル", L"ミサイル", false }, { L"キライ", L"機雷", false }, { L"デコイ", L"デコイ", false },
+				{ L"ハッシャ", L"発射", false }, { L"フセツ", L"敷設", false }, { L"モクヒョオ", L"目標", false }, { L"エス", L"S", true },
+				{ L"ジョオキョオ", L"状況", false }, { L"ホオコク", L"報告", false }, { L"トリケシ", L"取り消し", false },
+				// a point to fire at: 「方位 090、距離 5 キロ」「北東 3 キロ」
+				{ L"キョリ", L"距離", false }, { L"キロ", L"キロ", false, true }, { L"メエトル", L"メートル", false },
+				{ L"ホクトオ", L"北東", false }, { L"ナントオ", L"南東", false }, { L"ナンセイ", L"南西", false }, { L"ホクセイ", L"北西", false },
+				{ L"キタ", L"北", false, true }, { L"ヒガシ", L"東", false, true }, { L"ミナミ", L"南", false, true }, { L"ニシ", L"西", false, true },
+				// near words with another meaning are words too, so they are not "corrected" into an order (減速 is not 全速)
+				{ L"ゲンソク", L"減速", false }, { L"カソク", L"加速", false }, { L"タンシン", L"探信", false }, { L"ハンタイ", L"反対", false },
+				{ L"ジュンコオ", L"巡航", false }, { L"スイチョク", L"垂直", false },   // 巡航ミサイル is not 潜航 (heard with a real microphone)
+				{ L"タンカア", L"タンカー", false }, { L"キャクセン", L"客船", false }, { L"コンテナセン", L"コンテナ船", false },
+				// particles and the verbs of the orders: heard right, they stay (を追い is not 方位)
+				{ L"ヲ", L"を", false, true }, { L"オイ", L"追い", false, true }, { L"オエ", L"追え", false, true }, { L"ネラエ", L"狙え", false, true }, { L"ウテ", L"撃て", false, true },
+			};
+			return W;
+		}
+
+		/** how far a word of N morae may be from what was heard */
+		inline float Allowed(size_t N)
+		{
+			return N <= 1 ? 0.f : (N <= 3 ? 0.5f : (N <= 5 ? 1.f : 1.5f));
+		}
+	}
+
+	/** One run of Japanese as the speech engine read it (katakana or hiragana). Words of the orders that were misheard
+	 *  but read close enough are put back (オオシンイッパイ -> 後進いっぱい, オリカジ -> 取舵, ヘンシン -> 変針); the rest
+	 *  stays as hiragana. bDigitAfter: digits follow this run (エス only counts before a number: デス3 -> S3).
+	 *  bChanged tells whether a misheard word was replaced (an exact word does not count). */
+	inline std::wstring FixByReading(const std::wstring& Kana, bool bDigitAfter, bool* bChanged = nullptr)
+	{
+		using namespace Reading;
+		// the long-vowel mark as the speech engine writes it, the vowel itself (ヨーソロー -> ヨオソロオ)
+		std::wstring K2 = Kana;
+		for (size_t I = 1; I < K2.size(); ++I)
+		{
+			if (K2[I] == L'ー')
+			{
+				const wchar_t V = SoundOf(K2[I - 1] >= 0x3041 && K2[I - 1] <= 0x3096 ? wchar_t(K2[I - 1] + 0x60) : K2[I - 1]).V;
+				const wchar_t* Kv = V == L'a' ? L"ア" : V == L'i' ? L"イ" : V == L'u' ? L"ウ" : V == L'e' ? L"エ" : V == L'o' ? L"オ" : nullptr;
+				if (Kv)
+				{
+					K2[I] = Kv[0];
+				}
+			}
+		}
+		const std::vector<std::wstring> In = Morae(K2);
+		std::vector<std::vector<std::wstring>> W;
+		for (const FWord& Wd : Words())
+		{
+			W.push_back(Morae(Wd.Kana));
+		}
+		// the best split of the whole run (not left to right: ゼンジュンコオ is ぜん＋巡航, not 前進＋こお). Each word costs
+		// its distance (a hair more, so a heard mora before an exact word stays out of it: ど＋変針), each mora kept as heard
+		// costs 1. For each start and length only the closest word counts; two different words equally close are a tie,
+		// and a tie that is not exact is not used.
+		const size_t NIn = In.size();
+		struct FPick { int K = -1; float D = 0.f; };
+		std::vector<std::vector<FPick>> Pick(NIn, std::vector<FPick>(NIn + 2));
+		for (size_t I = 0; I < NIn; ++I)
+		{
+			std::vector<bool> Tie(NIn + 2, false);
+			std::vector<float> BestD(NIn + 2, 99.f);
+			for (size_t K = 0; K < W.size(); ++K)
+			{
+				const FWord& Wd = Words()[K];
+				const size_t N = W[K].size();
+				for (size_t L = N > 1 ? N - 1 : 1; L <= N + 1 && I + L <= NIn; ++L)
+				{
+					if (Wd.bDigitAfter && !(bDigitAfter && I + L == NIn))
+					{
+						continue;
+					}
+					const float D = Distance(In, I, L, W[K]);
+					if (D > Allowed(N) || (Wd.bExact && D > 0.f))
+					{
+						continue;
+					}
+					// a mora heard before the word is not part of it (ンジュンコオ is ん＋巡航): the next start takes it
+					if (L > 1 && Distance(In, I + 1, L - 1, W[K]) < D - 1e-4f)
+					{
+						continue;
+					}
+					if (D < BestD[L] - 1e-4f)
+					{
+						BestD[L] = D;
+						Pick[I][L] = { int(K), D };
+						Tie[L] = false;
+					}
+					else if (std::fabs(D - BestD[L]) < 1e-4f && std::wcscmp(Words()[Pick[I][L].K].Word, Wd.Word) != 0)
+					{
+						Tie[L] = true;
+					}
+				}
+			}
+			for (size_t L = 1; L <= NIn + 1; ++L)
+			{
+				if (Tie[L] && BestD[L] > 0.f)
+				{
+					Pick[I][L].K = -1;
+				}
+			}
+		}
+		std::vector<float> Cost(NIn + 1, 0.f);
+		std::vector<size_t> Step(NIn + 1, 1);
+		for (size_t I = NIn; I-- > 0;)
+		{
+			Cost[I] = Cost[I + 1] + 1.f;
+			Step[I] = 0;   // 0 = keep one mora
+			for (size_t L = 1; I + L <= NIn; ++L)
+			{
+				if (Pick[I][L].K >= 0)
+				{
+					const float C = Cost[I + L] + Pick[I][L].D * 1.01f;
+					if (C < Cost[I] - 1e-4f || (std::fabs(C - Cost[I]) < 1e-4f && Step[I] > 0 && L > Step[I]))
+					{
+						Cost[I] = C;
+						Step[I] = L;
+					}
+				}
+			}
+		}
+		std::wstring Out;
+		for (size_t I = 0; I < NIn;)
+		{
+			if (Step[I] > 0)
+			{
+				const FPick& P = Pick[I][Step[I]];
+				Out += Words()[P.K].Word;
+				if (P.D > 0.f && bChanged)
+				{
+					*bChanged = true;
+				}
+				I += Step[I];
+				continue;
+			}
+			// not a word of the orders: keep it, as hiragana (particles and endings then read as filler)
+			for (wchar_t Ch : In[I])
+			{
+				Out.push_back(Ch >= 0x30A1 && Ch <= 0x30F6 ? wchar_t(Ch - 0x60) : Ch);
+			}
+			++I;
+		}
+		return Out;
+	}
+	/** True when Fixed brings in an order word the run did not have as written: a misheard word (変身 -> 変針), or a
+	 *  word written with other kanji that reads the same (全身 -> 前進, 進路 -> 針路, 要素ロー -> ヨーソロー). */
+	inline bool AddsOrderWord(const std::wstring& Original, const std::wstring& Fixed)
+	{
+		static const wchar_t* Orders[] = {
+			L"面舵", L"取舵", L"舵中央", L"ヨーソロー", L"針路", L"方位", L"変針", L"反転", L"深さ", L"潜望鏡深度", L"潜望鏡",
+			L"緊急浮上", L"浮上", L"潜航", L"前進", L"後進", L"全速", L"強速", L"半速", L"微速", L"停止", L"魚雷", L"機雷",
+			L"発射", L"敷設", L"目標", L"状況", L"報告", L"取り消し", L"距離", L"北東", L"南東", L"南西", L"北西" };
+		for (const wchar_t* W : Orders)
+		{
+			if (Fixed.find(W) != std::wstring::npos && Original.find(W) == std::wstring::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Three-figure bearings said the sailor's way, as digits: マルキュウマル -> 090, ヒトハチマル -> 180 (katakana or hiragana). */
+	inline std::wstring SailorDigits(const std::wstring& Text)
+	{
+		static const wchar_t* Names[] = { L"マル", L"ヒト", L"フタ", L"サン", L"ヨン", L"ゴ", L"ロク", L"ナナ", L"ハチ", L"キュウ" };
+		std::wstring K = Text;
+		for (wchar_t& C : K)
+		{
+			if (C >= 0x3041 && C <= 0x3096) { C = wchar_t(C + 0x60); }
+		}
+		auto DigitAt = [&](size_t I, size_t& Len) -> int
+		{
+			int Best = -1;
+			Len = 0;
+			for (int D = 0; D < 10; ++D)
+			{
+				const size_t N = std::wcslen(Names[D]);
+				if (K.compare(I, N, Names[D]) == 0 && N > Len) { Best = D; Len = N; }
+			}
+			return Best;
+		};
+		std::wstring Out;
+		for (size_t I = 0; I < Text.size();)
+		{
+			size_t J = I, L = 0;
+			std::wstring Digits;
+			while (Digits.size() < 3 && J < K.size())
+			{
+				const int D = DigitAt(J, L);
+				if (D < 0) { break; }
+				Digits.push_back(wchar_t(L'0' + D));
+				J += L;
+			}
+			size_t L2 = 0;
+			if (Digits.size() == 3 && (J >= K.size() || DigitAt(J, L2) < 0))
+			{
+				Out += Digits;
+				I = J;
+				continue;
+			}
+			Out.push_back(Text[I]);
+			++I;
+		}
+		return Out;
+	}
+}

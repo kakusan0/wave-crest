@@ -1,0 +1,268 @@
+﻿// Phase 21a: unit tests for Source/MyProject/CrewMath.h (no engine needed).
+// Build (Windows, VS developer prompt): cl /EHsc /std:c++17 /utf-8 /I ..\..\..\..\Source\MyProject test_crew_math.cpp
+#include "CrewMath.h"
+#include <cmath>
+#include <cstdio>
+
+using namespace CrewMath;
+static int Fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++Fails; } } while (0)
+
+static int Parse(const wchar_t* T, FCmd* Out) { return ParseQuick(T, Out, 8); }
+static const FCmd* Find(const FCmd* C, int N, ECmd T)
+{
+	for (int I = 0; I < N; ++I) { if (C[I].Type == T) { return &C[I]; } }
+	return nullptr;
+}
+
+int main()
+{
+	FCmd C[8];
+	int N;
+
+	// the plan's example: rudder word + heading = turn that way to the heading, plus depth and engine
+	N = Parse(L"面舵、針路 090、深さ 150、強速", C);
+	CHECK(N == 3);
+	CHECK(Find(C, N, ECmd::Heading) && Find(C, N, ECmd::Heading)->Value == 90.f && Find(C, N, ECmd::Heading)->Turn == 1);
+	CHECK(Find(C, N, ECmd::Depth) && Find(C, N, ECmd::Depth)->Value == 150.f);
+	CHECK(Find(C, N, ECmd::Engine) && Find(C, N, ECmd::Engine)->Value == 3.f);
+	CHECK(!Find(C, N, ECmd::Rudder));
+
+	// rudder alone, with degrees, full, back to midships
+	N = Parse(L"取舵15度", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Rudder && C[0].Value == -15.f);
+	N = Parse(L"おもかじいっぱい", C);
+	CHECK(N == 1 && C[0].Value == 30.f);
+	N = Parse(L"面舵", C);
+	CHECK(N == 1 && C[0].Value == 15.f);
+	N = Parse(L"舵中央", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Rudder && C[0].Value == 0.f);
+
+	// numbers: full-width, kanji both ways, kana read-out
+	N = Parse(L"針路０４５", C);
+	CHECK(N == 1 && C[0].Value == 45.f && C[0].Turn == 0);
+	N = Parse(L"深さ百五十", C);
+	CHECK(N == 1 && C[0].Value == 150.f);
+	N = Parse(L"針路一八〇", C);
+	CHECK(N == 1 && C[0].Value == 180.f);
+	N = Parse(L"取舵、針路まるきゅうまる", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Heading && C[0].Value == 90.f && C[0].Turn == -1);
+
+	// steady
+	N = Parse(L"ヨーソロー", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Heading && C[0].Value < 0.f);
+	N = Parse(L"針路270ようそろ", C);
+	CHECK(N == 1 && C[0].Value == 270.f);
+
+	// depth words
+	N = Parse(L"潜望鏡深度", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Depth && C[0].Value == 18.f);
+	N = Parse(L"浮上", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Depth && C[0].Value == 0.f);
+	N = Parse(L"緊急浮上", C);
+	CHECK(N == 1 && C[0].Type == ECmd::EmergencyBlow);
+
+	// engine: longest word wins
+	N = Parse(L"後進全速", C);
+	CHECK(N == 1 && C[0].Value == -3.f);
+	N = Parse(L"前進微速", C);
+	CHECK(N == 1 && C[0].Value == 1.f);
+	N = Parse(L"機関停止", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Engine && C[0].Value == 0.f);
+
+	// weapons, sonar, targets
+	N = Parse(L"魚雷発射", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Fire && C[0].Weapon == EWeapon::Torpedo);
+	N = Parse(L"目標S2、ミサイル発射", C);
+	CHECK(N == 2 && C[0].Type == ECmd::Target && C[0].Index == 1 && C[1].Weapon == EWeapon::Missile);
+	N = Parse(L"デコイ発射", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Decoy);
+	N = Parse(L"機雷敷設", C);
+	CHECK(N == 1 && C[0].Weapon == EWeapon::Mine);
+	N = Parse(L"アクティブ・ソナー", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Sonar && C[0].bOn);
+	N = Parse(L"次の目標", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Target && C[0].Index == -1);
+	N = Parse(L"撃ち方やめ", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Cancel);
+	N = Parse(L"状況報告", C);
+	CHECK(N == 1 && C[0].Type == ECmd::Report);
+
+	// not understood: for the LLM
+	CHECK(Parse(L"あの船の後ろにつけ", C) == 0);
+	CHECK(Parse(L"SSN", C) == 0);
+
+	// validation
+	FBoatState S;
+	S.DepthM = 50.f;
+	S.ReachM = 120.f;
+	FCmd V;
+	V.Type = ECmd::Depth; V.Value = 150.f;
+	CHECK(Validate(V, S) == EVerdict::TooDeepForFloor);
+	V.Value = 100.f;
+	CHECK(Validate(V, S) == EVerdict::Ok);
+	S.ReachM = 10000.f;
+	V.Value = 600.f;
+	CHECK(Validate(V, S) == EVerdict::Ok);                     // past the test depth (490 m): allowed, with a warning
+	V.Value = 800.f;
+	CHECK(Validate(V, S) == EVerdict::BelowCrush);             // past the collapse depth (730 m)
+	V.Type = ECmd::Rudder; V.Value = 40.f;
+	CHECK(Validate(V, S) == EVerdict::Clamped && V.Value == 30.f);
+	V.Type = ECmd::Engine; V.Value = 5.f;
+	CHECK(Validate(V, S) == EVerdict::Clamped && V.Value == 3.f);
+	V.Type = ECmd::Heading; V.Value = 360.f;
+	CHECK(Validate(V, S) == EVerdict::Ok && V.Value == 0.f);
+	V.Type = ECmd::Fire; V.Weapon = EWeapon::Missile;
+	CHECK(Validate(V, S) == EVerdict::MissileTooDeep);
+	S.DepthM = 18.f;
+	CHECK(Validate(V, S) == EVerdict::NoTarget);
+	S.NumContacts = 2;
+	CHECK(Validate(V, S) == EVerdict::Ok);
+	V.Weapon = EWeapon::Torpedo; S.bTubeFree = false;
+	CHECK(Validate(V, S) == EVerdict::TubesBusy);
+	V.Type = ECmd::Target; V.Index = 6;
+	CHECK(Validate(V, S) == EVerdict::Ok);   // numbers are checked against the sonar's list in the pawn
+	S.NumContacts = 0;
+	CHECK(Validate(V, S) == EVerdict::NoContact);
+	S.NumContacts = 2;
+	S.bEmergencyBlow = true;
+	V.Type = ECmd::Depth; V.Value = 40.f;
+	CHECK(Validate(V, S) == EVerdict::Blowing);
+
+	// heading error: the short way, or the ordered way until within 10 degrees
+	CHECK(std::fabs(HeadingErrorDeg(350.f, 10.f, 0) - 20.f) < 1e-3f);
+	CHECK(std::fabs(HeadingErrorDeg(10.f, 350.f, 0) + 20.f) < 1e-3f);
+	CHECK(std::fabs(HeadingErrorDeg(0.f, 270.f, 1) - 270.f) < 1e-3f);
+	CHECK(std::fabs(HeadingErrorDeg(0.f, 90.f, -1) + 270.f) < 1e-3f);
+	CHECK(std::fabs(HeadingErrorDeg(0.f, 355.f, 1) + 5.f) < 1e-3f);
+
+	// the helmsman brings the boat round to the ordered heading without overshooting (the pawn's turn model)
+	for (const float Kn : { 4.f, 12.f, 28.f })
+	{
+		using namespace SubmarineMath;
+		const float Speed = Kn * KnToMs;
+		float Hdg = 0.f, Rudder = 0.f, MaxPast = 0.f;
+		int Turn = 1;
+		const float Want = 270.f;   // come right the long way
+		for (int I = 0; I < 20 * 1200; ++I)
+		{
+			const float Dt = 0.05f;
+			const float Yaw = YawRateDegS(Speed, Rudder);
+			float Err = HeadingErrorDeg(Hdg, Want, Turn);
+			if (std::fabs(Err) < 10.f) { Turn = 0; }
+			Rudder = StepRudder(Rudder, HelmRudderDeg(Err, Yaw), Dt);
+			Hdg = std::fmod(Hdg + YawRateDegS(Speed, Rudder) * Dt + 360.f, 360.f);
+			if (Turn == 0) { const float E = HeadingErrorDeg(Hdg, Want, 0); MaxPast = E < MaxPast ? E : MaxPast; }
+		}
+		const float Left = HeadingErrorDeg(Hdg, Want, 0);
+		std::printf("helm %.0f kn: off by %.2f deg after 20 min, overshoot %.2f deg\n", Kn, Left, -MaxPast);
+		CHECK(std::fabs(Left) < 0.5f);
+		CHECK(-MaxPast < 1.5f);
+	}
+	// 21c: whole sentence understood or not (partly understood goes to the AI)
+	{
+		bool W = false;
+		CHECK(ParseQuick(L"面舵、針路 090、深さ 150、強速", C, 8, &W) == 3 && W);
+		CHECK(ParseQuick(L"針路をまるきゅうまるにしろ", C, 8, &W) == 1 && W);
+		CHECK(ParseQuick(L"深さ百メートルだ", C, 8, &W) == 1 && W);
+		CHECK(ParseQuick(L"ヨーソロー", C, 8, &W) == 1 && W);
+		CHECK(ParseQuick(L"後進いっぱい", C, 8, &W) == 1 && W && C[0].Value == -3.f);
+		CHECK(ParseQuick(L"全速で南へ", C, 8, &W) == 1 && !W);
+		CHECK(ParseQuick(L"コンテナ船にミサイルを撃て", C, 8, &W) == 1 && !W);
+		CHECK(ParseQuick(L"アクティブを止めろ、パッシブに戻せ", C, 8, &W) >= 1 && !W);
+		CHECK(ParseQuick(L"おはよう副長", C, 8, &W) == 0 && !W);
+	}
+
+	// 21e: misheard words put back by their reading (the speech engine's katakana)
+	{
+		auto Fix = [](const wchar_t* K, bool bDigit = false) { return FixByReading(K, bDigit); };
+		CHECK(Fix(L"オオシンイッパイ") == L"後進いっぱい");          // 往診いっぱい
+		CHECK(Fix(L"ホオシンイッパイ") == L"後進いっぱい");          // 方針一杯
+		CHECK(Fix(L"トルカズイッパイ") == L"取舵いっぱい");          // 取る数いっぱい
+		CHECK(Fix(L"トリカジイッパイ") == L"取舵いっぱい");          // 鳥火事いっぱい
+		CHECK(Fix(L"オリカジイッパイ") == L"取舵いっぱい");
+		CHECK(Fix(L"モモカジ") == L"面舵");                        // 桃火事
+		CHECK(Fix(L"オモカジ") == L"面舵");
+		CHECK(Fix(L"チンロ") == L"針路");                          // 陳路
+		CHECK(Fix(L"ミギニ") == L"みぎに");
+		CHECK(Fix(L"ヘンシンシロ") == L"変針しろ");                // 変身しろ
+		CHECK(Fix(L"デス", true) == L"S");                         // デス3
+		CHECK(Fix(L"デス", false) == L"です");
+		CHECK(Fix(L"ゼンシンゼンソク") == L"前進全速");
+		CHECK(Fix(L"タンカアヲオエ") == L"タンカーを追え");
+		CHECK(Fix(L"タンカアヲオイ") == L"タンカーを追い");           // not タンカー方位 (21e in game)
+		CHECK(Fix(L"ドヘンシンシロ") == L"ど変針しろ");               // 度変身しろ: the ど stays
+		CHECK(Fix(L"オモカシ") == L"面舵");                           // おもかし (kana only, read without the engine)
+		CHECK(Fix(L"チョオソク") == L"強速");                         // 潮速
+		CHECK(Fix(L"ヨーソロー") == L"ヨーソロー");                   // the long-vowel mark (kana run read without the engine)
+		CHECK(Fix(L"タンカー") == L"タンカー");
+		CHECK(Fix(L"ゼンジュンコオミサイルハッシャ") == L"ぜん巡航ミサイル発射");   // 全巡航ミサイル (real microphone): not 前進
+		CHECK(Fix(L"ゼンシンハンソク") == L"前進半速");
+		CHECK(AddsOrderWord(L"全身", Fix(L"ゼンシン")));                 // 全身、半速 (real microphone): 前進
+		CHECK(AddsOrderWord(L"要素ロー", Fix(L"ヨウソロー")));            // 要素ロー -> ヨーソロー
+		CHECK(Fix(L"ケイロ") == L"針路" && AddsOrderWord(L"経路", L"針路"));
+		CHECK(!AddsOrderWord(L"前進", Fix(L"ゼンシン")));                 // written right: left alone
+		CHECK(!AddsOrderWord(L"原則", Fix(L"ゲンソク")));                 // 減速 is not an order word to bring in
+		CHECK(SailorDigits(L"面舵、経路、マルキュウマル") == L"面舵、経路、090");
+		CHECK(SailorDigits(L"針路ヒトハチマル") == L"針路180");
+		CHECK(SailorDigits(L"まるにさん") == L"まるにさん");             // only the sailor's names, three of them
+		CHECK(SailorDigits(L"サンマル") == L"サンマル");
+		CHECK(Fix(L"スイチョクハッシャノジュンコオミサイルハッシャ") == L"垂直発射の巡航ミサイル発射");   // not 潜航 (real microphone, 12-06)
+		CHECK(Fix(L"トルスウイッパイ").find(L"追い") == std::wstring::npos);   // 取る数いっぱい: ウイ is not 追い (exact words only)
+		CHECK(Fix(L"センボオキョオシンド") == L"潜望鏡深度");
+		CHECK(Fix(L"ゲンソクシロ") == L"減速しろ");               // not 全速
+		CHECK(Fix(L"フカクモグレ") == L"ふかくもぐれ");
+		bool bCh = false;
+		FixByReading(L"オオシンイッパイ", false, &bCh);
+		CHECK(bCh);
+		bCh = false;
+		FixByReading(L"コオシンイッパイ", false, &bCh);
+		CHECK(!bCh);
+		bCh = false;
+		FixByReading(L"ヨーソロー", false, &bCh);
+		CHECK(!bCh);                                              // heard right: the run keeps how it was written
+		bool W = false;
+		CHECK(ParseQuick(Fix(L"オオシンイッパイ").c_str(), C, 8, &W) == 1 && W && C[0].Value == -3.f);
+		CHECK(ParseQuick((Fix(L"トリカジイッパイ")).c_str(), C, 8, &W) == 1 && W && C[0].Type == ECmd::Rudder && C[0].Value == -30.f);
+	}
+
+	// fire at a point: bearing and range
+	{
+		auto Fix = [](const wchar_t* K) { return FixByReading(K, false); };
+		FCmd C[8];
+		bool W = false;
+		int N = ParseQuick(L"方位 090、距離 5 km に魚雷発射", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Fire && C[0].Weapon == EWeapon::Torpedo && C[0].AimBearing == 90.f && C[0].AimKm == 5.f);
+		N = ParseQuick(L"北東 3 キロにミサイル発射", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Weapon == EWeapon::Missile && C[0].AimBearing == 45.f && C[0].AimKm == 3.f);
+		N = ParseQuick(L"方位ひとはちまる、2000 メートルに機雷敷設", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Weapon == EWeapon::Mine && C[0].AimBearing == 180.f && C[0].AimKm == 2.f);
+		N = ParseQuick(L"距離 4 キロに魚雷撃て", C, 8, &W);
+		CHECK(N == 1 && W && C[0].AimBearing < 0.f && C[0].AimKm == 4.f);   // straight ahead
+		N = ParseQuick(L"方位 270", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Heading && C[0].Value == 270.f);   // no fire: still a heading
+		N = ParseQuick(L"面舵、方位 090、距離 5 キロに魚雷発射", C, 8, &W);
+		CHECK(N == 2 && Find(C, N, ECmd::Rudder) && Find(C, N, ECmd::Fire) && Find(C, N, ECmd::Fire)->AimBearing == 90.f);
+		N = ParseQuick(L"北東へ", C, 8, &W);
+		CHECK(N == 0 && !W);
+		FBoatState S;
+		S.NumContacts = 0;
+		FCmd M;
+		M.Type = ECmd::Fire;
+		M.Weapon = EWeapon::Missile;
+		CHECK(Validate(M, S) == EVerdict::NoTarget);
+		M.AimKm = 5.f;
+		M.AimBearing = 370.f;
+		CHECK(Validate(M, S) == EVerdict::Ok && M.AimBearing == 10.f);
+		M.Weapon = EWeapon::Mine;
+		M.AimKm = 9.f;
+		CHECK(Validate(M, S) == EVerdict::Clamped && M.AimKm == MineAimMaxKm);
+		CHECK(Fix(L"ホオイマルキュウマルキョリゴキロニギョライハッシャ") == L"方位090距離5キロに魚雷発射" ||
+			Fix(L"ホオイマルキュウマルキョリゴキロニギョライハッシャ").find(L"距離") != std::wstring::npos);
+		const std::wstring F = Fix(L"ホクトオサンキロニミサイルハッシャ");
+		CHECK(F.find(L"北東") != std::wstring::npos && F.find(L"キロ") != std::wstring::npos);
+	}
+
+	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
+	return Fails ? 1 : 0;
+}

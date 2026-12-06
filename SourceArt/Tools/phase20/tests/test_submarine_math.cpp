@@ -13,7 +13,9 @@ int main()
 	// depth orders step through the stops and stay in range
 	CHECK(NextDepthStop(0.f, +1) == 18.f);
 	CHECK(NextDepthStop(18.f, +1) == 40.f);
-	CHECK(NextDepthStop(400.f, +1) == 400.f);
+	CHECK(NextDepthStop(490.f, +1) == 490.f);   // the deepest stop is the test depth
+	CHECK(NextDepthStop(250.f, +1) == 350.f);
+	CHECK(TestDepthM < CrushDepthM && std::fabs(TestDepthM / CrushDepthM - 2.f / 3.f) < 0.02f);
 	CHECK(NextDepthStop(40.f, -1) == 18.f);
 	CHECK(NextDepthStop(18.f, -1) == 0.f);
 	CHECK(NextDepthStop(0.f, -1) == 0.f);

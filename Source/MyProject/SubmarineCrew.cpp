@@ -1,0 +1,1021 @@
+﻿// Phase 21: the AI crew of the submarine - orders (21a), numbered sonar contacts and the crew's own reports (21b).
+// Members of ASubmarinePawn kept apart from SubmarinePawn.cpp. Design: Prompts/Phase21_SubAICrew.md.
+#include "SubmarinePawn.h"
+#include "SubmarineMath.h"
+#include "SubWeapons.h"
+#include "AIShipActor.h"
+#include "EngineUtils.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+#include "InputActionValue.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "CrewAISubsystem.h"
+#include "CrewVoiceSubsystem.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+
+namespace
+{
+	const TCHAR* CrewWeaponWord(CrewMath::EWeapon W)
+	{
+		return W == CrewMath::EWeapon::Missile ? TEXT("ミサイル") : (W == CrewMath::EWeapon::Mine ? TEXT("機雷") : TEXT("魚雷"));
+	}
+
+	float BearingDeg(const FVector& From, const FVector& To)
+	{
+		const FVector D = To - From;
+		return FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
+	}
+
+	/** A contact keeps its number while it is the same ship: AI ships by their ship id (the 3D hulls are pooled and
+	 *  handed to other ships), everything else by the actor. */
+	int64 ContactKey(const AActor* A)
+	{
+		if (const AAIShipActor* S = Cast<AAIShipActor>(A))
+		{
+			return (int64(1) << 40) | int64(uint32(S->GetAssignedShipId()));
+		}
+		return int64(A->GetUniqueID());
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- crew lines
+
+void ASubmarinePawn::CrewSay(const TCHAR* Who, const FString& Line)
+{
+	const FString Text = FString::Printf(TEXT("%s：%s"), Who, *Line);
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (CrewLog.Num() > 0 && CrewLog.Last().Text == Text && Now - CrewLog.Last().T < 3.0)
+	{
+		return;   // the same line again at once
+	}
+	CrewLog.Add({ Now, Text });
+	if (CrewLog.Num() > 40)
+	{
+		CrewLog.RemoveAt(0);
+	}
+	UE_LOG(LogTemp, Log, TEXT("Crew: %s"), *Text);
+	// 21e: every crew member's line is also spoken in their own voice (the captain is the player)
+	if (FCString::Strcmp(Who, TEXT("艦長")) != 0)
+	{
+		if (UCrewVoiceSubsystem* Voice = UCrewVoiceSubsystem::Get(this))
+		{
+			Voice->Speak(Who, Line, this);
+		}
+	}
+}
+
+FString ASubmarinePawn::CrewLogText() const
+{
+	// the crew log panel: the last lines of the last 45 s
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	FString Out = bTalking ? FString(TEXT("● 艦長の号令を聞いています（Q を離すと伝わる）\n")) : FString();
+	int32 First = CrewLog.Num();
+	while (First > 0 && CrewLog.Num() - First < CrewLogLines && Now - CrewLog[First - 1].T < 45.0)
+	{
+		--First;
+	}
+	for (int32 I = First; I < CrewLog.Num(); ++I)
+	{
+		Out += (I > First ? TEXT("\n") : TEXT("")) + CrewLog[I].Text;
+	}
+	return Out;
+}
+
+bool ASubmarinePawn::CrewQuiet() const
+{
+	return GetWorld() && GetWorld()->GetTimeSeconds() - LastSkipSteerT < 3.f;
+}
+
+// ---------------------------------------------------------------------------------------------- numbered contacts
+
+int32 ASubmarinePawn::ContactNo(const AActor* A) const
+{
+	if (A)
+	{
+		for (const FCrewContact& E : CrewContacts)
+		{
+			if (E.Actor.Get() == A)
+			{
+				return E.No;
+			}
+		}
+	}
+	return 0;
+}
+
+AActor* ASubmarinePawn::ContactByNo(int32 No) const
+{
+	for (const FCrewContact& E : CrewContacts)
+	{
+		if (E.No == No && E.bSeen && E.Actor.IsValid())
+		{
+			return E.Actor.Get();
+		}
+	}
+	return nullptr;
+}
+
+float ASubmarinePawn::CrewContactBearing(int32 No) const
+{
+	const AActor* A = ContactByNo(No);
+	return A ? BearingDeg(GetActorLocation(), A->GetActorLocation()) : -1.f;
+}
+
+AActor* ASubmarinePawn::NextContact() const
+{
+	// the next number after the selected contact, round to the lowest
+	const int32 Cur = ContactNo(Selected.Get());
+	const FCrewContact* Lowest = nullptr;
+	const FCrewContact* Next = nullptr;
+	for (const FCrewContact& E : CrewContacts)
+	{
+		if (!E.bSeen || !E.Actor.IsValid())
+		{
+			continue;
+		}
+		if (!Lowest || E.No < Lowest->No) { Lowest = &E; }
+		if (E.No > Cur && (!Next || E.No < Next->No)) { Next = &E; }
+	}
+	const FCrewContact* Pick = Next ? Next : Lowest;
+	return Pick ? Pick->Actor.Get() : (Contacts.Num() > 0 ? Contacts[0].Get() : nullptr);
+}
+
+FString ASubmarinePawn::ContactLabel(const AActor* A) const
+{
+	const int32 No = ContactNo(A);
+	return No > 0 ? FString::Printf(TEXT("S%d %s"), No, *SubWeapons::TargetName(A)) : SubWeapons::TargetName(A);
+}
+
+void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
+{
+	const bool bQuiet = CrewQuiet();
+	const FVector Me = GetActorLocation();
+	for (FCrewContact& E : CrewContacts)
+	{
+		E.bSeen = false;
+	}
+	TArray<FString> NewLines;
+	int32 FirstNew = 0, LastNew = 0;
+	for (const TWeakObjectPtr<AActor>& W : Contacts)
+	{
+		AActor* A = W.Get();
+		if (!A)
+		{
+			continue;
+		}
+		const int64 Key = ContactKey(A);
+		FCrewContact* E = CrewContacts.FindByPredicate([Key](const FCrewContact& C) { return C.Key == Key; });
+		const float Range = FVector::Dist2D(A->GetActorLocation(), Me);
+		const float Brg = BearingDeg(Me, A->GetActorLocation());
+		if (!E)
+		{
+			E = &CrewContacts.AddDefaulted_GetRef();
+			E->Key = Key;
+			E->No = NextContactNo++;
+			E->LastRangeCm = Range;
+			NewLines.Add(FString::Printf(TEXT("新しい探知 S%d、方位 %03.0f、%s"), E->No, Brg, *SubWeapons::TargetName(A)));
+			FirstNew = FirstNew ? FirstNew : E->No;
+			LastNew = E->No;
+		}
+		E->Actor = A;
+		E->bSeen = true;
+		E->LostS = 0.f;
+		// closing: the range falls (more than ~2 kn) inside 4 km; said again only after it has opened past 6 km
+		if (!E->bClosingSaid && Range < 400000.f && Range < E->LastRangeCm - 50.f * IntervalS / 0.5f)
+		{
+			E->bClosingSaid = true;
+			if (!bQuiet)
+			{
+				CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("S%d 接近、方位 %03.0f%s"), E->No, Brg,
+					PingTimer > 0.f ? *FString::Printf(TEXT("、距離 %s"), *RangeText(Range, true)) : TEXT("")));
+			}
+		}
+		else if (E->bClosingSaid && Range > 600000.f)
+		{
+			E->bClosingSaid = false;
+		}
+		E->LastRangeCm = Range;
+	}
+	if (!bQuiet && NewLines.Num() > 3)
+	{
+		CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("新しい探知 S%d〜S%d（%d 隻）"), FirstNew, LastNew, NewLines.Num()));
+	}
+	else if (!bQuiet)
+	{
+		for (const FString& L : NewLines)
+		{
+			CrewSay(TEXT("ソナー員"), L);
+		}
+	}
+	for (int32 I = CrewContacts.Num() - 1; I >= 0; --I)
+	{
+		FCrewContact& E = CrewContacts[I];
+		if (E.bSeen)
+		{
+			continue;
+		}
+		const AActor* A = E.Actor.Get();
+		const ASubTargetActor* T = Cast<ASubTargetActor>(A);
+		if (!A || A->IsHidden() || (T && T->IsSinking()))
+		{
+			// gone with the harbour (hidden on the open sea), or sinking (the weapon has its own report)
+			if (T && T->IsSinking() && !bQuiet)
+			{
+				CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("S%d、圧壊音。沈んでいきます"), E.No));
+			}
+			CrewContacts.RemoveAt(I);
+			continue;
+		}
+		E.LostS += IntervalS;
+		if (E.LostS > 10.f)
+		{
+			if (!bQuiet)
+			{
+				CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("S%d 失探"), E.No));
+			}
+			CrewContacts.RemoveAt(I);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- the crew's own reports
+
+void ASubmarinePawn::UpdateCrewReports(float Dt)
+{
+	using namespace SubmarineMath;
+	const bool bQuiet = CrewQuiet();
+	if (const UCrewAISubsystem* AI = UCrewAISubsystem::Get(this))
+	{
+		const int32 St = int32(AI->GetState());
+		if (St != LastCrewAIState)
+		{
+			LastCrewAIState = St;
+			CrewSay(TEXT("副長"), AI->StateText());
+		}
+	}
+	// planesman: at the ordered depth
+	if (!FMath::IsNearlyEqual(DepthOrderM, ReportedDepthOrderM))
+	{
+		ReportedDepthOrderM = DepthOrderM;
+		bDepthReported = false;
+	}
+	if (!bDepthReported && !bEmergencyBlow && FMath::Abs(DepthM - DepthOrderM) < 1.5f)
+	{
+		bDepthReported = true;
+		if (!bQuiet)
+		{
+			CrewSay(TEXT("潜舵員"), DepthOrderM <= 0.f ? FString(TEXT("浮上した"))
+				: (FMath::IsNearlyEqual(DepthOrderM, PeriscopeDepthM) ? FString(TEXT("潜望鏡深度、18 m"))
+				: FString::Printf(TEXT("深さ %.0f m"), DepthOrderM)));
+		}
+	}
+	// engine room: the boat has come up (or down) to the ordered speed
+	if (Order != ReportedOrder)
+	{
+		ReportedOrder = Order;
+		bSpeedReported = false;
+	}
+	const float Want = TargetSpeedMs(Order, DepthM < SubmergedFromM);
+	if (!bSpeedReported && FMath::Abs(SpeedMs - Want) < FMath::Max(0.5f * KnToMs, 0.08f * FMath::Abs(Want)))
+	{
+		bSpeedReported = true;
+		if (!bQuiet)
+		{
+			CrewSay(TEXT("機関員"), FString::Printf(TEXT("%s、%.0f ノット"), UTF8_TO_TCHAR(OrderNameUtf8(Order)), FMath::Abs(SpeedKn())));
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- orders (21a)
+
+CrewMath::FBoatState ASubmarinePawn::CrewState() const
+{
+	CrewMath::FBoatState S;
+	S.DepthM = DepthM;
+	// as Float(): the keel stays 2 m off the floor
+	S.ReachM = SeabedDepthM - SurfacedAxisDepthCm / 100.f - SubmarineMath::HullRadiusM - 2.f;
+	S.bEmergencyBlow = bEmergencyBlow;
+	S.NumContacts = Contacts.Num();
+	bool bFree = false;
+	for (int32 K = 0; K < 4; ++K)
+	{
+		bFree |= TubeReload[K] <= 0.f && DrainT[K] <= 0.f;
+	}
+	S.bTubeFree = bFree && PendingTube == INDEX_NONE;
+	return S;
+}
+
+FString ASubmarinePawn::StatusReport() const
+{
+	int32 Loaded = 0;
+	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
+	FString R = FString::Printf(TEXT("針路 %03.0f、速力 %.0f ノット（%s）、深さ %.0f m（命令 %.0f m）、発射管 %d/4、探知 %d"),
+		FMath::Fmod(HeadingDeg + 360.f, 360.f), SpeedKn(), UTF8_TO_TCHAR(SubmarineMath::OrderNameUtf8(Order)), DepthM, DepthOrderM, Loaded, Contacts.Num());
+	if (Selected.IsValid())
+	{
+		R += FString::Printf(TEXT("、目標 %s"), *ContactLabel(Selected.Get()));
+	}
+	if (bHeadingHold)
+	{
+		R += FString::Printf(TEXT("、針路 %03.0f に保持中"), HoldHeadingDeg);
+	}
+	return R;
+}
+
+void ASubmarinePawn::SteerToHeld()
+{
+	if (!bHeadingHold)
+	{
+		return;
+	}
+	const float Err = CrewMath::HeadingErrorDeg(HeadingDeg, HoldHeadingDeg, HoldTurn);
+	if (FMath::Abs(Err) < 10.f)
+	{
+		HoldTurn = 0;   // the long way round is done: from here the shorter way
+	}
+	RudderOrderDeg = CrewMath::HelmRudderDeg(Err, SubmarineMath::YawRateDegS(SpeedMs, RudderDeg));
+	if (!bHoldReported && FMath::Abs(Err) < 1.f)
+	{
+		bHoldReported = true;
+		CrewSay(TEXT("操舵員"), FString::Printf(TEXT("針路 %03.0f ヨーソロー"), HoldHeadingDeg));
+	}
+}
+
+FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
+{
+	using namespace CrewMath;
+	FCmd C = In;
+	const FBoatState S = CrewState();
+	EVerdict V = Validate(C, S);
+	AActor* TargetPick = nullptr;
+	if (C.Type == ECmd::Target && Accepted(V))
+	{
+		TargetPick = C.Index >= 0 ? ContactByNo(C.Index + 1) : NextContact();
+		if (!TargetPick)
+		{
+			V = EVerdict::NoContact;
+		}
+	}
+	const TCHAR* Who = TEXT("副長");
+	FString Line;
+	if (!Accepted(V))
+	{
+		switch (V)
+		{
+		case EVerdict::TooDeepForFloor:
+			Who = TEXT("潜舵員");
+			Line = FString::Printf(TEXT("艦長、ここは海底が浅く、深さ %.0f m までしか潜れません"), FMath::Max(0.f, FMath::FloorToFloat(S.ReachM)));
+			break;
+		case EVerdict::BelowCrush:
+			Who = TEXT("潜舵員");
+			Line = FString::Printf(TEXT("艦長、%.0f m は圧壊深度を超えます（%.0f m まで）"), C.Value, SubmarineMath::CrushDepthM);
+			break;
+		case EVerdict::Blowing:
+			Line = TEXT("緊急浮上中です。浮上してから命じてください");
+			break;
+		case EVerdict::MissileTooDeep:
+			Who = TEXT("水雷員");
+			Line = FString::Printf(TEXT("垂直発射は深さ %.0f m より浅い所でだけ撃てます（いま %.0f m）"), MissileMaxDepthM, S.DepthM);
+			break;
+		case EVerdict::NoTarget:
+			Who = TEXT("水雷員");
+			Line = TEXT("ミサイルの目標がありません（ソナーの探知なし）。地点なら方位と距離をください");
+			break;
+		case EVerdict::NoContact:
+			Who = TEXT("ソナー員");
+			Line = S.NumContacts > 0 ? FString::Printf(TEXT("S%d は探知していません"), C.Index + 1) : FString(TEXT("探知している目標はありません"));
+			break;
+		case EVerdict::TubesBusy:
+			Who = TEXT("水雷員");
+			Line = TEXT("発射管はすべて装填中か、発射の途中です");
+			break;
+		default:
+			Line = C.Type == ECmd::EmergencyBlow ? FString(TEXT("すでに浮上しています")) : FString(TEXT("わかりません。もう一度お願いします"));
+			break;
+		}
+		CrewSay(Who, Line);
+		return Line;
+	}
+
+	const FInputActionValue None;
+	// the readback comes before what the order sets off (the tube drill, the ping, the blow)
+	bool bSaid = false;
+	auto SayFirst = [&](const TCHAR* InWho, const FString& InLine) { Who = InWho; Line = InLine; CrewSay(Who, Line); bSaid = true; };
+	switch (C.Type)
+	{
+	case ECmd::Engine:
+		Who = TEXT("機関員");
+		Order = int32(C.Value);
+		Line = UTF8_TO_TCHAR(SubmarineMath::OrderNameUtf8(Order));
+		break;
+	case ECmd::Rudder:
+		Who = TEXT("操舵員");
+		bHeadingHold = false;
+		RudderOrderDeg = C.Value;
+		Line = FMath::IsNearlyZero(C.Value) ? FString(TEXT("舵中央"))
+			: FString::Printf(TEXT("%s %.0f 度"), C.Value > 0.f ? TEXT("面舵") : TEXT("取舵"), FMath::Abs(C.Value));
+		break;
+	case ECmd::Heading:
+	{
+		Who = TEXT("操舵員");
+		const bool bSteady = C.Value < 0.f;
+		const float Want = bSteady ? FMath::Fmod(HeadingDeg + 360.f, 360.f) : C.Value;
+		bHeadingHold = true;
+		HoldHeadingDeg = Want;
+		HoldTurn = C.Turn;
+		bHoldReported = bSteady;
+		const TCHAR* Turn = C.Turn > 0 ? TEXT("面舵、") : (C.Turn < 0 ? TEXT("取舵、") : TEXT(""));
+		Line = bSteady ? FString::Printf(TEXT("ヨーソロー、針路 %03.0f"), Want) : FString::Printf(TEXT("%s針路 %03.0f 度"), Turn, Want);
+		if (!bSteady && FMath::Abs(SpeedKn()) < 1.f)
+		{
+			Line += TEXT("（行き足がないので回れません）");
+		}
+		break;
+	}
+	case ECmd::Depth:
+		Who = TEXT("潜舵員");
+		bEmergencyBlow = false;
+		DepthOrderM = C.Value;
+		Line = C.Value <= 0.f ? FString(TEXT("浮上、メインタンク・ブロー"))
+			: (FMath::IsNearlyEqual(C.Value, SubmarineMath::PeriscopeDepthM) ? FString(TEXT("潜望鏡深度へ"))
+			: FString::Printf(TEXT("深さ %.0f m へ"), C.Value));
+		break;
+	case ECmd::EmergencyBlow:
+		SayFirst(TEXT("潜舵員"), TEXT("緊急浮上、メインタンク全ブロー"));
+		OnEmergencyBlow(None);
+		break;
+	case ECmd::Sonar:
+		Who = TEXT("ソナー員");
+		if (C.bOn)
+		{
+			SayFirst(Who, TEXT("アクティブ・ソナー、発信用意"));
+			OnPing(None);
+		}
+		else
+		{
+			PingTimer = 0.f;
+			Line = TEXT("パッシブに戻します");
+		}
+		break;
+	case ECmd::Target:
+		Who = TEXT("ソナー員");
+		Selected = TargetPick;
+		Line = FString::Printf(TEXT("目標 %s、方位 %03.0f"), *ContactLabel(TargetPick), BearingDeg(GetActorLocation(), TargetPick->GetActorLocation()));
+		break;
+	case ECmd::Fire:
+		if (C.AimKm > 0.f)
+		{
+			// at a point by bearing and range (no bearing: straight ahead)
+			const float Brg = C.AimBearing >= 0.f ? C.AimBearing : FMath::Fmod(HeadingDeg + 360.f, 360.f);
+			const FVector Aim = AimPointAt(Brg, C.AimKm);
+			SayFirst(TEXT("水雷員"), FString::Printf(TEXT("%s 発射はじめ。方位 %03.0f、距離 %.1f km%s"), CrewWeaponWord(C.Weapon), Brg, C.AimKm,
+				V == EVerdict::Clamped ? TEXT("（届く所まで）") : TEXT("")));
+			UE_LOG(LogTemp, Log, TEXT("Crew: fire %s at bearing %.0f, %.1f km"), CrewWeaponWord(C.Weapon), Brg, C.AimKm);
+			if (C.Weapon == EWeapon::Missile)
+			{
+				FireMissile(&Aim);
+			}
+			else
+			{
+				FireFromTube(C.Weapon == EWeapon::Mine ? ESubWeapon::Mine : ESubWeapon::Torpedo, &Aim);
+			}
+			break;
+		}
+		SayFirst(TEXT("水雷員"), FString::Printf(TEXT("%s 発射はじめ"), CrewWeaponWord(C.Weapon)));
+		if (C.Weapon == EWeapon::Missile)
+		{
+			OnMissile(None);
+		}
+		else
+		{
+			FireFromTube(C.Weapon == EWeapon::Mine ? ESubWeapon::Mine : ESubWeapon::Torpedo);
+		}
+		break;
+	case ECmd::Decoy:
+		SayFirst(TEXT("水雷員"), TEXT("デコイ用意"));
+		OnDecoy(None);
+		break;
+	case ECmd::Report:
+		Line = StatusReport();
+		break;
+	case ECmd::Cancel:
+		// keep things as they are now
+		bHeadingHold = true;
+		HoldHeadingDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+		HoldTurn = 0;
+		bHoldReported = true;
+		if (!bEmergencyBlow)
+		{
+			DepthOrderM = FMath::Max(0.f, FMath::RoundToFloat(DepthM));
+			ReportedDepthOrderM = DepthOrderM;
+			bDepthReported = true;
+		}
+		Line = FString::Printf(TEXT("取り消し。針路 %03.0f・深さ %.0f m を保ちます"), HoldHeadingDeg, DepthOrderM);
+		break;
+	default:
+		break;
+	}
+	if (!bSaid)
+	{
+		CrewSay(Who, Line);
+	}
+	return Line;
+}
+
+// ---------------------------------------------------------------------------------------------- development commands
+
+// The captain's spoken order as text, or orders in the JSON form the local AI will use.
+namespace
+{
+	ASubmarinePawn* FindCrewSub(UWorld* World)
+	{
+		if (World)
+		{
+			for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
+			{
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+
+	// "S4", 4 or "4" -> 4; 0 when missing
+	int32 ContactField(const TSharedPtr<FJsonObject>& O)
+	{
+		double N = 0.0;
+		FString Str;
+		if (O->TryGetNumberField(TEXT("contact"), N))
+		{
+			return int32(N);
+		}
+		if (O->TryGetStringField(TEXT("contact"), Str))
+		{
+			Str.TrimStartAndEndInline();
+			Str.RemoveFromStart(TEXT("S"));
+			Str.RemoveFromStart(TEXT("s"));
+			return Str.IsNumeric() ? FCString::Atoi(*Str) : 0;
+		}
+		return 0;
+	}
+
+	/** One order in the JSON form. The relative forms the AI may use (heading "by", "toward"/"away" a contact, depth "by")
+	 *  are turned into plain headings and depths here, from the boat's state, so the small model never does arithmetic. */
+	bool CrewCmdFromJson(const TSharedPtr<FJsonObject>& O, CrewMath::FCmd& C, const ASubmarinePawn* Sub)
+	{
+		using namespace CrewMath;
+		FString Type;
+		if (!O.IsValid() || !O->TryGetStringField(TEXT("type"), Type))
+		{
+			return false;
+		}
+		double N = 0.0;
+		FString Str;
+		if (Type == TEXT("engine")) { C.Type = ECmd::Engine; C.Value = O->TryGetNumberField(TEXT("order"), N) ? float(N) : 0.f; }
+		else if (Type == TEXT("rudder")) { C.Type = ECmd::Rudder; C.Value = O->TryGetNumberField(TEXT("deg"), N) ? float(N) : 0.f; }
+		else if (Type == TEXT("heading"))
+		{
+			C.Type = ECmd::Heading;
+			C.Value = O->TryGetNumberField(TEXT("deg"), N) ? float(N) : -1.f;   // no heading: steady as she goes
+			C.Turn = O->TryGetStringField(TEXT("turn"), Str) ? (Str == TEXT("right") ? 1 : (Str == TEXT("left") ? -1 : 0)) : 0;
+			bool bAway = false;
+			O->TryGetBoolField(TEXT("away"), bAway);
+			const int32 No = ContactField(O);
+			if (O->TryGetNumberField(TEXT("by"), N) && N != 0.0 && Sub)
+			{
+				C.Value = FMath::Fmod(Sub->CrewHeadingNow() + float(N) + 720.f, 360.f);   // + = to the right
+				C.Turn = N > 0.0 ? 1 : -1;
+			}
+			else if (No > 0 && Sub)
+			{
+				const float Brg = Sub->CrewContactBearing(No);
+				if (Brg < 0.f)
+				{
+					return false;
+				}
+				C.Value = FMath::Fmod(Brg + (bAway ? 180.f : 0.f), 360.f);
+				C.Turn = 0;
+			}
+		}
+		else if (Type == TEXT("depth"))
+		{
+			C.Type = ECmd::Depth;
+			C.Value = O->TryGetNumberField(TEXT("m"), N) ? float(N) : (O->TryGetStringField(TEXT("m"), Str) && Str == TEXT("periscope") ? SubmarineMath::PeriscopeDepthM : -1.f);
+			if (O->TryGetNumberField(TEXT("by"), N) && N != 0.0 && Sub)
+			{
+				C.Value = FMath::Max(0.f, Sub->CrewOrderedDepth() + float(N));   // + = deeper
+			}
+		}
+		else if (Type == TEXT("emergency_blow")) { C.Type = ECmd::EmergencyBlow; }
+		else if (Type == TEXT("sonar")) { C.Type = ECmd::Sonar; C.bOn = !(O->TryGetStringField(TEXT("mode"), Str) && Str == TEXT("passive")); }
+		else if (Type == TEXT("target"))
+		{
+			C.Type = ECmd::Target;
+			C.Index = ContactField(O) - 1;   // contacts are numbered from S1; -1 = the next one
+		}
+		else if (Type == TEXT("fire"))
+		{
+			C.Type = ECmd::Fire;
+			O->TryGetStringField(TEXT("weapon"), Str);
+			C.Weapon = Str == TEXT("missile") ? EWeapon::Missile : (Str == TEXT("mine") ? EWeapon::Mine : EWeapon::Torpedo);
+			// at a point: km (and bearing; none = straight ahead)
+			if (O->TryGetNumberField(TEXT("km"), N) && N > 0.0)
+			{
+				C.AimKm = float(N);
+				C.AimBearing = O->TryGetNumberField(TEXT("bearing"), N) && N >= 0.0 ? float(N) : -1.f;
+			}
+		}
+		else if (Type == TEXT("decoy")) { C.Type = ECmd::Decoy; }
+		else if (Type == TEXT("report")) { C.Type = ECmd::Report; }
+		else if (Type == TEXT("cancel")) { C.Type = ECmd::Cancel; }
+		else { return false; }
+		return true;
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs GCrewSay(TEXT("Crew.Say"),
+		TEXT("Phase 21: the captain's order as heard, e.g. Crew.Say 面舵、針路090、深さ150、強速"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			ASubmarinePawn* Sub = FindCrewSub(World);
+			const FString Text = FString::Join(Args, TEXT(" "));
+			if (!Sub)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Crew: no submarine (F2 in port first)"));
+				return;
+			}
+			Sub->CrewSay(TEXT("艦長"), Text);
+			Sub->CaptainOrder(Text);
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs GCrewHear(TEXT("Crew.Hear"),
+		TEXT("Phase 21e: a recorded order (WAV, 16-bit) goes through the ears like the microphone, e.g. Crew.Hear Saved/Voice21e/order_0.wav"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			ASubmarinePawn* Sub = FindCrewSub(World);
+			UCrewVoiceSubsystem* Voice = Sub ? UCrewVoiceSubsystem::Get(Sub) : nullptr;
+			if (!Voice || Args.Num() == 0)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Crew.Hear: no submarine or no file"));
+				return;
+			}
+			FString Path = FString::Join(Args, TEXT(" "));
+			if (FPaths::IsRelative(Path))
+			{
+				Path = FPaths::Combine(FPaths::ProjectDir(), Path);
+			}
+			TArray<uint8> Bytes;
+			TArray<float> Mono;
+			if (!FFileHelper::LoadFileToArray(Bytes, *Path) || !UCrewVoiceSubsystem::DecodeWav(Bytes, Mono))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Crew.Hear: cannot read %s (16-bit WAV)"), *Path);
+				return;
+			}
+			TWeakObjectPtr<ASubmarinePawn> Weak(Sub);
+			Voice->HearSamples(MoveTemp(Mono), [Weak](bool bOk, const FString& Heard, const FString& Fixed, double Ms)
+			{
+				if (ASubmarinePawn* S = Weak.Get())
+				{
+					S->OnCaptainHeard(bOk, Heard, Fixed, Ms);
+				}
+			});
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs GCrewAsk(TEXT("Crew.Ask"),
+		TEXT("Phase 21c: the captain's order straight to the local AI (skips the set phrases), e.g. Crew.Ask 右に30度変針して深く潜れ"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (ASubmarinePawn* Sub = FindCrewSub(World))
+			{
+				const FString Text = FString::Join(Args, TEXT(" "));
+				Sub->CrewSay(TEXT("艦長"), Text);
+				Sub->AskCrewAI(Text);
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs GCrewCmd(TEXT("Crew.Cmd"),
+		TEXT("Phase 21: orders as the local AI will send them, e.g. Crew.Cmd {\"type\":\"heading\";\"deg\":90;\"turn\":\"right\"} ")
+		TEXT("(an object, an array, or {\"say\":...;\"commands\":[...]}; ';' may stand for ',' because -ExecCmds splits on commas, and ' for \")"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			ASubmarinePawn* Sub = FindCrewSub(World);
+			if (!Sub)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Crew: no submarine (F2 in port first)"));
+				return;
+			}
+			const FString Json = FString::Join(Args, TEXT(" ")).Replace(TEXT(";"), TEXT(",")).Replace(TEXT("'"), TEXT("\""));
+			TSharedPtr<FJsonValue> Root;
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+			if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Crew: bad JSON: %s"), *Json);
+				return;
+			}
+			TArray<TSharedPtr<FJsonValue>> List;
+			if (Root->Type == EJson::Array)
+			{
+				List = Root->AsArray();
+			}
+			else if (const TSharedPtr<FJsonObject> O = Root->AsObject())
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Cmds = nullptr;
+				if (O->TryGetArrayField(TEXT("commands"), Cmds))
+				{
+					FString Said;
+					if (O->TryGetStringField(TEXT("say"), Said) && !Said.IsEmpty())
+					{
+						Sub->CrewSay(TEXT("副長"), Said);
+					}
+					List = *Cmds;
+				}
+				else
+				{
+					List.Add(Root);
+				}
+			}
+			for (const TSharedPtr<FJsonValue>& V : List)
+			{
+				CrewMath::FCmd C;
+				if (V.IsValid() && V->Type == EJson::Object && CrewCmdFromJson(V->AsObject(), C, Sub))
+				{
+					Sub->ExecuteCrewCommand(C);
+				}
+				else
+				{
+					UE_LOG(LogTemp, Warning, TEXT("Crew: unknown order in %s"), *Json);
+				}
+			}
+		}));
+}
+
+// ---------------------------------------------------------------------------------------------- the local AI (21c)
+
+namespace
+{
+	const TCHAR* CrewSystemPrompt =
+		TEXT("あなたは架空の原子力潜水艦 SSN-01「アビス」の副長です。艦長の号令（声を文字にしたもの。聞き間違いを含むことがある）を、艦を動かす命令に直します。\n")
+		TEXT("返事は JSON だけ。say には艦長への短い復唱か答え（日本語で 1 文）、commands には号令に出てきた命令だけを順に入れる。号令にない命令を足さない。\n")
+		TEXT("命令の種類：\n")
+		TEXT("- engine：order は -3〜3（3 前進全速・強速・最大速力、2 前進半速、1 前進微速・速度を落とす、0 停止、-1 後進微速・少し下がる、-2 後進半速、-3 後進全速・後進いっぱい）\n")
+		TEXT("- rudder：deg は -30〜30（プラスが面舵＝右、マイナスが取舵＝左、0 は舵中央。いっぱいは 30）。方位を言わずに舵だけ命じたときに使う\n")
+		TEXT("- heading：次のどれか 1 つ\n")
+		TEXT("  ・deg（0〜359 の方位。北 0、北東 45、東 90、南東 135、南 180、南西 225、西 270、北西 315）と turn（right／left／none）。「面舵、針路 090」は heading 1 つ（turn right）で、rudder は足さない\n")
+		TEXT("  ・by（今の針路からの変え方。右はプラス、左はマイナス。反転は 180）。計算はしない\n")
+		TEXT("  ・contact（探知の番号 \"S4\" など）。その船の方へ向ける。away を true にすると反対方向（離れる）\n")
+		TEXT("  ・何も付けない：今の針路を保つ（ヨーソロー）\n")
+		TEXT("- depth：m（0〜730。0 は浮上、18 は潜望鏡深度、490 は試験深度）か by（今の深さからの変え方。深くはプラス）\n")
+		TEXT("- emergency_blow：緊急浮上（全ブロー・今すぐ浮上と言ったときだけ。ただの「浮上」は depth 0）\n")
+		TEXT("- sonar：mode は active（ピンを打つ）か passive\n")
+		TEXT("- target：contact は艦の状態の contacts にある番号（\"S4\" など）。船の種類で言われたら、その種類の番号を選ぶ\n")
+		TEXT("- fire：weapon は torpedo（魚雷）／missile（ミサイル）／mine（機雷）。目標を言われたら先に target を入れる。")
+		TEXT("地点を方位と距離で言われたら fire に bearing（0〜359。北東 45 など）と km（キロメートル。メートルは 1000 で割る）を付け、target は入れない。距離だけなら km だけ（まっすぐ前）\n")
+		TEXT("- decoy：デコイ　- report：状況報告（報告しろと言われたら report を入れる）　- cancel：いまの命令を取り消して今の針路・深さを保つ\n")
+		TEXT("決まり：\n")
+		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
+		TEXT("- contacts にない番号は使わない（そのときは commands を空にして say で言う）。\n")
+		TEXT("- 質問や雑談、「なんとかしろ」のようなあいまいな号令には commands を空にして say で答えるか聞き返す。艦の状態にないことは作らない。\n")
+		TEXT("- 「狙え」「目標にしろ」は target だけ（向きも変えず、撃たない）。「追え」は target と heading contact。「離れろ」「反対方向」は heading contact と away true。\n")
+		TEXT("- 「下がれ」「後ろへ」は後進（engine のマイナス）。取舵は rudder のマイナス。\n")
+		TEXT("例：\n")
+		TEXT("「右に30度変針」→ {\"say\":\"右へ 30 度変針\",\"commands\":[{\"type\":\"heading\",\"by\":30}]}\n")
+		TEXT("「反転」→ {\"say\":\"反転します\",\"commands\":[{\"type\":\"heading\",\"by\":180}]}\n")
+		TEXT("「ヨーソロー」→ {\"say\":\"ヨーソロー\",\"commands\":[{\"type\":\"heading\"}]}\n")
+		TEXT("「取舵、針路 270」→ {\"say\":\"取舵、針路 270\",\"commands\":[{\"type\":\"heading\",\"deg\":270,\"turn\":\"left\"}]}\n")
+		TEXT("「客船から離れろ」→ {\"say\":\"客船から離れます\",\"commands\":[{\"type\":\"heading\",\"contact\":\"S8\",\"away\":true}]}（客船が S8 のとき）\n")
+		TEXT("「浮上」→ {\"say\":\"浮上します\",\"commands\":[{\"type\":\"depth\",\"m\":0}]}\n")
+		TEXT("「少し浅く」→ {\"say\":\"20 m 浅くします\",\"commands\":[{\"type\":\"depth\",\"by\":-20}]}\n")
+		TEXT("「タンカーに魚雷発射」→ {\"say\":\"タンカーに魚雷発射\",\"commands\":[{\"type\":\"target\",\"contact\":\"S4\"},{\"type\":\"fire\",\"weapon\":\"torpedo\"}]}（タンカーが S4 のとき）\n")
+		TEXT("「取舵いっぱい」→ {\"say\":\"取舵いっぱい\",\"commands\":[{\"type\":\"rudder\",\"deg\":-30}]}\n")
+		TEXT("「舵中央」→ {\"say\":\"舵中央\",\"commands\":[{\"type\":\"rudder\",\"deg\":0}]}\n")
+		TEXT("「少し下がれ」→ {\"say\":\"後進微速\",\"commands\":[{\"type\":\"engine\",\"order\":-1}]}\n")
+		TEXT("「コンテナ船を狙え」→ {\"say\":\"目標コンテナ船\",\"commands\":[{\"type\":\"target\",\"contact\":\"S5\"}]}（コンテナ船が S5 のとき）\n")
+		TEXT("「コンテナ船を追え」→ {\"say\":\"コンテナ船を追います\",\"commands\":[{\"type\":\"target\",\"contact\":\"S5\"},{\"type\":\"heading\",\"contact\":\"S5\"}]}\n")
+		TEXT("「機雷敷設」→ {\"say\":\"機雷敷設\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"mine\"}]}\n")
+		TEXT("「方位 090、距離 5 キロに魚雷」→ {\"say\":\"方位 090、5 キロに魚雷発射\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"torpedo\",\"bearing\":90,\"km\":5}]}\n")
+		TEXT("「南西 8 キロの地点にミサイルを撃ち込め」→ {\"say\":\"南西 8 キロにミサイル発射\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"missile\",\"bearing\":225,\"km\":8}]}\n")
+		TEXT("「取り消せ、今のままでいい」→ {\"say\":\"取り消します\",\"commands\":[{\"type\":\"cancel\"}]}\n")
+		TEXT("「あの船から離れろ」→ {\"say\":\"S4 から離れます\",\"commands\":[{\"type\":\"heading\",\"contact\":\"S4\",\"away\":true}]}（「あの船」は selected が true の探知。それが S4 のとき）\n")
+		TEXT("「状況報告」→ {\"say\":\"報告します\",\"commands\":[{\"type\":\"report\"}]}\n");
+
+	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel"]},)")
+		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
+		TEXT(R"("mode":{"type":"string","enum":["active","passive"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
+		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
+
+	bool SaysFire(const FString& T)
+	{
+		for (const TCHAR* W : { TEXT("撃"), TEXT("発射"), TEXT("敷設"), TEXT("うて"), TEXT("ファイア") })
+		{
+			if (T.Contains(W))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+FString ASubmarinePawn::CrewStateJson() const
+{
+	const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+	O->SetNumberField(TEXT("heading"), FMath::RoundToInt(FMath::Fmod(HeadingDeg + 360.f, 360.f)));
+	O->SetNumberField(TEXT("speed_kn"), FMath::RoundToInt(SpeedKn()));
+	O->SetNumberField(TEXT("engine_order"), Order);
+	O->SetNumberField(TEXT("depth_m"), FMath::RoundToInt(DepthM));
+	O->SetNumberField(TEXT("ordered_depth_m"), FMath::RoundToInt(DepthOrderM));
+	O->SetNumberField(TEXT("deepest_here_m"), FMath::Max(0, FMath::FloorToInt(CrewState().ReachM)));
+	O->SetBoolField(TEXT("holding_heading"), bHeadingHold);
+	O->SetBoolField(TEXT("active_sonar"), PingTimer > 0.f);
+	int32 Loaded = 0;
+	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
+	O->SetNumberField(TEXT("tubes_loaded"), Loaded);
+	TArray<TSharedPtr<FJsonValue>> List;
+	for (const FCrewContact& E : CrewContacts)
+	{
+		const AActor* A = E.Actor.Get();
+		if (!E.bSeen || !A || List.Num() >= 8)
+		{
+			continue;
+		}
+		const TSharedRef<FJsonObject> C = MakeShared<FJsonObject>();
+		C->SetStringField(TEXT("contact"), FString::Printf(TEXT("S%d"), E.No));
+		C->SetStringField(TEXT("kind"), SubWeapons::TargetName(A));
+		C->SetNumberField(TEXT("bearing"), FMath::RoundToInt(BearingDeg(GetActorLocation(), A->GetActorLocation())));
+		if (PingTimer > 0.f)
+		{
+			C->SetNumberField(TEXT("range_km"), FMath::RoundToFloat(FVector::Dist2D(A->GetActorLocation(), GetActorLocation()) / 10000.f) / 10.f);
+		}
+		C->SetBoolField(TEXT("selected"), A == Selected.Get());
+		List.Add(MakeShared<FJsonValueObject>(C));
+	}
+	O->SetArrayField(TEXT("contacts"), List);
+	FString Out;
+	FJsonSerializer::Serialize(O, TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out));
+	return Out;
+}
+
+void ASubmarinePawn::StartCrewAI()
+{
+	if (UCrewAISubsystem* AI = UCrewAISubsystem::Get(this))
+	{
+		AI->SetWarmup(CrewSystemPrompt, CrewSchema);
+		AI->EnsureStarted();
+	}
+	if (UCrewVoiceSubsystem* Voice = UCrewVoiceSubsystem::Get(this))
+	{
+		Voice->EnsureStarted();
+	}
+}
+
+void ASubmarinePawn::CaptainOrder(const FString& Text, const FString& Heard)
+{
+	// the set phrases when they cover the whole sentence; anything else goes to the local AI
+	CrewMath::FCmd C[8];
+	bool bWhole = false;
+	const int32 N = CrewMath::ParseQuick(*Text, C, 8, &bWhole);
+	const UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	if (!bWhole && (N == 0 || (AI && AI->IsReady())))
+	{
+		AskCrewAI(Text, Heard);
+		return;
+	}
+	for (int32 I = 0; I < N; ++I)
+	{
+		ExecuteCrewCommand(C[I]);
+	}
+}
+
+void ASubmarinePawn::OnCaptainHeard(bool bOk, const FString& Heard, const FString& Fixed, double Ms)
+{
+	if (!bOk)
+	{
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("艦長、もう一度お願いします%s"), *Heard));
+		return;
+	}
+	// the captain's line shows what was heard, and what the order words were taken to be
+	CrewSay(TEXT("艦長"), Fixed == Heard ? Heard : FString::Printf(TEXT("%s（→ %s）"), *Heard, *Fixed));
+	UE_LOG(LogTemp, Log, TEXT("Crew: voice order in %.0f ms"), Ms);
+	CaptainOrder(Fixed, Heard);
+}
+
+void ASubmarinePawn::OnTalk(const FInputActionValue& V)
+{
+	UCrewVoiceSubsystem* Voice = UCrewVoiceSubsystem::Get(this);
+	if (!Voice)
+	{
+		return;
+	}
+	if (V.Get<bool>())
+	{
+		if (!Voice->CanHear())
+		{
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("艦長、まだ聞けません（%s）"), *Voice->StateText()));
+			return;
+		}
+		bTalking = Voice->StartListening();
+		if (!bTalking)
+		{
+			CrewSay(TEXT("副長"), TEXT("艦長、マイクが使えません（Windows の設定でマイクを確かめてください）"));
+		}
+		return;
+	}
+	if (!bTalking)
+	{
+		return;
+	}
+	bTalking = false;
+	TWeakObjectPtr<ASubmarinePawn> Weak(this);
+	Voice->StopListening([Weak](bool bOk, const FString& Heard, const FString& Fixed, double Ms)
+	{
+		if (ASubmarinePawn* S = Weak.Get())
+		{
+			S->OnCaptainHeard(bOk, Heard, Fixed, Ms);
+		}
+	});
+}
+
+void ASubmarinePawn::AskCrewAI(const FString& Text, const FString& Heard)
+{
+	UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	if (!AI || !AI->IsReady())
+	{
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("わかりません。もう一度お願いします（%s）"), AI ? *AI->StateText() : TEXT("AI なし")));
+		return;
+	}
+	// the recent talk, then the state, then the order
+	FString User = TEXT("直近の艦内の通話：\n");
+	for (int32 I = FMath::Max(0, CrewLog.Num() - 6); I < CrewLog.Num(); ++I)
+	{
+		User += CrewLog[I].Text + TEXT("\n");
+	}
+	User += TEXT("艦の状態：") + CrewStateJson();
+	if (!Heard.IsEmpty() && Heard != Text)
+	{
+		// 21e: a spoken order: what the recogniser wrote, and the same with misheard order words put back
+		User += TEXT("\n艦長の号令（声を聞き取った文。聞き間違いがある）：「") + Heard + TEXT("」\n号令の言葉を読みで直した文：「") + Text + TEXT("」");
+	}
+	else
+	{
+		User += TEXT("\n艦長の号令：「") + Text + TEXT("」");
+	}
+	TWeakObjectPtr<ASubmarinePawn> Self(this);
+	AI->Chat(CrewSystemPrompt, User, CrewSchema, [Self, Text](bool bOk, const FString& Content, double Ms)
+	{
+		ASubmarinePawn* Sub = Self.Get();
+		if (!Sub)
+		{
+			return;
+		}
+		if (!bOk)
+		{
+			Sub->CrewSay(TEXT("副長"), FString::Printf(TEXT("すみません、もう一度お願いします（%s）"), *Content));
+			return;
+		}
+		TSharedPtr<FJsonObject> Root;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Content), Root) || !Root.IsValid())
+		{
+			Sub->CrewSay(TEXT("副長"), TEXT("すみません、もう一度お願いします"));
+			return;
+		}
+		TArray<CrewMath::FCmd> Cmds;
+		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+		bool bDroppedFire = false;
+		if (Root->TryGetArrayField(TEXT("commands"), List))
+		{
+			for (const TSharedPtr<FJsonValue>& V : *List)
+			{
+				CrewMath::FCmd C;
+				if (V.IsValid() && V->Type == EJson::Object && CrewCmdFromJson(V->AsObject(), C, Sub))
+				{
+					// the AI never fires unless the captain said so in this order
+					if ((C.Type == CrewMath::ECmd::Fire || C.Type == CrewMath::ECmd::Decoy) && !SaysFire(Text) && !Text.Contains(TEXT("デコイ")))
+					{
+						bDroppedFire = true;
+						continue;
+					}
+					Cmds.Add(C);
+				}
+			}
+		}
+		FString Said;
+		Root->TryGetStringField(TEXT("say"), Said);
+		UE_LOG(LogTemp, Log, TEXT("CrewAI: 「%s」 -> %d orders in %.0f ms"), *Text, Cmds.Num(), Ms);
+		if (bDroppedFire)
+		{
+			Sub->CrewSay(TEXT("副長"), TEXT("艦長、撃ちますか？（「魚雷発射」などではっきり命じてください）"));
+		}
+		else if (!Said.IsEmpty() && Cmds.Num() == 0)
+		{
+			Sub->CrewSay(TEXT("副長"), Said);   // an answer or a question back
+		}
+		for (const CrewMath::FCmd& C : Cmds)
+		{
+			Sub->ExecuteCrewCommand(C);   // each crew member reads back their own order
+		}
+	});
+}

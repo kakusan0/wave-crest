@@ -96,6 +96,12 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SubWeapon") ESubWeapon Kind = ESubWeapon::Torpedo;
 	TWeakObjectPtr<AActor> Target;
 	float GetSpeedCms() const { return SpeedCms; }
+	/** Fired at a point instead of a target (an order by bearing and range): the torpedo runs there and searches,
+	 *  the missile flies there (and takes a ship near the point), the mine swims there and lies in wait. */
+	void SetAimPoint(const FVector& P) { AimPoint = P; bAim = true; }
+	bool HasAim() const { return bAim; }
+	/** The voyage moved the world (and this weapon) by Move: move the aim point with it. */
+	void ShiftAim(const FVector& Move) { AimPoint += Move; }
 
 private:
 	void TickTorpedo(float Dt);
@@ -120,6 +126,10 @@ private:
 	/** missile: the booster's roar, then the turbofan */
 	UPROPERTY(Transient) TObjectPtr<UAudioComponent> BoostSound;
 	FVector Heading = FVector::ForwardVector;
+	FVector AimPoint = FVector::ZeroVector;
+	bool bAim = false;
+	/** Near the aim point: the nearest ship within ReachCm becomes the target (nullptr if none). */
+	AActor* ShipNearAim(float ReachCm) const;
 	FVector LastFoam = FVector::ZeroVector;
 	float Age = 0.f;
 	float Run = 0.f;          // distance travelled (cm)

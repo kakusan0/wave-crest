@@ -4,6 +4,7 @@
 #include "GameFramework/Pawn.h"
 #include "Blueprint/UserWidget.h"
 #include "SubWeapons.h"
+#include "CrewMath.h"
 #include "SubmarinePawn.generated.h"
 
 class UCameraComponent;
@@ -28,6 +29,8 @@ public:
 	void SetWeaponLine(const FString& Line);
 	/** a marker over the target on screen, with its name and distance */
 	void SetMarker(bool bShow, const FVector2D& Pos, const FString& Label);
+	/** Phase 21b: bottom right, the crew's last lines */
+	void SetCrewLog(const FString& Text);
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -38,6 +41,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> WeaponText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> MarkText;
 	UPROPERTY(Transient) TObjectPtr<class UCanvasPanelSlot> MarkSlot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> CrewText;
 };
 
 /**
@@ -77,6 +81,32 @@ public:
 	int32 NumMooredBoats() const { return MooredBoats.Num(); }
 	/** the voyage moved the boat (open-sea re-centring or arrival): weapons in flight, wrecks and the weapon camera move too */
 	void ShiftWithBoat(const FVector& Move, bool bTurned);
+
+	// Phase 21a: the crew's orders (the keys, Crew.Say / Crew.Cmd and later the local AI all come in here)
+	/** Checks one order against the boat's state and carries it out. Returns what the crew says back (the readback, or why
+	 *  it cannot be done); the line is also shown and logged as "Crew:". */
+	FString ExecuteCrewCommand(const CrewMath::FCmd& C);
+	CrewMath::FBoatState CrewState() const;
+	/** the captain's sentence to the local AI; its orders are checked and carried out like any other */
+	void AskCrewAI(const FString& Text, const FString& Heard = FString());
+	/** the captain's order as text (typed with Crew.Say, or heard): set phrases first, the local AI for the rest.
+	 *  Heard: what speech recognition wrote, when Text is that with misheard order words put back */
+	void CaptainOrder(const FString& Text, const FString& Heard = FString());
+	/** 21e: what the ears made of the captain's voice (Q, or Crew.Hear) */
+	void OnCaptainHeard(bool bOk, const FString& Heard, const FString& Fixed, double Ms);
+	/** starts the local AI (llama-server) and gives it the crew's prompt to read ahead */
+	void StartCrewAI();
+	/** 「針路 090、速力 12 ノット、深さ 150 m …」 */
+	FString StatusReport() const;
+	/** a line from a crew member: shown on screen and logged (21b puts it in the crew log panel) */
+	void CrewSay(const TCHAR* Who, const FString& Line);
+	/** the helmsman is holding a heading (an order to a heading; cleared by the A / D / X keys) */
+	bool IsHoldingHeading() const { return bHeadingHold; }
+	float HeldHeadingDeg() const { return HoldHeadingDeg; }
+	/** for the AI's relative orders: the heading now (0..360), the ordered depth, and the bearing of contact S<No> (-1 if none) */
+	float CrewHeadingNow() const { return FMath::Fmod(HeadingDeg + 360.f, 360.f); }
+	float CrewOrderedDepth() const { return DepthOrderM; }
+	float CrewContactBearing(int32 No) const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UStaticMeshComponent> Hull;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<USpringArmComponent> Arm;
@@ -184,7 +214,14 @@ private:
 	void OnMine(const FInputActionValue& V);
 	void OnNextTarget(const FInputActionValue& V);
 	void OnPing(const FInputActionValue& V);
-	void FireFromTube(ESubWeapon Kind);
+	/** Aim: fire at that point (an order by bearing and range) instead of the selected target. */
+	void FireFromTube(ESubWeapon Kind, const FVector* Aim = nullptr);
+	/** Vertical launch: at the selected target, or at Aim when given. */
+	void FireMissile(const FVector* Aim);
+	/** The point BearingDeg (true) and Km from the boat, on the sea surface. */
+	FVector AimPointAt(float BearingDeg, float Km) const;
+	bool bPendingAim = false;
+	FVector PendingAim = FVector::ZeroVector;
 	void UpdateWeapons(float Dt);
 	void UpdateSonar();
 	void SpawnPracticeTargets();
@@ -243,6 +280,12 @@ private:
 	FString RangeText(float Cm, bool bExact) const;
 	float WaterLightLux() const;
 	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> UnderwaterMID;
+	/** Deep or dark sea: the boat's lines are drawn in colour (M_PP_SubOutline, after tonemapping, from custom depth). */
+	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> OutlineMID;
+	bool bOutlineMeshes = false;
+	/** How dark the water around the camera is (0 day near the surface .. 1 no light), from SetUnderwaterParams. */
+	float DeepDark = 0.f;
+	void UpdateOutline(bool bUnder);
 	UPROPERTY(Transient) TObjectPtr<UInputAction> FollowAction;
 	UPROPERTY(Transient) TObjectPtr<class ACameraActor> WatchCam;
 
@@ -259,6 +302,10 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> TorpedoAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MissileAction;
+	/** 21e: Q held = the captain speaks (push to talk) */
+	UPROPERTY(Transient) TObjectPtr<UInputAction> TalkAction;
+	bool bTalking = false;
+	void OnTalk(const FInputActionValue& V);
 	UPROPERTY(Transient) TObjectPtr<UInputAction> DecoyAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MineAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> NextTargetAction;
@@ -296,4 +343,51 @@ private:
 	float LookPitch = -5.f;
 	float HudTimer = 0.f;
 	bool bRudderHeld = false;
+	// Phase 21a: the helmsman's heading hold
+	bool bHeadingHold = false;
+	float HoldHeadingDeg = 0.f;
+	int32 HoldTurn = 0;
+	bool bHoldReported = true;
+	void SteerToHeld();
+
+	// Phase 21b: numbered sonar contacts and the crew's own reports (SubmarineCrew.cpp)
+	struct FCrewContact
+	{
+		TWeakObjectPtr<AActor> Actor;
+		int64 Key = 0;
+		int32 No = 0;            // S1, S2 ... never reused
+		float LostS = 0.f;
+		float LastRangeCm = 0.f;
+		bool bClosingSaid = false;
+		bool bSeen = false;
+	};
+	struct FCrewLine
+	{
+		double T = 0.0;
+		FString Text;
+	};
+	TArray<FCrewContact> CrewContacts;
+	int32 NextContactNo = 1;
+	/** the crew's lines (also what the local AI will read as the recent talk) */
+	TArray<FCrewLine> CrewLog;
+	static constexpr int32 CrewLogLines = 6;
+	int32 ContactNo(const AActor* A) const;
+	AActor* ContactByNo(int32 No) const;
+	AActor* NextContact() const;
+	/** 「S3 タンカー」 */
+	FString ContactLabel(const AActor* A) const;
+	FString CrewLogText() const;
+	void UpdateCrewContacts(float IntervalS);
+	void UpdateCrewReports(float Dt);
+	/** time warp: the crew keeps quiet */
+	bool CrewQuiet() const;
+	float LastSkipSteerT = -100.f;
+	float ReportedDepthOrderM = 0.f;
+	bool bDepthReported = true;
+	int32 ReportedOrder = 0;
+	bool bSpeedReported = true;
+	// Phase 21c: the local AI (UCrewAISubsystem) reads what the set phrases cannot
+	/** the boat's state as compact JSON for the AI (heading, speed, depth, numbered contacts...) */
+	FString CrewStateJson() const;
+	int32 LastCrewAIState = -1;
 };

@@ -615,10 +615,55 @@ void ASubWeaponActor::Detonate(AActor* Victim)
 	Destroy();
 }
 
+AActor* ASubWeaponActor::ShipNearAim(float ReachCm) const
+{
+	TArray<AActor*> Targets;
+	SubWeapons::GatherTargets(GetWorld(), Targets);
+	AActor* Best = nullptr;
+	float BestD = ReachCm;
+	for (AActor* A : Targets)
+	{
+		const float D = FVector::Dist2D(A->GetActorLocation(), AimPoint);
+		if (D < BestD)
+		{
+			BestD = D;
+			Best = A;
+		}
+	}
+	return Best;
+}
+
 void ASubWeaponActor::TickTorpedo(float Dt)
 {
 	SpeedCms = FMath::Min(SpeedCms + 900.f * Dt, TorpedoKn * KnCms);
 	const FVector P = GetActorLocation();
+	if (bAim && !Target.IsValid() && Run > 20000.f)
+	{
+		// fired at a point: run there, then search; a ship within 1.5 km of the point is taken, else it goes off there
+		const float Left = FVector::Dist2D(P, AimPoint);
+		if (Left < 30000.f)
+		{
+			if (AActor* Ship = ShipNearAim(150000.f))
+			{
+				Target = Ship;
+				UE_LOG(LogTemp, Log, TEXT("SubHit: torpedo at the aim point took %s"), *SubWeapons::TargetName(Ship));
+			}
+			else if (Left < 2000.f)
+			{
+				UE_LOG(LogTemp, Log, TEXT("SubHit: torpedo reached the aim point, nothing there: detonates"));
+				Detonate(nullptr);
+				return;
+			}
+		}
+		if (!Target.IsValid())
+		{
+			const FVector To = FVector(AimPoint - P).GetSafeNormal2D();
+			const float Want = FMath::RadiansToDegrees(FMath::Atan2(To.Y, To.X));
+			const float Have = FMath::RadiansToDegrees(FMath::Atan2(Heading.Y, Heading.X));
+			const float Turn = FMath::Clamp(FMath::FindDeltaAngleDegrees(Have, Want), -TorpedoTurnDegS * Dt, TorpedoTurnDegS * Dt);
+			Heading = FRotator(0.f, Have + Turn, 0.f).Vector();
+		}
+	}
 	if (Run > 20000.f && Target.IsValid())
 	{
 		// homing after a 200 m straight run (wire / acoustic): turn toward the target at a limited rate
@@ -703,15 +748,35 @@ void ASubWeaponActor::TickMissile(float Dt)
 		}
 		return;
 	}
+	if (bAim && !Target.IsValid() && FVector::Dist2D(P, AimPoint) < 500000.f)
+	{
+		// fired at a point: the seeker opens 5 km out and takes a ship within 2 km of the point
+		if (AActor* Ship = ShipNearAim(200000.f))
+		{
+			Target = Ship;
+			UE_LOG(LogTemp, Log, TEXT("SubHit: missile seeker took %s near the aim point"), *SubWeapons::TargetName(Ship));
+		}
+	}
 	if (Target.IsValid())
 	{
 		Heading = FVector(Target->GetActorLocation() - P).GetSafeNormal2D();
 	}
+	else if (bAim)
+	{
+		Heading = FVector(AimPoint - P).GetSafeNormal2D();
+		if (FVector::Dist2D(P, AimPoint) < 3000.f)
+		{
+			UE_LOG(LogTemp, Log, TEXT("SubHit: missile reached the aim point, nothing there"));
+			Detonate(nullptr);
+			return;
+		}
+	}
 	SpeedCms = FMath::Min(SpeedCms + 6000.f * Dt, MissileCruiseCms);
 	FVector N = P + Heading * SpeedCms * Dt;
-	const float Dist = Target.IsValid() ? FVector::Dist2D(P, Target->GetActorLocation()) : 1e9f;
-	// pitch over to sea-skimming height, then a final pop-down onto the target
-	const float WantZ = Dist < 30000.f && Target.IsValid() ? Target->GetActorLocation().Z + 800.f : Sea + MissileSkimCm;
+	const float Dist = Target.IsValid() ? FVector::Dist2D(P, Target->GetActorLocation()) : (bAim ? FVector::Dist2D(P, AimPoint) : 1e9f);
+	// pitch over to sea-skimming height, then a final pop-down onto the target (or the sea at the aim point)
+	const float WantZ = Dist < 30000.f && Target.IsValid() ? Target->GetActorLocation().Z + 800.f
+		: (Dist < 30000.f && bAim ? Sea + 300.f : Sea + MissileSkimCm);
 	N.Z = FMath::FInterpTo(P.Z, WantZ, Dt, Phase == 1 ? 1.2f : 3.f);
 	if (Phase == 1 && FMath::Abs(N.Z - WantZ) < 500.f)
 	{
@@ -740,6 +805,24 @@ void ASubWeaponActor::TickMine(float Dt)
 {
 	FVector P = GetActorLocation();
 	const float Sea = SubWeapons::WaterZAt(this, P);
+	if (bAim)
+	{
+		// laid at a point: a self-propelled mine runs there at 25 kn at its laying depth, then stops and arms
+		const float Left = FVector::Dist2D(P, AimPoint);
+		SpeedCms = FMath::Min(SpeedCms + 200.f * Dt, 25.f * KnCms);
+		Heading = FVector(AimPoint - P).GetSafeNormal2D();
+		P += Heading * FMath::Min(SpeedCms * Dt, Left);
+		P.Z = ApproachZ(P.Z, Sea - MineDepthCm, Dt, 0.4f, 150.f);
+		SetActorLocationAndRotation(P, Heading.Rotation());
+		if (Left < 500.f)
+		{
+			bAim = false;
+			SpeedCms = 0.f;
+			Age = 0.f;   // arms MineArmS after it is in place
+			UE_LOG(LogTemp, Log, TEXT("SubHit: mine in place at the aim point"));
+		}
+		return;
+	}
 	SpeedCms = FMath::FInterpTo(SpeedCms, 0.f, Dt, 0.5f);
 	P += Heading * SpeedCms * Dt;
 	P.Z = ApproachZ(P.Z, Sea - MineDepthCm, Dt, 0.4f, 150.f);   // floats up (or sinks) at about 1.5 m/s

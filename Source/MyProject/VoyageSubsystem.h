@@ -130,6 +130,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Voyage") double ItineraryRemainingKm() const;
 	UFUNCTION(BlueprintCallable, Category = "Voyage") void Depart();
 
+	// ---- free sailing (the submarine left port with no voyage: the open sea off that port, no destination)
+	/** At sea with no route. Not saved; a voyage chosen on the world map (SetItineraryFromSea) ends it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bFreeSail = false;
+	/** Start free sailing OffsetKm out from Port on YawDeg. */
+	bool StartFreeSail(int32 Port, double YawDeg, double OffsetKm);
+	/** A voyage from the ship's position at sea to Dest (1..6 ports): through the best of the nearby ports' routes,
+	 *  the first leg starting at the ship. OutPorts = the start port + Dest. Does not change the voyage. */
+	bool PlanFromSea(const TArray<int32>& Dest, TArray<int32>& OutPorts, TArray<FVoyageRoute>& OutLegs, double& OutTotalKm) const;
+	/** Make PlanFromSea's voyage the current one (stays at sea). */
+	bool SetItineraryFromSea(const TArray<int32>& Dest);
+
 	// ---- read-only sea-lane graph API (Phase 17: used by UVoyageTrafficSubsystem)
 	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetSeaNodeCount() const { return Nodes.Num(); }
 	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetSeaEdgeCount() const { return Edges.Num(); }

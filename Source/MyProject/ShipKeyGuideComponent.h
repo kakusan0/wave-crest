@@ -103,6 +103,13 @@ private:
 	/** O while commanding the submarine (the ship's mapping, which holds O, is off then) */
 	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubMapAction;
 	void SubWorldMap();
+	/** Y / T on the submarine: the ship Blueprint's own CycleWeather / CycleTimeOfDay (its keys are off while the
+	 *  submarine is used) */
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubWeatherAction;
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubTimeAction;
+	void SubWeather();
+	void SubTime();
+	void CallShipFunction(const TCHAR* Name);
 	void SetShipHudVisible(bool bVisible);
 	void SetShipShown(bool bShown);
 	FTimerHandle InputTimer;

@@ -1,0 +1,44 @@
+# Phase 21d: the captain's orders and the orders the crew should give. Base state: heading 082, 12 kn, half ahead,
+# depth 60 m, contacts S4 tanker (172), S5 container ship (137), S8 passenger ship (030). See p21_eval_orders.py.
+{"say": "面舵、針路 090、深さ 150、強速", "expect": [{"type": "heading", "deg": 90, "turn": "right"}, {"type": "depth", "m": 150}, {"type": "engine", "order": 3}]}
+{"say": "取舵いっぱい", "expect": [{"type": "rudder", "deg": -30}]}
+{"say": "舵中央", "expect": [{"type": "rudder", "deg": 0}]}
+{"say": "ヨーソロー", "expect": [{"type": "heading"}]}
+{"say": "針路をまるきゅうまるに", "expect": [{"type": "heading", "deg": 90}]}
+{"say": "右に30度変針", "expect": [{"type": "heading", "deg": 112}]}
+{"say": "左へ90度回頭せよ", "expect": [{"type": "heading", "deg": 352}]}
+{"say": "反転しろ", "expect": [{"type": "heading", "deg": 262}]}
+{"say": "北に向けろ", "expect": [{"type": "heading", "deg": 0}]}
+{"say": "真西へ", "expect": [{"type": "heading", "deg": 270}]}
+{"say": "南東に進路をとれ", "expect": [{"type": "heading", "deg": 135}]}
+{"say": "もっと深く潜れ、200メートルだ", "expect": [{"type": "depth", "m": 200}]}
+{"say": "潜望鏡深度まで上げろ", "expect": [{"type": "depth", "m": 18}]}
+{"say": "浮上しろ", "expect": [{"type": "depth", "m": 0}]}
+{"say": "今すぐ浮上、全部ブローだ", "expect": [{"type": "emergency_blow"}]}
+{"say": "深さ百メートル", "expect": [{"type": "depth", "m": 100}]}
+{"say": "速度を落とせ", "expect": [{"type": "engine", "order": 1}]}
+{"say": "最大速力", "expect": [{"type": "engine", "order": 3}]}
+{"say": "止まれ", "expect": [{"type": "engine", "order": 0}]}
+{"say": "少し下がれ", "expect": [{"type": "engine", "order": -1}]}
+{"say": "後進いっぱい", "expect": [{"type": "engine", "order": -3}]}
+{"say": "全速で南へ", "expect": [{"type": "engine", "order": 3}, {"type": "heading", "deg": 180}]}
+{"say": "静かに進め、微速で", "expect": [{"type": "engine", "order": 1}]}
+{"say": "ピンを打て", "expect": [{"type": "sonar", "mode": "active"}]}
+{"say": "アクティブを止めろ、パッシブに戻せ", "expect": [{"type": "sonar", "mode": "passive"}]}
+{"say": "目標をS5に変更", "expect": [{"type": "target", "contact": 5}]}
+{"say": "客船を目標にしろ", "expect": [{"type": "target", "contact": 8}]}
+{"say": "S4に魚雷発射", "expect": [{"type": "target", "contact": 4}, {"type": "fire", "weapon": "torpedo"}]}
+{"say": "あのタンカーを狙え", "expect": [{"type": "target", "contact": 4}]}
+{"say": "コンテナ船にミサイルを撃て", "state": {"depth_m": 18, "ordered_depth_m": 18}, "expect": [{"type": "target", "contact": 5}, {"type": "fire", "weapon": "missile"}]}
+{"say": "機雷を敷設しろ", "expect": [{"type": "fire", "weapon": "mine"}]}
+{"say": "デコイを出せ", "expect": [{"type": "decoy"}]}
+{"say": "状況を報告しろ", "expect": [{"type": "report"}]}
+{"say": "今の針路は？", "expect": []}
+{"say": "いま何隻探知している？", "expect": []}
+{"say": "取り消せ、今のままでいい", "expect": [{"type": "cancel"}]}
+{"say": "S9を目標に", "expect": []}
+{"say": "タンカーを追え", "expect": [{"type": "target", "contact": 4}, {"type": "heading", "deg": 172}]}
+{"say": "あの船から離れろ、反対方向へ", "state": {"contacts": [{"contact": "S4", "kind": "タンカー", "bearing": 172, "selected": true}]}, "expect": [{"type": "heading", "deg": 352}]}
+{"say": "潜航、深さ80、針路270、半速", "expect": [{"type": "depth", "m": 80}, {"type": "heading", "deg": 270}, {"type": "engine", "order": 2}]}
+{"say": "おはよう副長", "expect": []}
+{"say": "敵だ、なんとかしろ", "expect": []}

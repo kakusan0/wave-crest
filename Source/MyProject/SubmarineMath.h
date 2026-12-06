@@ -65,15 +65,18 @@ namespace SubmarineMath
 	constexpr float SurfacedDepthM = 0.f;
 	constexpr float PeriscopeDepthM = 18.f;    // the periscope / masts reach above the water
 	constexpr float SubmergedFromM = 8.f;      // deeper than this the deck is under and the submerged speed applies
-	constexpr float TestDepthM = 300.f;        // safe depth: warned beyond it
-	constexpr float CrushDepthM = 450.f;       // the boat goes no deeper (the game warns instead of losing the boat)
+	// Depths of a modern nuclear attack submarine as published estimates give them (12-06 web search; the real values
+	// are secret): test depth about 490 m (1,600 ft), collapse depth about 730 m (2,400 ft), i.e. test depth about
+	// two-thirds of the collapse depth, as the US Navy's rule is described. The boat is fictional.
+	constexpr float TestDepthM = 490.f;        // test (safe) depth: warned beyond it
+	constexpr float CrushDepthM = 730.f;       // collapse depth: the boat goes no deeper (the game warns instead of losing the boat)
 	constexpr float MaxDivePitchDeg = 15.f;
 	constexpr float HullRadiusM = 5.4f;
 
 	/** Depth orders R (deeper) / F (shallower) step through. */
 	inline float DepthStop(int32_t I)
 	{
-		static const float Stops[] = { 0.f, 18.f, 40.f, 80.f, 150.f, 250.f, 300.f, 400.f };
+		static const float Stops[] = { 0.f, 18.f, 40.f, 80.f, 150.f, 250.f, 350.f, 490.f };   // the last one is the test depth
 		const int32_t N = int32_t(sizeof(Stops) / sizeof(Stops[0]));
 		return Stops[I < 0 ? 0 : (I >= N ? N - 1 : I)];
 	}

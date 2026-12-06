@@ -501,6 +501,7 @@ bool UVoyageSubsystem::SetItinerary(const TArray<int32>& PortIndices)
 	CurrentLeg = 0;
 	Route = Legs[0];
 	State = EVoyageState::Planned;
+	bFreeSail = false;
 	if (bHasSaved)
 	{
 		ClearSavedVoyage();   // a new voyage replaces the one left at sea
@@ -513,6 +514,135 @@ bool UVoyageSubsystem::SetItinerary(const TArray<int32>& PortIndices)
 	Warp = 1.f;
 	SavedFuelPct = 100.f;
 	ResetLegTelemetry();
+	return true;
+}
+
+bool UVoyageSubsystem::StartFreeSail(int32 Port, double YawDeg, double OffsetKm)
+{
+	if (!bLoaded || !Ports.IsValidIndex(Port))
+	{
+		return false;
+	}
+	Route = FVoyageRoute();
+	Route.FromPort = Port;
+	Legs.Reset();
+	ItineraryPorts.Reset();
+	CurrentLeg = 0;
+	AlongKm = 0.0;
+	HeadingDeg = FMath::Fmod(YawDeg + 360.0, 360.0);
+	Destination(Ports[Port].Lon, Ports[Port].Lat, HeadingDeg, OffsetKm, Lon, Lat);
+	UtcNow = FDateTime::UtcNow();
+	UtcDeparted = UtcNow;
+	Warp = 1.f;
+	State = EVoyageState::AtSea;
+	bFreeSail = true;
+	ResetLegTelemetry();
+	return true;
+}
+
+bool UVoyageSubsystem::PlanFromSea(const TArray<int32>& Dest, TArray<int32>& OutPorts, TArray<FVoyageRoute>& OutLegs, double& OutTotalKm) const
+{
+	OutPorts.Reset();
+	OutLegs.Reset();
+	OutTotalKm = 0.0;
+	if (!bLoaded || Dest.Num() < 1 || Dest.Num() + 1 > VoyageMath::kMaxItineraryPorts || !Ports.IsValidIndex(Dest[0]))
+	{
+		return false;
+	}
+	// start ports to try: the few nearest to the ship (the route network joins ports, not points at sea)
+	TArray<TPair<double, int32>> Near;
+	for (int32 i = 0; i < Ports.Num(); ++i)
+	{
+		if (i != Dest[0])
+		{
+			Near.Add(TPair<double, int32>(GreatCircleKm(Lon, Lat, Ports[i].Lon, Ports[i].Lat), i));
+		}
+	}
+	Near.Sort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key < B.Key; });
+	double Best = 1e18;
+	for (int32 c = 0; c < FMath::Min(4, Near.Num()); ++c)
+	{
+		TArray<int32> P = { Near[c].Value };
+		P.Append(Dest);
+		TArray<FVoyageRoute> L;
+		double T = 0.0;
+		if (!PlanItinerary(P, L, T) || L.Num() == 0)
+		{
+			continue;
+		}
+		// join the first leg where the way from the ship plus the rest of the leg is shortest
+		const FVoyageRoute& R = L[0];
+		int32 BestI = 0;
+		double BestCost = 1e18;
+		for (int32 i = 0; i < R.Points.Num(); ++i)
+		{
+			const double Cost = GreatCircleKm(Lon, Lat, R.Points[i].X, R.Points[i].Y) + (R.TotalKm - R.CumKm[i]);
+			if (Cost < BestCost)
+			{
+				BestCost = Cost;
+				BestI = i;
+			}
+		}
+		const double Total = BestCost + (T - R.TotalKm);
+		if (Total >= Best)
+		{
+			continue;
+		}
+		Best = Total;
+		FVoyageRoute First = R;
+		First.Points.Reset();
+		First.Points.Add(FVector2D(Lon, Lat));
+		for (int32 i = BestI; i < R.Points.Num(); ++i)
+		{
+			if (i < R.Points.Num() - 1 && GreatCircleKm(Lon, Lat, R.Points[i].X, R.Points[i].Y) < 0.05)
+			{
+				continue;   // the ship is on this point already
+			}
+			First.Points.Add(R.Points[i]);
+		}
+		if (First.Points.Num() < 2)
+		{
+			First.Points.Add(R.Points.Last());
+		}
+		First.CumKm.SetNum(First.Points.Num());
+		First.CumKm[0] = 0.0;
+		for (int32 i = 1; i < First.Points.Num(); ++i)
+		{
+			First.CumKm[i] = First.CumKm[i - 1] + GreatCircleKm(First.Points[i - 1].X, First.Points[i - 1].Y, First.Points[i].X, First.Points[i].Y);
+		}
+		First.TotalKm = First.CumKm.Last();
+		L[0] = First;
+		OutPorts = P;
+		OutLegs = L;
+		OutTotalKm = 0.0;
+		for (const FVoyageRoute& Leg : OutLegs)
+		{
+			OutTotalKm += Leg.TotalKm;
+		}
+	}
+	return OutLegs.Num() > 0;
+}
+
+bool UVoyageSubsystem::SetItineraryFromSea(const TArray<int32>& Dest)
+{
+	TArray<int32> P;
+	TArray<FVoyageRoute> L;
+	double T = 0.0;
+	if (State != EVoyageState::AtSea || !PlanFromSea(Dest, P, L, T))
+	{
+		return false;
+	}
+	ItineraryPorts = P;
+	Legs = MoveTemp(L);
+	CurrentLeg = 0;
+	Route = Legs[0];
+	AlongKm = 0.0;
+	bFreeSail = false;
+	UtcDeparted = UtcNow;
+	Warp = 1.f;
+	SavedFuelPct = 100.f;
+	ResetLegTelemetry();
+	UE_LOG(LogVoyage, Log, TEXT("Voyage: from the sea to %s (%d legs, %.0f km)"), *Ports[Dest.Last()].Name, Legs.Num(), T);
 	return true;
 }
 
@@ -678,12 +808,16 @@ void UVoyageSubsystem::Tick(float DeltaTime)
 {
 	// keep the voyage safe: every minute of real time at sea (the save also happens on quitting)
 	AutoSaveTimer -= FApp::GetDeltaTime();
-	if (State == EVoyageState::AtSea && AutoSaveTimer <= 0.0)
+	if (State == EVoyageState::AtSea && !bFreeSail && AutoSaveTimer <= 0.0)
 	{
 		AutoSaveTimer = 60.0;
 		SaveVoyage();
 	}
-	if (State == EVoyageState::AtSea && Warp >= SkipThreshold)
+	if (State == EVoyageState::AtSea && bFreeSail)
+	{
+		Warp = 1.f;   // no route to skip along
+	}
+	else if (State == EVoyageState::AtSea && Warp >= SkipThreshold)
 	{
 		// Skip mode: the voyage runs on by itself at the cruise speed; back to x1 near the arrival port
 		const bool bArrived = AdvanceAlongRoute(double(DeltaTime) * Warp / 3600.0);
@@ -719,6 +853,10 @@ FString UVoyageSubsystem::StatusString() const
 // ------------------------------------------------------------------ save
 bool UVoyageSubsystem::SaveVoyage(const FString& Slot)
 {
+	if (bFreeSail)
+	{
+		return false;   // free sailing is not kept (a voyage left in the save stays)
+	}
 	UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::CreateSaveGameObject(UVoyageSaveGame::StaticClass()));
 	S->State = State;
 	S->FromPort = Route.FromPort;
@@ -767,6 +905,7 @@ bool UVoyageSubsystem::LoadVoyage(const FString& Slot)
 		}
 	}
 	State = S->State;
+	bFreeSail = false;
 	Lon = S->Lon;
 	Lat = S->Lat;
 	HeadingDeg = S->HeadingDeg;
@@ -863,6 +1002,20 @@ void UVoyageSubsystem::RegisterCommands()
 		}), Delay);
 	});
 	Add(TEXT("Voyage.Depart"), TEXT("Leave port"), [this](const TArray<FString>&) { Depart(); UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
+	Add(TEXT("Voyage.FromSea"), TEXT("Voyage.FromSea <port> [port...]: while free sailing, a voyage from the ship's position"), [this](const TArray<FString>& A)
+	{
+		TArray<int32> Dest;
+		for (const FString& N : A)
+		{
+			const int32 P = FindPort(N);
+			if (P != INDEX_NONE)
+			{
+				Dest.Add(P);
+			}
+		}
+		const bool bOk = bFreeSail && SetItineraryFromSea(Dest);
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.FromSea %s: %s"), bOk ? TEXT("ok") : TEXT("failed (free sailing? ports?)"), *StatusString());
+	});
 	Add(TEXT("Voyage.Warp"), TEXT("Voyage.Warp <x>: time warp (>= 10 advances along the route by itself)"), [this](const TArray<FString>& A)
 	{
 		SetWarp(A.Num() ? FCString::Atof(*A[0]) : 1.f);

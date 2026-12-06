@@ -472,8 +472,42 @@ void UShipVoyageComponent::GoToSea()
 	NoticeTime = 10.f;
 }
 
+void UShipVoyageComponent::GoFreeSail()
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V || !Vessel.IsValid())
+	{
+		return;
+	}
+	int32 Port = V->SubAtPort;
+	if (!V->GetPorts().IsValidIndex(Port))
+	{
+		Port = V->FindPort(TEXT("Yokosuka"));
+	}
+	const float Yaw = float(Mover()->GetActorRotation().Yaw);
+	if (!V->StartFreeSail(Port, Yaw, DepartRadiusCm / 100000.0))
+	{
+		return;
+	}
+	ShowHarbour(false);
+	MoveShip(SeaCentre, &Yaw);
+	FuelAtSea = 100.f;
+	V->SavedFuelPct = 100.f;
+	LastAlongKm = 0.0;
+	bLowFuelWarned = false;
+	bEmptyFuelWarned = false;
+	bWasSkipping = false;
+	bInsideHarbour = false;
+	Stage = EVoyageStage::OpenSea;
+	Notice = FString::Printf(TEXT("外洋に出ました（自由航行：%s の沖）。行き先なしで、深く潜れます。O：世界地図で行き先を決める"),
+		*V->GetPorts()[Port].Name);
+	NoticeTime = 12.f;
+	UE_LOG(LogTemp, Log, TEXT("Voyage: free sailing off %s"), *V->GetPorts()[Port].Name);
+}
+
 void UShipVoyageComponent::EnterHarbour()
 {
+	bInsideHarbour = false;
 	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	V->SetWarp(1.f);
 	bWasSkipping = false;
@@ -527,7 +561,17 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 	case EVoyageStage::Off:
 	case EVoyageStage::Done:
-		if (V->State == EVoyageState::Planned)
+		if (FVector2D(Loc.X, Loc.Y).Size() < DepartRadiusCm - 20000.f)
+		{
+			bInsideHarbour = true;
+		}
+		if (Vessel.IsValid() && bInsideHarbour && FVector2D(Loc.X, Loc.Y).Size() > DepartRadiusCm &&
+			(V->State == EVoyageState::None || (V->State == EVoyageState::Arrived && !V->HasNextLeg())))
+		{
+			// the submarine sails out with no voyage: the open sea off this port (deep water), no destination
+			GoFreeSail();
+		}
+		else if (V->State == EVoyageState::Planned)
 		{
 			if (Stage == EVoyageStage::Done && FMath::RoundToInt(ShipNum(TEXT("MissionState"), 0.f)) == 2)
 			{
@@ -609,7 +653,7 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		{
 			MoveShip(SeaCentre, nullptr);
 		}
-		if (V->RemainingKm() < ArriveKm || V->State == EVoyageState::Arrived)
+		if (!V->bFreeSail && (V->RemainingKm() < ArriveKm || V->State == EVoyageState::Arrived))
 		{
 			EnterHarbour();
 		}
@@ -828,7 +872,18 @@ void UShipVoyageComponent::UpdateBanner()
 	}
 	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	FString L1, L2;
-	if (V && V->Route.IsValid() && Stage != EVoyageStage::Off &&
+	if (V && V->bFreeSail && Stage == EVoyageStage::OpenSea)
+	{
+		const FString Off = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("");
+		L1 = FString::Printf(TEXT("自由航行（%s の沖・行き先なし）  %.2f°%s %.2f°%s  UTC %s  O：行き先を決める"),
+			*Off, FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"),
+			*V->UtcNow.ToString(TEXT("%m/%d %H:%M")));
+		if (const UVoyageWeatherSubsystem* W = UVoyageWeatherSubsystem::Get(this))
+		{
+			L2 = W->Describe() + TEXT("  （天気：Open-Meteo.com）");
+		}
+	}
+	else if (V && V->Route.IsValid() && Stage != EVoyageStage::Off &&
 		V->GetPorts().IsValidIndex(V->Route.FromPort) && V->GetPorts().IsValidIndex(V->Route.ToPort))
 	{
 		const FString From = V->GetPorts()[V->Route.FromPort].Name;

@@ -26,7 +26,7 @@ foreach ($kk in ($Keys -split "," | Where-Object { $_ })) {
     Start-Sleep -Milliseconds $hold
     continue
   }
-  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "F2" { 0x71 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } default { [int][char]$k.ToUpper() } }
+  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "F2" { 0x71 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } "Equals" { 0xBB } "Hyphen" { 0xBD } "PageUp" { 0x21 } "PageDown" { 0x22 } default { [int][char]$k.ToUpper() } }
   $sc = [W]::MapVirtualKey($vk, 0)
   [W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16))) | Out-Null
   Start-Sleep -Milliseconds $hold

@@ -233,7 +233,13 @@
 | 艦名 | 架空の「アビス級原子力潜水艦」1 番艦 **SSN-01「アビス」**（実在の艦名・艦番号と重ならないものにする） |
 | 大きさ | 全長 112 m、幅 10.8 m、水中排水量 約 8,000 t |
 | 速さ | 水中 最大 28 kn、水上 最大 14 kn（造波抵抗で遅い） |
-| 深さ | 潜望鏡深度 18 m、安全深度 300 m、圧壊深度 450 m（ゲームでは 300 m を超えると警告） |
+| 深さ | 潜望鏡深度 18 m、試験深度 490 m、圧壊深度 730 m（ゲームでは 490 m を超えると警告、730 m より深くは潜らない。12-06 夜に Web の推定値で直した。前は 300 m・450 m） |
+
+**潜れる深さ（12-06 夜、ユーザーの指示「原子力潜水艦が潜航可能な水深を web 検索し反映」）**：本当の値は秘密で、公開されているのは推定だけ。
+- 言葉：試験深度＝平時にふつう潜ってよい最も深い所（公試で試す）。圧壊深度＝水圧で艦体がつぶれる深さ（設計深度とほぼ同じか少し深い）。米海軍は試験深度を設計深度の 2/3、英海軍は 4/7、独海軍は 1/2 とされる。
+- 推定の例：Seawolf 級は試験深度 約 490 m（1,600 ft）・圧壊深度 約 730 m（2,400 ft）。Virginia 級は米海軍の公表で「800 ft（約 240 m）より深い」。Los Angeles 級は公表 200 m（650 ft）、本では 290 m など。チタンの Alfa 級は 900〜1,200 m とも言われる。
+- ゲームの架空の艦は、Seawolf 級の推定（2/3 の比とも合う）に合わせて、試験深度 490 m・圧壊深度 730 m にした（`SubmarineMath.h` の `TestDepthM`・`CrushDepthM`）。R／F の段は 浮上・18・40・80・150・250・350・490 m。490 m より深くは号令（「深さ 600」など）でだけ行け、潜舵員が「試験深度を超えた」と言う。
+- 出典：[Submarine depth ratings（Wikipedia）](https://en.wikipedia.org/wiki/Submarine_depth_ratings)、[Los Angeles-class submarine（Wikipedia）](https://en.wikipedia.org/wiki/Los_Angeles-class_submarine)、[How Deep Can Military Submarines Go?（Marine Insight）](https://www.marineinsight.com/how-deep-can-military-submarines-go/)、[Submarines: Crack Of Doom（StrategyPage）](https://www.strategypage.com/htmw/htsub/articles/20090729.aspx)
 | 推進 | 原子炉＋蒸気タービン、ポンプジェット 1 基。燃料は事実上無限（外洋の燃料の計算から外す） |
 | 形 | 涙滴形の船体、前縁を傾けた低いセイル（潜望鏡・アンテナ付き）、X 字の艦尾舵、セイルの横の潜舵、艦首の下のソナードーム |
 | 武装 | 艦首の魚雷発射管 4 門、前部の垂直発射筒 12 基（ハッチの見た目）。弾は架空の名前・形にする |

@@ -252,6 +252,14 @@ void UShipKeyGuideComponent::SetupInput()
 	SubMapAction->ValueType = EInputActionValueType::Boolean;
 	SubMapAction->bConsumeInput = false;
 	VesselMapping->MapKey(SubMapAction, EKeys::O);
+	SubWeatherAction = NewObject<UInputAction>(this, TEXT("IA_SubWeather"));
+	SubWeatherAction->ValueType = EInputActionValueType::Boolean;
+	SubWeatherAction->bConsumeInput = false;
+	VesselMapping->MapKey(SubWeatherAction, EKeys::Y);
+	SubTimeAction = NewObject<UInputAction>(this, TEXT("IA_SubTime"));
+	SubTimeAction->ValueType = EInputActionValueType::Boolean;
+	SubTimeAction->bConsumeInput = false;
+	VesselMapping->MapKey(SubTimeAction, EKeys::T);
 	// Y under way: the ship Blueprint only lets the weather be chosen in port; at sea we change it here, blending slowly
 	WeatherAction = NewObject<UInputAction>(this, TEXT("IA_SeaWeather"));
 	WeatherAction->ValueType = EInputActionValueType::Boolean;
@@ -339,6 +347,8 @@ void UShipKeyGuideComponent::SetupInput()
 	Sub->AddMappingContext(VesselMapping, 220);
 	EI->BindAction(VesselAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleVessel);
 	EI->BindAction(SubMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWorldMap);
+	EI->BindAction(SubWeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWeather);
+	EI->BindAction(SubTimeAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubTime);
 	EI->BindAction(TugAction, ETriggerEvent::Started, Harbour.Get(), &UShipHarbourComponent::ToggleTugs);
 	EI->BindAction(CrabAction, ETriggerEvent::Triggered, this, &UShipKeyGuideComponent::OnCrab);
 	EI->BindAction(CrabAction, ETriggerEvent::Completed, this, &UShipKeyGuideComponent::OnCrabEnd);
@@ -424,6 +434,37 @@ void UShipKeyGuideComponent::ToggleWorldMap()
 	}
 	// Phase 20h: the submarine's map (naval ports, the home port, voyages start where the boat lies)
 	WorldMap->SetSubMode(Submarine != nullptr);
+}
+
+void UShipKeyGuideComponent::CallShipFunction(const TCHAR* Name)
+{
+	AActor* Ship = GetOwner();
+	UFunction* F = Ship ? Ship->FindFunction(Name) : nullptr;
+	if (!F)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("KeyGuide: the ship has no %s"), Name);
+		return;
+	}
+	TArray<uint8> Parms;
+	Parms.SetNumZeroed(FMath::Max<int32>(F->ParmsSize, 1));
+	Ship->ProcessEvent(F, Parms.GetData());
+	UE_LOG(LogTemp, Log, TEXT("KeyGuide: %s (submarine)"), Name);
+}
+
+void UShipKeyGuideComponent::SubWeather()
+{
+	if (CurrentContext() == TEXT("sub"))
+	{
+		CallShipFunction(TEXT("CycleWeather"));   // on the ship the Blueprint's own Y does it
+	}
+}
+
+void UShipKeyGuideComponent::SubTime()
+{
+	if (CurrentContext() == TEXT("sub"))
+	{
+		CallShipFunction(TEXT("CycleTimeOfDay"));
+	}
 }
 
 void UShipKeyGuideComponent::SubWorldMap()
@@ -568,13 +609,15 @@ void UShipKeyGuideComponent::Refresh()
 			K({TEXT("W"), TEXT("S")}, TEXT("号令（後進全速〜前進全速の 7 段）")),
 			K({TEXT("A"), TEXT("D")}, TEXT("舵（押している間だけ動く）")),
 			K({TEXT("X")}, TEXT("舵中央")),
-			K({TEXT("R"), TEXT("F")}, TEXT("深く／浅く（浮上・潜望鏡 18 m・40・80・150・250・300・400 m）")),
+			K({TEXT("R"), TEXT("F")}, TEXT("深く／浅く（浮上・潜望鏡 18 m・40・80・150・250・350・490 m。試験深度 490 m・圧壊深度 730 m）")),
 			K({TEXT("Z")}, TEXT("緊急浮上（メインタンク全ブロー）")),
 			K({TEXT("C")}, TEXT("カメラ（追従・セイルの上。潜望鏡深度では潜望鏡）")),
 			K({TEXT("マウス")}, TEXT("見回す（セイルの上のとき）")),
 			K({TEXT("ホイール押し")}, TEXT("押したままマウスで艦のまわりを 360° 見回す（離すと戻る）")),
 			K({TEXT("O")}, TEXT("世界地図（航海を決める・再開・早送り。燃料なし・報酬なし）")),
 			K({TEXT("F2")}, TEXT("客船に戻る（港にいるときだけ）")),
+			K({TEXT("Y")}, TEXT("天候（快晴・曇り・雨・霧・嵐・雪・変わる天気）")),
+			K({TEXT("T")}, TEXT("時刻（夕方・夜・昼）")),
 		});
 		AddG(TEXT("武装・ソナー（架空）"), {
 			K({TEXT("1")}, TEXT("魚雷（選んだ目標を追う）")),
@@ -585,6 +628,9 @@ void UShipKeyGuideComponent::Refresh()
 			K({TEXT("P")}, TEXT("アクティブ・ソナー（距離）")),
 			K({TEXT("G")}, TEXT("武装カメラ（魚雷は発射管の扉から水中を並走、目標の近くで水上へ）")),
 			K({TEXT("N")}, TEXT("ガイドライン・目標の印・距離の表示（撮影のときは消す）")),
+		});
+		AddG(TEXT("乗員（AI）"), {
+			K({TEXT("Q")}, TEXT("押している間、マイクで号令（離すと乗員に伝わる。例：面舵、針路 090、前進全速、S3 に魚雷、方位 090 距離 5 キロに魚雷）")),
 		});
 	}
 	else if (C == TEXT("walk"))

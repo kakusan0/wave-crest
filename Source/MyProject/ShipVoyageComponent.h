@@ -100,6 +100,10 @@ private:
 	void FinishSubLeg();
 	UPROPERTY(Transient) TWeakObjectPtr<class ASubmarinePawn> Vessel;
 	void GoToSea();
+	/** The submarine left port with no voyage: free sailing in the open sea off that port. */
+	void GoFreeSail();
+	/** The vessel has been inside the departure radius since it came into this harbour (free sailing starts only on the way out). */
+	bool bInsideHarbour = false;
 	void EnterHarbour();
 	void MoveShip(const FVector& NewLocation, const float* NewYaw);
 	void ShowHarbour(bool bShow);
