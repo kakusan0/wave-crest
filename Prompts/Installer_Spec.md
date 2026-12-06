@@ -110,6 +110,15 @@ CrewAI\
 - 確かめたこと：エディタ版で 3 つのサーバーが `D:/CrewAIPack` から起動・AI 準備よし（`g_i0b.log`）。`install_test.ps1`：静かに入れる 18 秒・30 ファイル 561 MB、スタートメニュー 3 つ、アンインストールの登録「WAVE CREST (WAVE CREST Project)」、入れたゲームが動く、Q でパックなしの案内、静かに消すとフォルダとスタートメニューが消えてセーブは残る（`inst_sheet.png`・`inst_wizard.png`）。
 - GitHub の Releases：ユーザーの指示「コミット・プッシュ時にインストーラを合わせて GitHub の Releases に公開したい」。`publish_release.ps1 -NotesFile <ノート>`（タグ `v<ProjectVersion>`、プッシュ済みか・版がまだ無いかを確かめ、SHA-256 をノートに書く）。リポジトリは公開なので Releases も公開。最初の版のために ProjectVersion を 0.14.0 にした。
 
+**I-c の結果（12-07 未明、できた・未コミット）**：
+- `crew_pack.isi`：落とす物 11（llama.cpp b11193 の Vulkan 版・Qwen3.5-4B Q4_K_M・whisper.cpp b5907 の CUDA 12.4 版・whisper のモデル・AivisSpeech Engine 1.3.1・声 6）。版を固定し、全部 SHA-256 で確かめる。部品は「AI の副長（`crew\ai`）」「声の号令（`crew\ears`、NVIDIA が無いと外す・知らせる）」「乗員の声（`crew\voice`）」。ライセンスと声の作者は `{app}\CrewAI\licenses`（`ACML-1.0.md`・`VOICES.md`）。
+- `DefaultGame.ini` のパスを、パックの中の形に合わせた（`whisper\Release\whisper-server.exe`・`aivis\Windows-x64\run.exe`）。
+- **AivisSpeech の 7z は、`[Files]` の `extractarchive` では使えない**：4,198 ファイルの solid な 7z を、1 ファイルごとに頭から読み直す（1 ファイル 2.5 秒で増えていく → 何時間もかかる）。→ ふつうのファイルとして落とし、`AfterInstall: UnpackArchive`（`ExtractArchive` で 1 回で展開 → 7z を消す。進み具合を表示）。zip（llama・whisper）はそのままで速い。
+- アンインストール：`{app}\CrewAI` を丸ごと消す（展開した物はアンインストールの記録に無い）→ 空になったインストール先も消す。AivisSpeech のデータ（`%APPDATA%\AivisSpeech-Engine`）は、入れる前に無かったときだけ丸ごと消す（印 `aivis_data_is_ours.txt`）。あったときは乗員の声 6 つ（`<uuid>.aivmx`）だけ消す。
+- 試験のやり方：`make_dev_mirror.py`（D: の物を `D:\CrewAIMirror` にハードリンク・`crew_pack_dev.isi` を作る）→ `py -m http.server 8765 --bind 127.0.0.1 --directory D:/CrewAIMirror` → `build_installer.ps1 -Dev` → `/VERYSILENT /TYPE=full /DIR=…`。
+- 確かめたこと：全部入れて 104 秒（ローカルから。本物は約 5.6 GB を落とす時間が足される）。入れたゲームで F2 → 3 つのサーバーが `<入れた所>\CrewAI\…` から起動、副長「AI の乗員：準備よし」、Q で声の号令が通る（`ic1_c.png`）。ゲームを普通に閉じると 3 つとも止まる（強制終了だと残る）。静かに消すと、フォルダ・登録・乗員の声 6 つが消え、セーブは残る。
+- まだ：本物の配布元から落とす（約 5.6 GB）、途中で切れたときの再開、NVIDIA の無いパソコン（I-d で）。試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残った（消すのが止められた。手で消してよい）。
+
 ## 9. 決めてほしいこと（1 は決まった）
 
 1. ~~誰に配るか~~ → **一般に公開**（12-06 夜）。

@@ -1,0 +1,29 @@
+; AI crew pack (installer stage I-c, 2026-12-06): what Setup downloads from the original sources when the player picks
+; the crew parts. Versions are pinned and every file is checked with SHA-256 (GitHub release digests, Hugging Face
+; LFS ids, and the voices measured on the development PC). check_pack.ps1 re-checks the sizes against the servers.
+; Layout under {app}\CrewAI (Config/DefaultGame.ini [CrewAI] / [CrewVoice] use %CREWAI%):
+;   llama\llama-server.exe            llama.cpp b11193, Vulkan build (any DirectX 12 era GPU; MIT)
+;   models\qwen\Qwen3.5-4B-Q4_K_M.gguf unsloth/Qwen3.5-4B-GGUF (Apache-2.0)
+;   whisper\Release\whisper-server.exe whisper.cpp b5907, CUDA 12.4 build (NVIDIA only; MIT)
+;   models\whisper\ggml-large-v3-turbo-q5_0.bin  ggerganov/whisper.cpp (MIT)
+;   aivis\Windows-x64\run.exe          AivisSpeech Engine 1.3.1 (LGPL-3.0). Its 7z is solid with 4,198 files: the
+;                                      [Files] extractarchive flag re-reads it for every file (hours), so it is
+;                                      downloaded as a file and unpacked once by UnpackArchive (WaveCrest.iss).
+;   models\voices\*.aivmx              six voices from AivisHub (ACML 1.0, credits in VOICES.md)
+
+; --- the first officer's AI ---
+Source: "https://github.com/ggml-org/llama.cpp/releases/download/b11193/llama-b11193-bin-win-vulkan-x64.zip"; DestName: "llama-b11193-bin-win-vulkan-x64.zip"; DestDir: "{app}\CrewAI\llama"; ExternalSize: 32_469_216; Hash: "a106346b30d79883626bd9cf9f0d787ff949eeaf3feaf6a4f31d41a2ecf9086b"; Flags: external download extractarchive recursesubdirs createallsubdirs ignoreversion; Components: crew\ai
+Source: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"; DestName: "Qwen3.5-4B-Q4_K_M.gguf"; DestDir: "{app}\CrewAI\models\qwen"; ExternalSize: 2_740_937_888; Hash: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"; Flags: external download ignoreversion; Components: crew\ai
+
+; --- voice orders (speech recognition; NVIDIA) ---
+Source: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip"; DestName: "whisper-bin-win-cuda-12.4.0-x64.zip"; DestDir: "{app}\CrewAI\whisper"; ExternalSize: 735_571_214; Hash: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039"; Flags: external download extractarchive recursesubdirs createallsubdirs ignoreversion; Components: crew\ears
+Source: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"; DestName: "ggml-large-v3-turbo-q5_0.bin"; DestDir: "{app}\CrewAI\models\whisper"; ExternalSize: 574_041_195; Hash: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"; Flags: external download ignoreversion; Components: crew\ears
+
+; --- the crew's voices (speech synthesis) ---
+Source: "https://github.com/Aivis-Project/AivisSpeech-Engine/releases/download/1.3.1/AivisSpeech-Engine-Windows-x64-1.3.1.7z.001"; DestName: "AivisSpeech-Engine-Windows-x64-1.3.1.7z.001"; DestDir: "{app}\CrewAI\aivis"; ExternalSize: 232_904_630; Hash: "76fe463bb68910090b9310a24248fa8e927fadc298f84e3d83b011cfdcf7cd80"; Flags: external download ignoreversion; Components: crew\voice; AfterInstall: UnpackArchive
+Source: "https://api.aivis-project.com/v1/aivm-models/47e53151-a378-46f3-abee-ce13aa07feb1/download?model_type=AIVMX"; DestName: "aida_shigeru.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 251_137_086; Hash: "6dabe29de5ec2c1715e12a430805e1bff6ec64a315cccec2d26fad029df83243"; Flags: external download ignoreversion; Components: crew\voice
+Source: "https://api.aivis-project.com/v1/aivm-models/71e72188-2726-4739-9aa9-39567396fb2a/download?model_type=AIVMX"; DestName: "fumifumi.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 270_174_574; Hash: "dec42930f9fdd5948831a271fcc8b377f56001273c6d3035cf68465b6dbaf91a"; Flags: external download ignoreversion; Components: crew\voice
+Source: "https://api.aivis-project.com/v1/aivm-models/3dabea2b-cc10-41da-955b-4618ce84e716/download?model_type=AIVMX"; DestName: "lux.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 257_451_317; Hash: "499085a46e43066a2ad736dd54af8cc81ebb20019c0e4252c773b4403031f1ca"; Flags: external download ignoreversion; Components: crew\voice
+Source: "https://api.aivis-project.com/v1/aivm-models/696c98a2-c0b7-4fe7-8cf2-c7e9b8a9bd82/download?model_type=AIVMX"; DestName: "rotejin_elder.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 252_925_401; Hash: "9d23aa4901a9d6ace2ec35fa8933dbaaebdb76f8cfa7d60da0153864497d2bc2"; Flags: external download ignoreversion; Components: crew\voice
+Source: "https://api.aivis-project.com/v1/aivm-models/b2bee8fc-3f65-4c99-9607-a1075a10066b/download?model_type=AIVMX"; DestName: "tategami_kei.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 253_474_651; Hash: "f9ad6bcdecb939dcae02edaedbb8ec4d44540440a0cef041a15ddd36c8d3ee75"; Flags: external download ignoreversion; Components: crew\voice
+Source: "https://api.aivis-project.com/v1/aivm-models/1f04a608-916c-4d9e-bf6e-b9da5c176f85/download?model_type=AIVMX"; DestName: "yukyu.aivmx"; DestDir: "{app}\CrewAI\models\voices"; ExternalSize: 250_712_332; Hash: "93dc8ab3372ad30f0a63e57bbdb4b2f714d371be3b5897be67073f61697737fb"; Flags: external download ignoreversion; Components: crew\voice

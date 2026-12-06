@@ -2,7 +2,8 @@
 #   powershell -File SourceArt/Tools/installer/build_installer.ps1 [-Package]
 # -Package first makes the Shipping build (RunUAT BuildCookRun) into Packaged/Windows. Without it, the current
 # Packaged/Windows is used. Output: Packaged/Installer/WAVE_CREST_Setup_<ProjectVersion>.exe
-param([switch]$Package)
+# -Dev: the AI crew pack comes from the local mirror (make_dev_mirror.py; http://127.0.0.1:8765/), output *_dev.exe
+param([switch]$Package, [switch]$Dev)
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $Pkg = "$Root\Packaged\Windows"
@@ -22,6 +23,8 @@ if (-not (Test-Path "$Pkg\WaveCrest.exe")) { throw "no Packaged\Windows\WaveCres
 Copy-Item "$Root\Docs\WAVE_CREST_取扱説明書.md" "$Pkg\取扱説明書.md" -Force
 
 $ver = (Select-String -Path "$Root\Config\DefaultGame.ini" -Pattern '^ProjectVersion=(.+)$').Matches[0].Groups[1].Value.Trim()
-& $Iscc /Q "/DAppVer=$ver" "/DPkg=$Pkg" "$PSScriptRoot\WaveCrest.iss"
+$extra = @()
+if ($Dev) { $extra = @("/DPackDev", "/DSuffix=_dev") }
+& $Iscc /Q "/DAppVer=$ver" "/DPkg=$Pkg" @extra "$PSScriptRoot\WaveCrest.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-Get-Item "$Root\Packaged\Installer\WAVE_CREST_Setup_$ver.exe" | Select-Object Name, Length, LastWriteTime
+Get-Item "$Root\Packaged\Installer\WAVE_CREST_Setup_$ver$(if ($Dev) { '_dev' }).exe" | Select-Object Name, Length, LastWriteTime

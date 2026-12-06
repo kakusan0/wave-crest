@@ -5,8 +5,8 @@
 param([string]$Pack = "D:\CrewAIPack")
 $links = [ordered]@{
     "llama"          = (Split-Path (Get-Command llama-server.exe -ErrorAction SilentlyContinue).Source)
-    "whisper"        = "D:\tools\whisper.cpp\bin\Release"
-    "aivis"          = "D:\tools\AivisSpeech-Engine\Windows-x64"
+    "whisper"        = "D:\tools\whisper.cpp\bin"            # holds Release\, as the official zip does
+    "aivis"          = "D:\tools\AivisSpeech-Engine"         # holds Windows-x64\, as the official 7z does
     "models\qwen"    = "D:\models\Qwen3.5-4B"
     "models\whisper" = "D:\models\whisper"
     "models\voices"  = "D:\models\aivis"
