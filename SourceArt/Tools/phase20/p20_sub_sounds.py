@@ -29,6 +29,15 @@ the water column falling back; a blast in the air is a sharp crack and a rolling
   SW_Sub_ShipBreak     the hull breaking and going down: groans, snaps, rushing water          ~8.0 s
   SW_Sub_FireLoop      a burning ship: roar and crackle (3 s seamless loop)
 
+Sonar and decoy (an active sonar sends a short tone pulse; the sea rings with reverberation, and an echo comes back
+from each target after the round trip at 1500 m/s; an acoustic decoy is thrown out by a small charge of air and plays
+the noise of a submarine: broadband hiss beating at the blade rate, low machinery tones, bubbles):
+
+  SW_Sub_SonarPing     the outgoing pulse (1.8 kHz, 0.6 s) and the sea's reverberation          ~5.0 s
+  SW_Sub_SonarEcho     the echo from a target: a shorter, smeared, duller copy of the pulse     ~2.5 s
+  SW_Sub_DecoyLaunch   the launcher's air thump and a burst of bubbles                          ~1.8 s
+  SW_Sub_DecoyLoop     the decoy's noise (3 s seamless loop)
+
 All are mono: the game plays them at the tube door in 3D and muffles them when the listener is above the water.
 """
 import os
@@ -362,6 +371,64 @@ def fire_loop():
     return loop_norm(x, 0.7)
 
 
+# ------------------------------------------------------------------------------------------------ sonar and decoy
+def convolve(x, ir):
+    n = len(x) + len(ir) - 1
+    m = 1 << (n - 1).bit_length()
+    return np.fft.irfft(np.fft.rfft(x, m) * np.fft.rfft(ir, m), m)[:len(x)]
+
+
+def pulse(sec, f, length, at=0.0):
+    n = int(sec * SR)
+    t = t_of(sec) - at
+    e = np.clip(t / 0.02, 0, 1) * np.clip((length - t) / 0.06, 0, 1)
+    e[t < 0] = 0
+    return np.sin(2 * np.pi * f * t) * e
+
+
+def sonar_ping():
+    S = 5.0
+    n = int(S * SR)
+    dry = pulse(S, 1800.0, 0.6)
+    tir = t_of(3.5)
+    ir = rng.standard_normal(len(tir)) * np.exp(-tir / 0.55) * (0.6 + 0.4 * np.interp(tir, np.linspace(0, 3.5, 30), rng.random(30)))
+    ir[0] = 0
+    wet = convolve(dry, band(ir, 600, 6000))
+    wet = wet / (np.max(np.abs(wet)) + 1e-9)
+    hull = band(noise(S), 40, 300) * env(n, [(0, 0), (0.01, 0.15), (0.3, 0), (S, 0)])   # the transducer's knock in the hull
+    return norm(dry * 1.0 + wet * 0.45 + hull, 0.85)
+
+
+def sonar_echo():
+    S = 2.5
+    n = int(S * SR)
+    dry = pulse(S, 1830.0, 0.35, 0.02)                                       # a little higher: closing Doppler
+    tir = t_of(0.25)
+    smear = rng.standard_normal(len(tir)) * np.exp(-tir / 0.05)            # many reflections off the hull
+    x = band(convolve(dry, smear), 900, 3500)
+    tail = band(noise(S), 1200, 2600) * env(n, [(0, 0), (0.1, 0.05), (0.6, 0.02), (2.0, 0), (S, 0)])
+    return norm(x / (np.max(np.abs(x)) + 1e-9) + tail, 0.7)
+
+
+def decoy_launch():
+    S = 1.8
+    n = int(S * SR)
+    thunk = thump(S, 110, 55, 0.12, 0.0) * 1.3 + clank(S, 0.0, [240, 700, 1650], 0.08, 0.5)
+    air = band(noise(S), 200, 3000) * env(n, [(0, 0), (0.01, 0.9), (0.25, 0.3), (0.7, 0), (S, 0)])
+    bub = bubbles(S, lambda x: 220 * np.exp(-x / 0.5) + 5, 150, 1500, 0.5)
+    return norm(thunk + air + bub, 0.85)
+
+
+def decoy_loop():
+    S = 3.0
+    t = t_of(S)
+    blade = 1 + 0.5 * np.sin(2 * np.pi * 8.0 * t)                          # blade rate: 24 whole beats in the loop
+    hiss = periodic_noise(S, 60, 6000, 0.55) * blade
+    tones = 0.25 * np.sin(2 * np.pi * 60.0 * t) + 0.15 * np.sin(2 * np.pi * 120.0 * t + 1) + 0.08 * np.sin(2 * np.pi * 300.0 * t)
+    bub = crackle(S, 60, 0.6, loop=True)
+    return loop_norm(hiss + tones + bub, 0.6)
+
+
 if __name__ == "__main__":
     save("SW_Sub_TubeFlood", flood())
     save("SW_Sub_TubeEqualize", equalize())
@@ -378,3 +445,7 @@ if __name__ == "__main__":
     save("SW_Sub_ExplosionAir", explosion_air())
     save("SW_Sub_ShipBreak", ship_break())
     save("SW_Sub_FireLoop", fire_loop())
+    save("SW_Sub_SonarPing", sonar_ping())
+    save("SW_Sub_SonarEcho", sonar_echo())
+    save("SW_Sub_DecoyLaunch", decoy_launch())
+    save("SW_Sub_DecoyLoop", decoy_loop())

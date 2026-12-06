@@ -14,6 +14,8 @@
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Components/AudioComponent.h"
+#include "TimerManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/UObjectIterator.h"
 #include "HAL/IConsoleManager.h"
@@ -1497,6 +1499,11 @@ void ASubmarinePawn::UpdateSonar()
 void ASubmarinePawn::UpdateWeapons(float Dt)
 {
 	PingTimer = FMath::Max(0.f, PingTimer - Dt);
+	if (PingTimer > 0.f && (NextPingT -= Dt) <= 0.f)
+	{
+		NextPingT = 5.f;
+		SendPing();
+	}
 	MsgTimer = FMath::Max(0.f, MsgTimer - Dt);
 	SonarTimer -= Dt;
 	if (SonarTimer <= 0.f)
@@ -1970,6 +1977,43 @@ void ASubmarinePawn::OnDecoy(const FInputActionValue&)
 	Say(TEXT("デコイ発射（60 秒）"));
 }
 
+void ASubmarinePawn::SendPing()
+{
+	// the bow sonar sends a pulse (heard as in the sonar room), the sea rings; each contact sends an echo back after
+	// the round trip at the speed of sound in water (1500 m/s), weaker the farther it is (the four nearest)
+	const FVector Bow(4500.f, 0.f, -150.f);
+	SubWeapons::PlaySound(this, TEXT("SW_Sub_SonarPing"), Hull->GetComponentTransform().TransformPosition(Bow), 0.8f, nullptr, 400000.f, true);
+	TArray<TPair<float, TWeakObjectPtr<AActor>>> Near;
+	for (const TWeakObjectPtr<AActor>& C : Contacts)
+	{
+		if (C.IsValid())
+		{
+			Near.Emplace(FVector::Dist(C->GetActorLocation(), GetActorLocation()), C);
+		}
+	}
+	Near.Sort([](const auto& A, const auto& B) { return A.Key < B.Key; });
+	TWeakObjectPtr<ASubmarinePawn> Self(this);
+	for (int32 I = 0; I < FMath::Min(Near.Num(), 4); ++I)
+	{
+		const float D = Near[I].Key;
+		const float Delay = FMath::Min(2.f * D / 150000.f, 20.f);
+		const float Vol = 0.12f + 0.6f * FMath::Square(FMath::Clamp(1.f - D / 3000000.f, 0.f, 1.f));
+		const float Pitch = FMath::FRandRange(0.97f, 1.03f);   // Doppler of the target's motion
+		FTimerHandle H;
+		GetWorldTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([Self, Bow, Vol, Pitch]()
+		{
+			if (ASubmarinePawn* P = Self.Get())
+			{
+				if (UAudioComponent* A = SubWeapons::PlaySound(P, TEXT("SW_Sub_SonarEcho"), P->Hull->GetComponentTransform().TransformPosition(Bow), Vol, nullptr, 400000.f, true))
+				{
+					A->SetPitchMultiplier(Pitch);
+				}
+			}
+		}), Delay, false);
+		UE_LOG(LogTemp, Log, TEXT("SubSound: echo from %s %.1f km in %.1f s"), *SubWeapons::TargetName(Near[I].Value.Get()), D / 100000.f, Delay);
+	}
+}
+
 void ASubmarinePawn::OnNextTarget(const FInputActionValue&)
 {
 	if (Contacts.Num() == 0)
@@ -1983,6 +2027,10 @@ void ASubmarinePawn::OnNextTarget(const FInputActionValue&)
 
 void ASubmarinePawn::OnPing(const FInputActionValue&)
 {
+	if (PingTimer <= 0.f)
+	{
+		NextPingT = 0.f;   // ping at once
+	}
 	PingTimer = 20.f;
 	Say(TEXT("アクティブ・ソナー発信（距離がわかる。相手にも聞こえる）"));
 }

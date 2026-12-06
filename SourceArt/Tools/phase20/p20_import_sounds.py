@@ -31,7 +31,7 @@ for t in tasks:
         unreal.log_error("P20SND missing " + name)
         fails += 1
         continue
-    w.set_editor_property("looping", name in ("SW_Sub_TorpedoRun", "SW_Sub_MissileBoost", "SW_Sub_MissileCruise", "SW_Sub_FireLoop"))
+    w.set_editor_property("looping", name in ("SW_Sub_TorpedoRun", "SW_Sub_MissileBoost", "SW_Sub_MissileCruise", "SW_Sub_FireLoop", "SW_Sub_DecoyLoop"))
     unreal.EditorAssetLibrary.save_loaded_asset(w)
     unreal.log("P20SND %s %.2f s" % (name, w.get_editor_property("duration")))
 unreal.log("P20SND done, %d failures" % fails)

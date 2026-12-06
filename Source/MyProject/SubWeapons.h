@@ -47,8 +47,8 @@ namespace SubWeapons
 
 	/** Plays one of the submarine's sounds (/Game/CruiseShip/Audio/Sub/<Name>, p20_sub_sounds.py) at a world point, or
 	 *  attached to AttachTo. Heard fully within 7% of RangeCm (default: 30 m), gone at RangeCm (450 m); far sounds lose
-	 *  their top. Null when the sound is missing. */
-	UAudioComponent* PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume = 1.f, USceneComponent* AttachTo = nullptr, float RangeCm = 45000.f);
+	 *  their top. bInBoat: heard as in the sonar room (never muffled by the sea surface). Null when the sound is missing. */
+	UAudioComponent* PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume = 1.f, USceneComponent* AttachTo = nullptr, float RangeCm = 45000.f, bool bInBoat = false);
 	/** A loud sound far away (explosions): arrives after the time sound takes to reach the camera (343 m/s in air,
 	 *  1500 m/s when both are under the sea; at most 20 s), plus ExtraDelayS. */
 	void PlaySoundFar(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, float RangeCm, float ExtraDelayS = 0.f);

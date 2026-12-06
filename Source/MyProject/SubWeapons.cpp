@@ -137,7 +137,7 @@ void SubWeapons::MuffleSound(UAudioComponent* Audio, float Volume)
 	Audio->SetVolumeMultiplier(Volume * (bCross ? 0.45f : 1.f));
 }
 
-UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, USceneComponent* AttachTo, float RangeCm)
+UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FVector& At, float Volume, USceneComponent* AttachTo, float RangeCm, bool bInBoat)
 {
 	UWorld* World = Ctx ? Ctx->GetWorld() : nullptr;
 	if (!World || World->GetNetMode() == NM_DedicatedServer)
@@ -153,7 +153,10 @@ UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FV
 	UAudioComponent* A = AttachTo
 		? UGameplayStatics::SpawnSoundAttached(Sound, AttachTo, NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, false, Volume, 1.f, 0.f, SubAttenuation(RangeCm), nullptr, true)
 		: UGameplayStatics::SpawnSoundAtLocation(World, Sound, At, FRotator::ZeroRotator, Volume, 1.f, 0.f, SubAttenuation(RangeCm), nullptr, true);
-	MuffleSound(A, Volume);
+	if (!bInBoat)
+	{
+		MuffleSound(A, Volume);
+	}
 	UE_LOG(LogTemp, Log, TEXT("SubSound: %s%s"), Name, A ? TEXT("") : TEXT(" (not played)"));
 	return A;
 }
@@ -497,6 +500,12 @@ void ASubWeaponActor::Launch(ESubWeapon InKind, AActor* InTarget, const FVector&
 		SubWeapons::SpawnFx(World, TEXT("NS_BowSpray"), FVector(P.X, P.Y, Sea), 0.6f, 0.6f, 0.f, 0.4f);
 		ASeaStateDirector::AddFoam(this, FVector(P.X, P.Y, Sea), FVector(P.X, P.Y, Sea) + Heading * 300.f, 500.f, 0.7f);
 	}
+	else if (Kind == ESubWeapon::Decoy)
+	{
+		// a small charge of air throws the decoy out; then it plays a submarine's noise until it runs down
+		SubWeapons::PlaySound(this, TEXT("SW_Sub_DecoyLaunch"), P, 0.9f);
+		RunSound = SubWeapons::PlaySound(this, TEXT("SW_Sub_DecoyLoop"), P, 0.6f, Mesh, 150000.f);
+	}
 	LastFoam = P;
 }
 
@@ -781,6 +790,15 @@ void ASubWeaponActor::TickDecoy(float Dt)
 				FTimerHandle H;
 				GetWorldTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([Weak]() { if (Weak.IsValid()) { Weak->Deactivate(); } }), 0.8f, false);
 			}
+		}
+	}
+	if (RunSound)
+	{
+		SubWeapons::MuffleSound(RunSound, 0.6f);
+		if (Age > DecoyLifeS - 2.f)
+		{
+			RunSound->FadeOut(2.f, 0.f);   // the decoy runs down
+			RunSound = nullptr;
 		}
 	}
 	if (Age > DecoyLifeS)

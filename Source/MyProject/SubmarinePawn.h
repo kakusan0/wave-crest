@@ -270,6 +270,9 @@ private:
 	float DoorOpen[4] = { 0.f, 0.f, 0.f, 0.f };
 	float HatchOpen[12] = { 0.f };
 	float PingTimer = 0.f;
+	/** while the active sonar is on (PingTimer) it pings every few seconds; each contact echoes after the round trip */
+	float NextPingT = 0.f;
+	void SendPing();
 	float SonarTimer = 0.f;
 	float MsgTimer = 0.f;
 	FString Msg;
