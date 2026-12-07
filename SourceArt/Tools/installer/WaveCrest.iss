@@ -61,14 +61,14 @@ Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "before_en.txt
 [CustomMessages]
 ja.TypeGame=ゲームだけ
 en.TypeGame=Game only
-ja.TypeFull=ゲームと AI の乗員（約 5.9 GB をダウンロード）
-en.TypeFull=Game and the AI crew (downloads about 5.9 GB)
+ja.TypeFull=ゲームと AI の乗員（約 5.9 GB をダウンロード。回線しだいで約 30 分）
+en.TypeFull=Game and the AI crew (downloads about 5.9 GB; about 30 minutes, depending on your connection)
 ja.TypeCustom=選んで入れる
 en.TypeCustom=Choose
 ja.CompMain=WAVE CREST（ゲーム）
 en.CompMain=WAVE CREST (the game)
-ja.CompCrew=AI の乗員（潜水艦。配布元からダウンロード）
-en.CompCrew=AI crew for the submarine (downloaded from the original sources)
+ja.CompCrew=AI の乗員（潜水艦。配布元からダウンロード。全部で回線しだいで約 30 分）
+en.CompCrew=AI crew for the submarine (downloaded from the original sources; all of it takes about 30 minutes, depending on your connection)
 ja.CompAI=副長の AI（Qwen3.5-4B・llama.cpp、約 2.8 GB）
 en.CompAI=First officer AI (Qwen3.5-4B, llama.cpp; about 2.8 GB)
 ja.CompEars=声の号令（Whisper・whisper.cpp、約 1.3 GB。NVIDIA の GPU が要ります）

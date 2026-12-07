@@ -117,7 +117,11 @@ CrewAI\
 - アンインストール：`{app}\CrewAI` を丸ごと消す（展開した物はアンインストールの記録に無い）→ 空になったインストール先も消す。AivisSpeech のデータ（`%APPDATA%\AivisSpeech-Engine`）は、入れる前に無かったときだけ丸ごと消す（印 `aivis_data_is_ours.txt`）。あったときは乗員の声 6 つ（`<uuid>.aivmx`）だけ消す。
 - 試験のやり方：`make_dev_mirror.py`（D: の物を `D:\CrewAIMirror` にハードリンク・`crew_pack_dev.isi` を作る）→ `py -m http.server 8765 --bind 127.0.0.1 --directory D:/CrewAIMirror` → `build_installer.ps1 -Dev` → `/VERYSILENT /TYPE=full /DIR=…`。
 - 確かめたこと：全部入れて 104 秒（ローカルから。本物は約 5.6 GB を落とす時間が足される）。入れたゲームで F2 → 3 つのサーバーが `<入れた所>\CrewAI\…` から起動、副長「AI の乗員：準備よし」、Q で声の号令が通る（`ic1_c.png`）。ゲームを普通に閉じると 3 つとも止まる（強制終了だと残る）。静かに消すと、フォルダ・登録・乗員の声 6 つが消え、セーブは残る。
-- まだ：本物の配布元から落とす（約 5.6 GB）、途中で切れたときの再開、NVIDIA の無いパソコン（I-d で）。試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残った（消すのが止められた。手で消してよい）。
+- `check_pack.ps1`（12-07）：配布元に 1 バイトだけ聞いて（Range）大きさを比べる。11 個とも HTTP 206・大きさ一致（どこも Range に答えるので、途中で切れたときの再開もできるはず）。公開の前に回す。
+- **I-e の資料（12-07）**：README に「入れ方（インストーラ）」と「インストーラの作り方と公開」、取扱説明書に「入れ方と消し方」。共有版の取扱説明書はまだ。署名はユーザーの申し込み待ち。
+- v0.15.0 を GitHub の Releases に出した（プレリリース・署名なし・パックを選べる。main `90610ee`）。
+- **本物の配布元から落とす試験（12-07 夜、ユーザーの了承）**：公開した `WAVE_CREST_Setup_0.15.0.exe` を `/TYPE=full` で `D:\WaveCrestRealTest` に。28 分（21:31〜21:59）で終了コード 0、11 個とも SHA-256 が通った。いちばん長いのは Hugging Face の Qwen（2.7 GB で約 17 分＝約 2.7 MB/s）、GitHub と AivisHub は速い。AivisSpeech の展開は約 1 分。パックは 6.69 GB。入れたゲームで F2 → 3 つのサーバーが `CrewAI` から起動、副長「準備よし」、Q が通る（`ic2_c.png`）。消すとフォルダ・登録・乗員の声 6 つが消え、セーブは残る。インストールの画面では 30 分近く待つので、種類「ゲームと AI の乗員」と部品「AI の乗員」の説明に「回線しだいで約 30 分」を足した（12-07、`icw_comp.png`）。
+- まだ：途中で切れたときの再開、NVIDIA の無いパソコン（I-d で）。試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残った（消すのが止められた。手で消してよい）。
 
 ## 9. 決めてほしいこと（1 は決まった）
 

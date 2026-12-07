@@ -3,6 +3,23 @@
 全長300mのオリジナル豪華客船「波頭（Wave Crest）」を操船し、港を出て3つのブイゲートを通過し、北東の港に着岸させるゲームです。
 モデルは Blender、組み立てとゲームロジックは Unreal Engine 5.8 で作っています。ゲームロジックは Blueprint が中心で、航路計画（フェーズ10）だけ C++（`Source/MyProject`）です。C++ のビルドには Visual Studio 2022 以降の「C++ によるゲーム開発」が必要です。
 
+## 入れ方（インストーラ）
+
+1. [Releases](https://github.com/kakusan0/wave-crest/releases) から `WAVE_CREST_Setup_<版>.exe` を落として開きます（無料。いまはプレリリースで、コード署名はまだです。SmartScreen が出たら「詳細情報」→「実行」）。
+2. 入れる物を選びます。管理者の権限は要りません（入れる先は `%LOCALAPPDATA%\Programs\WAVE CREST`）。
+   - **ゲームだけ**（インストーラ約 0.4 GB、入れると約 0.6 GB）
+   - **すべて**：ゲーム ＋ AI 乗員パック（セットアップ中に配布元から約 5.6 GB を落とす。SHA-256 で確かめる）
+     - AI の副長（llama.cpp の Vulkan 版 ＋ Qwen3.5-4B）
+     - 声の号令（whisper.cpp ＋ large-v3-turbo。**NVIDIA の GPU が要る**。無いと自動で外す）
+     - 乗員の声（AivisSpeech Engine ＋ AivisHub の声 6 つ）
+   - **カスタム**：パックの 3 つを選んで入れる
+3. Microsoft Visual C++ ランタイムが無いときだけ、それを入れるところで管理者の確認が 1 回出ます。
+4. 消すときは「設定 → アプリ」か、スタートメニューの「WAVE CREST をアンインストール」。AI 乗員パックも消えます。セーブ（`%LOCALAPPDATA%\WaveCrest`）は、消すか残すかを聞きます。
+
+- AI 乗員パックを入れなくても遊べます（潜水艦の副長が「AI 乗員パックなし（インストーラで追加できます）」と言うだけ）。後から入れるときは、同じインストーラで「カスタム」を選びます。
+- 天気は Open-Meteo の無料 API（非商用）を使い、船の位置（緯度・経度）を送ります。
+- パックの中身のライセンスと声の作者は、入れた先の `CrewAI\licenses`（`ACML-1.0.md`・`VOICES.md`）。
+
 ## 遊び方
 
 1. Unreal Editor で `Content/CruiseShip/Maps/L_Harbor` を開き、プレイ（Alt+P）します。
@@ -338,6 +355,15 @@ DataAsset の主な項目：WindDir（風が吹いてくる方角、北=0°・�
 - `-walkfps` を付けて起動すると、歩くモードの説明の行に fps を表示します。
 - セーブデータは、遊ぶ PC の `%LOCALAPPDATA%\WaveCrest\Saved\SaveGames` に保存されます。
 - 新しいマップや、C++ からパスで読むアセットを足したら、`DefaultGame.ini` の MapsToCook / DirectoriesToAlwaysCook にも追加してください。
+
+### インストーラの作り方と公開（`SourceArt/Tools/installer/`）
+
+- Inno Setup 6（`%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`）を使います。台本は `WaveCrest.iss`、AI 乗員パックの落とす物（版を固定・SHA-256・大きさ）は `crew_pack.isi`。
+- `build_installer.ps1 [-Package]` → `Packaged/Installer/WAVE_CREST_Setup_<版>.exe`（版は `DefaultGame.ini` の `ProjectVersion`。`-Package` で exe も作り直す）。
+- `check_pack.ps1`：配布元が同じ大きさのファイルを出しているか（1 バイトだけ聞く）。公開の前に回します。
+- `publish_release.ps1 -NotesFile <ノート> [-Prerelease]`：プッシュ済みで作業ツリーがきれいなときだけ、タグ `v<版>` で GitHub の Releases に出します。版を上げてから使います。
+- 試験：`install_test.ps1`（ゲームだけ）。パック込みは `make_dev_mirror.py` → `py -m http.server 8765 --bind 127.0.0.1 --directory D:/CrewAIMirror` → `build_installer.ps1 -Dev`（ローカルから落とすインストーラ）。詳しくは `Prompts/Installer_Spec.md`。
+- エディタ版は、パックを `Config/DefaultEditor.ini` の `[CrewAI] PackDir`（`D:\CrewAIPack`、`make_dev_pack.ps1` で作るジャンクション）から使います。exe は `<ゲーム>\CrewAI`、または `-CrewAIDir=<フォルダ>`。
 
 ## フォルダ構成
 
