@@ -123,6 +123,20 @@ CrewAI\
 - **本物の配布元から落とす試験（12-07 夜、ユーザーの了承）**：公開した `WAVE_CREST_Setup_0.15.0.exe` を `/TYPE=full` で `D:\WaveCrestRealTest` に。28 分（21:31〜21:59）で終了コード 0、11 個とも SHA-256 が通った。いちばん長いのは Hugging Face の Qwen（2.7 GB で約 17 分＝約 2.7 MB/s）、GitHub と AivisHub は速い。AivisSpeech の展開は約 1 分。パックは 6.69 GB。入れたゲームで F2 → 3 つのサーバーが `CrewAI` から起動、副長「準備よし」、Q が通る（`ic2_c.png`）。消すとフォルダ・登録・乗員の声 6 つが消え、セーブは残る。インストールの画面では 30 分近く待つので、種類「ゲームと AI の乗員」と部品「AI の乗員」の説明に「回線しだいで約 30 分」を足した（12-07、`icw_comp.png`）。
 - まだ：途中で切れたときの再開、NVIDIA の無いパソコン（I-d で）。試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残った（消すのが止められた。手で消してよい）。
 
+**I-d の結果（12-07 夜、Windows Sandbox。ユーザーが有効にした）**：`sandbox_test.ps1 -Tag sb1 -Type game`（中で `sandbox_inner.ps1`）。まっさらな Windows 11 Enterprise 10.0.26100 で v0.15.1 の「ゲームだけ」を静かに入れた：
+- 272 秒・終了コード 0、30 ファイル 561 MB。VC++ ランタイムは無かった（0）→ インストーラが入れた（1）。Sandbox は管理者の確認が出ないので止まらなかった。本物のパソコンでは、ここで管理者の確認が 1 回出る。
+- スタートメニュー 3 つ（ゲーム・取扱説明書・アンインストール）、デスクトップ、アンインストールの登録「WAVE CREST 0.15.1 (WAVE CREST Project)」。
+- ゲームが 90 秒動き、クラッシュなし。港の画面・日本語の操作ガイドが正しく出た（`Saved/Shots/sandbox/sb1/game.png`。GPU は Sandbox に渡された RTX 3080）。
+- 静かに消すと、フォルダ・スタートメニュー・登録が消え、セーブ（`%LOCALAPPDATA%\WaveCrest`）は残った。
+- 直したこと：`.wsb` の GPU の項目は `<vGPU>`（`<VGpu>` では効かず既定のまま）。
+- **sb2「すべて」（12-08 朝）**：`sandbox_test.ps1 -Tag sb2 -Type full -Gpu -TimeoutMin 75`。まっさらな Windows で v0.15.1 が本物の配布元から 11 個を落として 861 秒（約 14 分）・終了コード 0、4337 ファイル 7.4 GB、`CrewAI` に aivis・llama・models・whisper・licenses。VC++ も入った。ゲームで F2 の 60 秒後に llama-server・whisper-server・AivisSpeech の `run.exe` が 3 つとも `{app}\CrewAI` から起動、右下に「副長：AI の乗員：準備よし」（`sb2/crew.png`）。Q を押すと Sandbox にマイクが無いので「艦長、もう一度お願いします（聞き取れませんでした）」＝録音 → whisper → 副長の返事の流れは通る（`crew_q2.png`）。ゲームを閉じると 3 つとも止まり、消すとフォルダ・スタートメニュー・登録が消えてセーブは残る。クラッシュなし。`sandbox_inner.ps1` は CrewAI があるとこの乗員の確認をする。
+- **GPU を渡さない Sandbox（12-08 朝、sb3〜sb5）**：Sandbox は GPU を「ホストの RTX 3080」か「無し（Microsoft Remote Display Adapter だけ）」しか選べず、AMD・Intel の GPU の形は作れない。
+  - インストーラ：「すべて」（sb3）は 713 秒・5.6 GB。NVIDIA が無いので whisper（CUDA 版）は入れない＝設計どおり（`CrewAI` は aivis・llama・models・licenses）。VC++・スタートメニュー・登録・消すのも GPU ありと同じく通る。
+  - ゲーム：GPU が無いと窓を出さずに 20 秒以内に終わる（起動役 `WaveCrest.exe` の終了コード 0、エラーの案内なし、ログもクラッシュ記録もなし。sb4）。`-warp`（CPU で描く）を付けると起動直後にクラッシュ（終了コード 3、クラッシュ記録 1。sb5）。→ GPU の無いパソコンでは遊べず、プレイヤーには「何も起きない」に見える。乗員（llama の CPU 動作など）はこの形では見られない。
+  - 試験の道具で直したこと：前の Sandbox が閉じきる前に次を起動すると、中がログオフして試験が始まらない → `sandbox_test.ps1` が前の `vmmemWindowsSandbox` が消えるのを待つ・窓が消えたら／6 分たっても中の記録が無ければやめる。`-GameArgs`（値の前に空白を足して渡す。`-warp` のように `-` で始まると中の PowerShell がパラメータ名と取って起動しなかった）。中では 20 秒後の窓・起動役の終了コード・セーブのフォルダのファイル・Windows のエラー記録も出す。
+- **GPU が無いときの案内（12-08〜09、ユーザーの指示「案内を出す」）**：新しいモジュール `Source/GpuCheck/`（`WaveCrest.uproject` に LoadingPhase `EarliestPossible`・`TargetAllowList` Game、`WaveCrest.Target.cs` の ExtraModuleNames）。描画の準備より前に DXGI で GPU を数え、ソフトウェア（Microsoft Basic Render Driver）以外で `D3D12CreateDevice`（機能レベル 11.0）が通るものが無ければ、Windows の窓で「WAVE CREST を動かせる GPU（DirectX 12 に対応したグラフィックス）が見つかりませんでした。・ドライバーを最新にしてから、もう一度起動してください。・GPU の無いパソコンや仮想マシンでは遊べません。」（日本語でない Windows は英語）を出して終わる。dxgi.dll・d3d12.dll は LoadLibrary で読む。`-nogpucheck`・`-warp`・`-nullrhi`・`-run=` では調べない。エディタには入らない。確認：このパソコン（RTX 3080）の exe では何も出ずにいつもどおり港の画面。GPU を渡さない Sandbox（sb6・sb7）で 20 秒以内に案内の窓が出て OK を待つ、クラッシュなし（`sb7/start_WaveCrest-Win64-Shipping.png`）。sb6 では最後の行が窓の幅からはみ出したので文を短くした。
+- まだ：AMD・Intel の GPU のパソコン（実機が要る）。いまの `Packaged/Installer/WAVE_CREST_Setup_0.15.1.exe` は試験のために作り直したもの（GPU の案内入り。公開した 0.15.1 とは中身が違う）→ 次に公開するときは版を上げる。（Sandbox で `-Gpu` なし＝GPU を渡さない形で、声の号令が外れるか）、0.15.0 の上に 0.15.1 を入れる更新。
+
 ## 9. 決めてほしいこと（1 は決まった）
 
 1. ~~誰に配るか~~ → **一般に公開**（12-06 夜）。

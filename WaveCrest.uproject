@@ -13,6 +13,14 @@
 			"Name": "OceanFFTShaders",
 			"Type": "Runtime",
 			"LoadingPhase": "PostConfigInit"
+		},
+		{
+			"Name": "GpuCheck",
+			"Type": "Runtime",
+			"LoadingPhase": "EarliestPossible",
+			"TargetAllowList": [
+				"Game"
+			]
 		}
 	],
 	"Plugins": [

@@ -9,5 +9,6 @@ public class WaveCrestTarget : TargetRules
 		DefaultBuildSettings = BuildSettingsVersion.V7;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
 		ExtraModuleNames.Add("MyProject");
+		ExtraModuleNames.Add("GpuCheck");
 	}
 }
