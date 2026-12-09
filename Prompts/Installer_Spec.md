@@ -114,7 +114,7 @@ AI 乗員パック（`crew_pack.isi`、11 個。版を固定し、全部 SHA-256
 - AMD・Intel の GPU のパソコン（実機）：ゲームが動くか、llama の Vulkan 版が動くか、「声の号令」が外れるか。
 - 更新：前の版の上に入れる（セーブが残るか、パックを落とし直さないか）。
 - 途中で切れたときの再開（配布元はどこも Range に答えるので、できるはず）。
-- itch.io：ページの文・カバー・スクリーンショットは `Docs/itch/`（12-09）、アップロードは `publish_itch.ps1 -Target <user>/wave-crest [-DryRun]`。アカウント・butler の導入と `butler login`・ページの作成と公開はユーザー（`Docs/itch/page.md` の「出すまでの手順」）。署名はしない。
+- itch.io：ページの文・カバー・スクリーンショットは `Docs/itch/`（12-09）、アップロードは `publish_itch.ps1 -Target <user>/wave-crest [-DryRun]`。アカウント・butler の導入と `butler login`・ページの作成と公開はユーザー（`Docs/itch/page.md` の「出すまでの手順」）。12-09：`k-akihiro/wave-crest` に v0.15.2 を上げた（ビルド #2650966）。アカウントのメールの確認が済むまでは「invalid game」→「verify your email」で止まった。署名はしない。
 - 声のモデル（ACML 1.0）の条件をユーザーが確かめる（10 節）。
 - 試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残っている（消すのが止められた。手で消してよい）。
 
