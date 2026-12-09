@@ -608,7 +608,12 @@ void UShipWalkComponent::UseNearestLink(AShipWalker* W)
 		return;
 	}
 	const FShipWalkLink& K = Links[L];
-	PlaceWalker(W, bAtA ? K.B : K.A, bAtA ? K.YawB : K.YawA);
+	// the rooms at the far end must stand (with collision) before the passenger arrives: streaming builds only two a tick,
+	// and the passenger fell through the unbuilt casino floor to the lifeboat deck below
+	WalkerLocal = bAtA ? K.B : K.A;
+	StreamRooms(true);
+	PlaceWalker(W, WalkerLocal, bAtA ? K.YawB : K.YawA);
+	UpdateRoomCollision(true);
 }
 
 void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)

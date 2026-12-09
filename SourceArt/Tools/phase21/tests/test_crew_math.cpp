@@ -263,6 +263,36 @@ int main()
 		CHECK(F.find(L"北東") != std::wstring::npos && F.find(L"キロ") != std::wstring::npos);
 	}
 
+	// 21f: tasks
+	{
+		FCmd C[8];
+		bool W = false;
+		int N = ParseQuick(L"哨戒しろ", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Task && C[0].Task == ETask::Patrol);
+		N = ParseQuick(L"S3 を追尾", C, 8, &W);
+		CHECK(N == 2 && Find(C, N, ECmd::Task) && Find(C, N, ECmd::Task)->Task == ETask::Follow && Find(C, N, ECmd::Target));
+		N = ParseQuick(L"回避", C, 8, &W);
+		CHECK(N == 1 && C[0].Task == ETask::Evade);
+		N = ParseQuick(L"帰港せよ", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Task == ETask::GoToPort);
+		FBoatState S;
+		FCmd T;
+		T.Type = ECmd::Task;
+		T.Task = ETask::Follow;
+		S.NumContacts = 0;
+		CHECK(Validate(T, S) == EVerdict::NoContact);
+		S.NumContacts = 2;
+		CHECK(Validate(T, S) == EVerdict::Ok);
+		T.Task = ETask::Patrol;
+		S.NumContacts = 0;
+		CHECK(Validate(T, S) == EVerdict::Ok);
+		CHECK(FollowEngineOrder(10.f) == 3 && FollowEngineOrder(4.f) == 2 && FollowEngineOrder(3.f) == 1 && FollowEngineOrder(1.f) == 0);
+		CHECK(PatrolLegHeading(300.f, 1) == 30.f && PatrolLegHeading(0.f, 4) == 0.f);
+		CHECK(TaskDepth(100.f, 20.f, 0.f) == 0.f && TaskDepth(100.f, 500.f, 0.f) == 100.f && TaskDepth(100.f, 60.f, 0.f) == 50.f);
+		CHECK(CaptainChoice(0, 1e9f, false) == ETask::Patrol && CaptainChoice(2, 1.5f, true) == ETask::Evade
+			&& CaptainChoice(2, 1.5f, false) == ETask::Follow && CaptainChoice(1, 9.f, true) == ETask::Follow);
+	}
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

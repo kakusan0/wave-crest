@@ -31,6 +31,8 @@ public:
 	void SetMarker(bool bShow, const FVector2D& Pos, const FString& Label);
 	/** Phase 21b: bottom right, the crew's last lines */
 	void SetCrewLog(const FString& Text);
+	/** 21f: top right, who commands (the AI captain or the player) and the crew's task */
+	void SetModeLine(const FString& Text, bool bCaptain);
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -42,6 +44,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> MarkText;
 	UPROPERTY(Transient) TObjectPtr<class UCanvasPanelSlot> MarkSlot;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> CrewText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> ModeText;
 };
 
 /**
@@ -107,6 +110,13 @@ public:
 	float CrewHeadingNow() const { return FMath::Fmod(HeadingDeg + 360.f, 360.f); }
 	float CrewOrderedDepth() const { return DepthOrderM; }
 	float CrewContactBearing(int32 No) const;
+
+	// Phase 21f: two modes and tasks (SubmarineCrew.cpp). K: the AI captain commands / the player commands (the XO mode).
+	bool IsCaptainMode() const { return bCaptainMode; }
+	void SetCaptainMode(bool bOn);
+	CrewMath::ETask CurrentCrewTask() const { return CrewTask; }
+	/** 「哨戒」「S3 を追尾」…, empty when no task */
+	FString CrewTaskText() const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<UStaticMeshComponent> Hull;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine") TObjectPtr<USpringArmComponent> Arm;
@@ -360,6 +370,9 @@ private:
 		float LastRangeCm = 0.f;
 		bool bClosingSaid = false;
 		bool bSeen = false;
+		/** 21f: the contact itself heads for us (its own motion, not ours), for the AI captain */
+		FVector LastPos = FVector::ZeroVector;
+		bool bApproaching = false;
 	};
 	struct FCrewLine
 	{
@@ -390,4 +403,27 @@ private:
 	/** the boat's state as compact JSON for the AI (heading, speed, depth, numbered contacts...) */
 	FString CrewStateJson() const;
 	int32 LastCrewAIState = -1;
+	// Phase 21f
+	bool bCaptainMode = false;
+	CrewMath::ETask CrewTask = CrewMath::ETask::None;
+	TWeakObjectPtr<AActor> TaskTarget;
+	bool bTaskByCaptain = false;
+	FVector PatrolLegStart = FVector::ZeroVector;
+	float PatrolFirstDeg = 0.f;
+	int32 PatrolLeg = 0;
+	bool bFollowReported = false;
+	float CaptainThinkT = 0.f;
+	/** after the player's own key or order the AI captain leaves the boat to them for a while */
+	float CaptainPauseT = 0.f;
+	float AutoFireCooldown = 0.f;
+	TWeakObjectPtr<AActor> AskedFireAt;
+	void StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bByCaptain);
+	void StopCrewTask(const TCHAR* Why);
+	void UpdateCrewTask(float Dt);
+	void UpdateCaptain(float Dt);
+	/** a key from the player: any task stops, and the AI captain waits */
+	void PlayerTakesOver();
+	AActor* NearestContact(float* OutKm = nullptr, bool* bOutClosing = nullptr) const;
+	void OnCaptainModeKey(const FInputActionValue& V);
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ModeAction;
 };

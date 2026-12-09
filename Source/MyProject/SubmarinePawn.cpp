@@ -129,6 +129,19 @@ TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
 		CrewText->SetShadowOffset(FVector2D(1.5f, 1.5f));
 		CrewText->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
 		CrewText->SetColorAndOpacity(FSlateColor(FLinearColor(0.8f, 0.92f, 1.f)));
+		// Phase 21f: top right, who has the boat and the crew's task
+		ModeText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		UCanvasPanelSlot* MS = Root->AddChildToCanvas(ModeText);
+		MS->SetAnchors(FAnchors(1.f, 0.f));
+		MS->SetAlignment(FVector2D(1.f, 0.f));
+		MS->SetPosition(FVector2D(-28.f, 28.f));
+		MS->SetAutoSize(true);
+		FSlateFontInfo MF = ModeText->GetFont();
+		MF.Size = 18;
+		ModeText->SetFont(MF);
+		ModeText->SetJustification(ETextJustify::Right);
+		ModeText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+		ModeText->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
 	}
 	return Super::RebuildWidget();
 }
@@ -136,6 +149,15 @@ TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
 void USubmarineHudWidget::SetCrewLog(const FString& Text)
 {
 	if (CrewText) { CrewText->SetText(FText::FromString(Text)); }
+}
+
+void USubmarineHudWidget::SetModeLine(const FString& Text, bool bCaptain)
+{
+	if (ModeText)
+	{
+		ModeText->SetText(FText::FromString(Text));
+		ModeText->SetColorAndOpacity(FSlateColor(bCaptain ? FLinearColor(1.f, 0.7f, 0.3f) : FLinearColor(0.6f, 0.95f, 0.85f)));
+	}
 }
 
 void USubmarineHudWidget::SetWeaponLine(const FString& Line)
@@ -562,6 +584,20 @@ void ASubmarinePawn::UpdateHud()
 		W += TEXT("\n") + Msg;
 	}
 	Hud->SetCrewLog(CrewLogText());
+	{
+		// 21f: who has the boat, and the crew's task
+		FString Mode = bCaptainMode ? FString(TEXT("艦長モード（AI 指揮）")) : FString(TEXT("副長モード"));
+		const FString Task = CrewTaskText();
+		if (!Task.IsEmpty())
+		{
+			Mode += TEXT("\n任務：") + Task;
+		}
+		if (bCaptainMode && CaptainPauseT > 0.f)
+		{
+			Mode += FString::Printf(TEXT("\n艦長に任せています（あと %.0f 秒）"), CaptainPauseT);
+		}
+		Hud->SetModeLine(Mode + TEXT("\nK：モード切り替え"), bCaptainMode);
+	}
 	Hud->SetLines(Big, Small + W + TEXT("\n1：魚雷  2：ミサイル  3：デコイ  4：機雷  Tab：目標  P：アクティブ・ソナー  G：武装カメラ  N：ガイドライン  ホイール押し：見回す"));
 }
 
@@ -571,6 +607,8 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	const float Dt = FMath::Min(DeltaSeconds, 0.1f);
 	Float(Dt);
 	UpdateCrewReports(Dt);
+	UpdateCaptain(Dt);
+	UpdateCrewTask(Dt);
 	AnimateParts(Dt);
 	UpdateOrbit(Dt);
 	if (SnapCameraFrames > 0 && Arm && --SnapCameraFrames == 0)
@@ -628,6 +666,7 @@ void ASubmarinePawn::BuildInput()
 	ShallowerAction = Make(TEXT("IA_SubShallower"), EInputActionValueType::Boolean);
 	BlowAction = Make(TEXT("IA_SubBlow"), EInputActionValueType::Boolean);
 	TalkAction = Make(TEXT("IA_SubTalk"), EInputActionValueType::Boolean);
+	ModeAction = Make(TEXT("IA_SubCaptainMode"), EInputActionValueType::Boolean);
 	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Submarine"));
 	Mapping->MapKey(OrderUpAction, EKeys::W);
 	Mapping->MapKey(OrderDownAction, EKeys::S);
@@ -650,6 +689,7 @@ void ASubmarinePawn::BuildInput()
 	Mapping->MapKey(ShallowerAction, EKeys::F);
 	Mapping->MapKey(BlowAction, EKeys::Z);
 	Mapping->MapKey(TalkAction, EKeys::Q);
+	Mapping->MapKey(ModeAction, EKeys::K);
 }
 
 void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -680,6 +720,7 @@ void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EI->BindAction(BlowAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnEmergencyBlow);
 		EI->BindAction(TalkAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnTalk);
 		EI->BindAction(TalkAction, ETriggerEvent::Completed, this, &ASubmarinePawn::OnTalk);
+		EI->BindAction(ModeAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnCaptainModeKey);
 	}
 }
 
@@ -732,11 +773,13 @@ void ASubmarinePawn::UnPossessed()
 
 void ASubmarinePawn::OnOrderUp(const FInputActionValue&)
 {
+	PlayerTakesOver();
 	Order = FMath::Min(Order + 1, int32(SubmarineMath::MaxOrder));
 }
 
 void ASubmarinePawn::OnOrderDown(const FInputActionValue&)
 {
+	PlayerTakesOver();
 	Order = FMath::Max(Order - 1, int32(SubmarineMath::MinOrder));
 }
 
@@ -746,6 +789,7 @@ void ASubmarinePawn::OnRudder(const FInputActionValue& V)
 	bRudderHeld = !FMath::IsNearlyZero(In);
 	if (bRudderHeld)
 	{
+		PlayerTakesOver();
 		bHeadingHold = false;   // the captain has the rudder
 		// holding A / D swings the ordered rudder; it stays where it was left
 		const float Dt = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
@@ -755,6 +799,7 @@ void ASubmarinePawn::OnRudder(const FInputActionValue& V)
 
 void ASubmarinePawn::OnRudderCentre(const FInputActionValue&)
 {
+	PlayerTakesOver();
 	bHeadingHold = false;
 	RudderOrderDeg = 0.f;
 }
@@ -1038,6 +1083,7 @@ void ASubmarinePawn::OnDeeper(const FInputActionValue&)
 	{
 		return;
 	}
+	PlayerTakesOver();
 	DepthOrderM = SubmarineMath::NextDepthStop(DepthOrderM, +1);
 	Say(FString::Printf(TEXT("深度 %.0f m へ（R：深く　F：浅く　Z：緊急浮上）"), DepthOrderM));
 }
@@ -1048,6 +1094,7 @@ void ASubmarinePawn::OnShallower(const FInputActionValue&)
 	{
 		return;
 	}
+	PlayerTakesOver();
 	DepthOrderM = SubmarineMath::NextDepthStop(DepthOrderM, -1);
 	Say(DepthOrderM <= 0.f ? FString(TEXT("浮上（メインタンク・ブロー）")) : FString::Printf(TEXT("深度 %.0f m へ"), DepthOrderM));
 }
@@ -1058,6 +1105,7 @@ void ASubmarinePawn::OnEmergencyBlow(const FInputActionValue&)
 	{
 		return;
 	}
+	PlayerTakesOver();
 	bEmergencyBlow = true;
 	DepthOrderM = 0.f;
 	Say(TEXT("緊急浮上！（メインタンク全ブロー）"));

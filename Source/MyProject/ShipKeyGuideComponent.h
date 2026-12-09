@@ -109,6 +109,10 @@ private:
 	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubTimeAction;
 	void SubWeather();
 	void SubTime();
+	/** F3: hide every on-screen guide and panel (filming); F3 again brings them back */
+	void ToggleFilming();
+	bool bFilming = false;
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> FilmAction;
 	void CallShipFunction(const TCHAR* Name);
 	void SetShipHudVisible(bool bVisible);
 	void SetShipShown(bool bShown);

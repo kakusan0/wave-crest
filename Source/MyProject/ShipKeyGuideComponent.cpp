@@ -35,6 +35,8 @@
 #include "InputMappingContext.h"
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
+#include "Engine/GameViewportClient.h"
+#include "Slate/SGameLayerManager.h"
 
 // ---------------------------------------------------------------------------------------------- widget
 
@@ -260,6 +262,10 @@ void UShipKeyGuideComponent::SetupInput()
 	SubTimeAction->ValueType = EInputActionValueType::Boolean;
 	SubTimeAction->bConsumeInput = false;
 	VesselMapping->MapKey(SubTimeAction, EKeys::T);
+	FilmAction = NewObject<UInputAction>(this, TEXT("IA_Filming"));
+	FilmAction->ValueType = EInputActionValueType::Boolean;
+	FilmAction->bConsumeInput = false;
+	VesselMapping->MapKey(FilmAction, EKeys::F3);
 	// Y under way: the ship Blueprint only lets the weather be chosen in port; at sea we change it here, blending slowly
 	WeatherAction = NewObject<UInputAction>(this, TEXT("IA_SeaWeather"));
 	WeatherAction->ValueType = EInputActionValueType::Boolean;
@@ -349,6 +355,7 @@ void UShipKeyGuideComponent::SetupInput()
 	EI->BindAction(SubMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWorldMap);
 	EI->BindAction(SubWeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWeather);
 	EI->BindAction(SubTimeAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubTime);
+	EI->BindAction(FilmAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleFilming);
 	EI->BindAction(TugAction, ETriggerEvent::Started, Harbour.Get(), &UShipHarbourComponent::ToggleTugs);
 	EI->BindAction(CrabAction, ETriggerEvent::Triggered, this, &UShipKeyGuideComponent::OnCrab);
 	EI->BindAction(CrabAction, ETriggerEvent::Completed, this, &UShipKeyGuideComponent::OnCrabEnd);
@@ -457,6 +464,26 @@ void UShipKeyGuideComponent::SubWeather()
 	{
 		CallShipFunction(TEXT("CycleWeather"));   // on the ship the Blueprint's own Y does it
 	}
+}
+
+void UShipKeyGuideComponent::ToggleFilming()
+{
+	// the whole widget layer over the game's picture (key guide, HUDs, radar, crew log, walk hints): the scene stays
+	UGameViewportClient* VC = GetWorld() ? GetWorld()->GetGameViewport() : nullptr;
+	const TSharedPtr<IGameLayerManager> Layers = VC ? VC->GetGameLayerManager() : nullptr;
+	if (!Layers.IsValid())
+	{
+		return;
+	}
+	static EVisibility PrevVis = EVisibility::Visible;
+	const TSharedPtr<SGameLayerManager> L = StaticCastSharedPtr<SGameLayerManager>(Layers);
+	bFilming = !bFilming;
+	if (bFilming)
+	{
+		PrevVis = L->GetVisibility();
+	}
+	L->SetVisibility(bFilming ? EVisibility::Hidden : PrevVis);
+	UE_LOG(LogTemp, Log, TEXT("Filming: on-screen guides %s"), bFilming ? TEXT("hidden") : TEXT("shown"));
 }
 
 void UShipKeyGuideComponent::SubTime()
@@ -616,6 +643,7 @@ void UShipKeyGuideComponent::Refresh()
 			K({TEXT("ホイール押し")}, TEXT("押したままマウスで艦のまわりを 360° 見回す（離すと戻る）")),
 			K({TEXT("O")}, TEXT("世界地図（航海を決める・再開・早送り。燃料なし・報酬なし）")),
 			K({TEXT("F2")}, TEXT("客船に戻る（港にいるときだけ）")),
+			K({TEXT("F3")}, TEXT("撮影用：画面の表示を全部消す／戻す（3D のガイドラインは N）")),
 			K({TEXT("Y")}, TEXT("天候（快晴・曇り・雨・霧・嵐・雪・変わる天気）")),
 			K({TEXT("T")}, TEXT("時刻（夕方・夜・昼）")),
 		});
@@ -631,6 +659,7 @@ void UShipKeyGuideComponent::Refresh()
 		});
 		AddG(TEXT("乗員（AI）"), {
 			K({TEXT("Q")}, TEXT("押している間、マイクで号令（離すと乗員に伝わる。例：面舵、針路 090、前進全速、S3 に魚雷、方位 090 距離 5 キロに魚雷）")),
+			K({TEXT("K")}, TEXT("艦長モード（AI の艦長が指揮：哨戒・追尾・回避）⇔ 副長モード。号令で「哨戒」「S3 を追尾」「回避」「帰港」も任せられる")),
 		});
 	}
 	else if (C == TEXT("walk"))
@@ -688,6 +717,7 @@ void UShipKeyGuideComponent::Refresh()
 				K({TEXT("R")}, TEXT("操船モード（リアルさ）")),
 				K({TEXT("P")}, TEXT("自動操船のアシスト段階")),
 				K({TEXT("F2")}, TEXT("潜水艦に乗り換える")),
+				K({TEXT("F3")}, TEXT("撮影用：画面の表示を全部消す／戻す")),
 			});
 		}
 		else if (C == TEXT("docked"))
@@ -925,5 +955,9 @@ void UShipKeyGuideComponent::SetShipShown(bool bShown)
 			A->SetActorHiddenInGame(!bShown);
 			A->SetActorEnableCollision(bShown);
 		}
+	}
+	if (Harbour)
+	{
+		Harbour->SetTugsAway(!bShown);   // the tugs lay ahead of the berth, right across the submarine's bow
 	}
 }

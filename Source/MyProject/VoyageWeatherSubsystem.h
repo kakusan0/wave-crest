@@ -88,6 +88,8 @@ private:
 	TArray<FPoint> Data;
 	FDateTime FetchedAt;
 	FString RouteKey;
+	FString SeenKey;            // the route key last seen, and when it last changed (wait until planning settles)
+	FDateTime SeenKeyAt;
 	int32 Pending = 0;
 	FString LastError;
 	float ApplyTimer = 0.f;

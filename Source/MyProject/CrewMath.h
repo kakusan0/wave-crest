@@ -15,8 +15,11 @@
  */
 namespace CrewMath
 {
-	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel };
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task };
 	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
+	/** 21f: work handed to the crew (Phase21_SubAICrew.md 8). patrol: a box of 4 km legs; follow: keep 3 km astern of a
+	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port. */
+	enum class ETask : uint8_t { None, Patrol, Follow, Evade, GoToPort };
 
 	struct FCmd
 	{
@@ -35,6 +38,8 @@ namespace CrewMath
 		 *  (0..360; < 0 = straight ahead on the present heading). */
 		float AimBearing = -1.f;
 		float AimKm = -1.f;
+		/** Task: what to do (Index: the contact for follow / evade, -1 = the selected or nearest one) */
+		ETask Task = ETask::None;
 	};
 
 	/** How far each weapon may be sent to a point (km): the torpedo's run, the missile's fuel, the mine's own motor. */
@@ -147,6 +152,16 @@ namespace CrewMath
 		case ECmd::Report:
 		case ECmd::Cancel:
 			return EVerdict::Ok;
+		case ECmd::Task:
+			if (C.Task == ETask::None)
+			{
+				return EVerdict::Unknown;
+			}
+			if ((C.Task == ETask::Follow || C.Task == ETask::Evade) && S.NumContacts <= 0)
+			{
+				return EVerdict::NoContact;
+			}
+			return S.bEmergencyBlow ? EVerdict::Blowing : EVerdict::Ok;
 		default:
 			return EVerdict::Unknown;
 		}
@@ -173,6 +188,49 @@ namespace CrewMath
 		const float R = Kp * ErrDeg - Kd * YawRateDegS;
 		const float M = SubmarineMath::MaxRudderDeg;
 		return R > M ? M : (R < -M ? -M : R);
+	}
+
+	// ------------------------------------------------------------------------------------------ 21f: tasks
+
+	constexpr float PatrolLegKm = 4.f;
+	constexpr float FollowKm = 3.f;
+	constexpr float TaskDepthM = 100.f;
+	constexpr float EvadeDepthM = 250.f;
+	constexpr float EvadeDoneKm = 8.f;
+	constexpr float CloseKm = 2.f;       // a contact this close and closing: the AI captain evades
+	constexpr float FireRangeKm = 5.f;   // following inside this: torpedo range
+
+	/** engine order to keep FollowKm astern: run up from far off, ease off near, stop when too close */
+	inline int32_t FollowEngineOrder(float RangeKm)
+	{
+		return RangeKm > 6.f ? 3 : (RangeKm > FollowKm + 0.6f ? 2 : (RangeKm > FollowKm - 0.6f ? 1 : 0));
+	}
+
+	/** patrol: each leg turns 90 degrees to starboard */
+	inline float PatrolLegHeading(float FirstDeg, int32_t Leg)
+	{
+		return std::fmod(std::fmod(FirstDeg + 90.f * float(Leg % 4), 360.f) + 360.f, 360.f);
+	}
+
+	/** depth for a task: TaskDeg where the sea is deep enough, else stay where the boat is told to be */
+	inline float TaskDepth(float WantM, float ReachM, float OrderedM)
+	{
+		if (ReachM < 40.f)
+		{
+			return OrderedM;   // shallow water (a harbour): no diving for a task
+		}
+		const float D = ReachM - 10.f;
+		return WantM < D ? WantM : D;
+	}
+
+	/** the AI captain's choice: evade a close, closing contact; follow one if any; else patrol */
+	inline ETask CaptainChoice(int32_t NumContacts, float NearestKm, bool bClosing)
+	{
+		if (NumContacts <= 0)
+		{
+			return ETask::Patrol;
+		}
+		return (NearestKm < CloseKm && bClosing) ? ETask::Evade : ETask::Follow;
 	}
 
 	// ------------------------------------------------------------------------------------------ quick parser
@@ -328,7 +386,7 @@ namespace CrewMath
 		struct FWord { const wchar_t* W; int Kind; float V; };
 		// longest first where words share a beginning
 		enum { kRudderR, kRudderL, kMid, kSteady, kHeading, kDepth, kDepthTo, kBlow, kEngine, kActive, kPassive, kNext, kContact,
-			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass };
+			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask };
 		static const FWord Words[] = {
 			{ L"緊急浮上", kBlow, 0.f }, { L"メインタンクブロー", kBlow, 0.f },
 			{ L"潜望鏡深度", kDepthTo, SubmarineMath::PeriscopeDepthM }, { L"潜望鏡", kDepthTo, SubmarineMath::PeriscopeDepthM },
@@ -353,6 +411,10 @@ namespace CrewMath
 			{ L"発射", kFireWord, 0.f }, { L"撃て", kFireWord, 0.f }, { L"うて", kFireWord, 0.f }, { L"敷設", kFireWord, 0.f },
 			{ L"デコイ", kDecoy, 0.f },
 			{ L"報告", kReport, 0.f }, { L"状況", kReport, 0.f }, { L"現状", kReport, 0.f },
+			{ L"哨戒", kTask, float(int(ETask::Patrol)) }, { L"しょうかい", kTask, float(int(ETask::Patrol)) },
+			{ L"追尾", kTask, float(int(ETask::Follow)) }, { L"追跡", kTask, float(int(ETask::Follow)) }, { L"ついび", kTask, float(int(ETask::Follow)) },
+			{ L"回避", kTask, float(int(ETask::Evade)) }, { L"かいひ", kTask, float(int(ETask::Evade)) },
+			{ L"帰港", kTask, float(int(ETask::GoToPort)) }, { L"入港", kTask, float(int(ETask::GoToPort)) },
 			{ L"取り消し", kCancel, 0.f }, { L"とりけし", kCancel, 0.f }, { L"中止", kCancel, 0.f }, { L"撃ち方やめ", kCancel, 0.f }, { L"やめ", kCancel, 0.f },
 		};
 
@@ -498,6 +560,11 @@ namespace CrewMath
 				C.Type = ECmd::Cancel;
 				Add(C);
 				break;
+			case kTask:
+				C.Type = ECmd::Task;
+				C.Task = ETask(int(Hit->V));
+				Add(C);
+				break;
 			}
 			for (size_t K = Start; K < I && K < S.size(); ++K)
 			{
@@ -574,7 +641,7 @@ namespace CrewMath
 			const ECmd T = Merged[K].Type;
 			bool bLater = false;
 			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar
-				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow)   // 「状況報告」 is one report
+				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task)   // 「状況報告」 is one report
 			{
 				for (int L = K + 1; L < M; ++L) { bLater |= Merged[L].Type == T; }
 			}

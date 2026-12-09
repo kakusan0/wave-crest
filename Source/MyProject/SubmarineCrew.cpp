@@ -17,6 +17,7 @@
 #include "CrewVoiceSubsystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "VoyageSubsystem.h"
 
 namespace
 {
@@ -178,6 +179,7 @@ void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
 			E->Key = Key;
 			E->No = NextContactNo++;
 			E->LastRangeCm = Range;
+			E->LastPos = A->GetActorLocation();
 			NewLines.Add(FString::Printf(TEXT("新しい探知 S%d、方位 %03.0f、%s"), E->No, Brg, *SubWeapons::TargetName(A)));
 			FirstNew = FirstNew ? FirstNew : E->No;
 			LastNew = E->No;
@@ -200,6 +202,13 @@ void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
 			E->bClosingSaid = false;
 		}
 		E->LastRangeCm = Range;
+		{
+			// its own motion toward us faster than ~2 kn
+			const FVector Moved = A->GetActorLocation() - E->LastPos;
+			const FVector ToMe = (Me - A->GetActorLocation()).GetSafeNormal2D();
+			E->bApproaching = FVector::DotProduct(Moved, ToMe) / FMath::Max(IntervalS, 0.1f) > 100.f && FMath::Abs(Moved.X) + FMath::Abs(Moved.Y) < 100000.f;
+			E->LastPos = A->GetActorLocation();
+		}
 	}
 	if (!bQuiet && NewLines.Num() > 3)
 	{
@@ -361,6 +370,15 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 			V = EVerdict::NoContact;
 		}
 	}
+	if (C.Type == ECmd::Task && Accepted(V) && (C.Task == ETask::Follow || C.Task == ETask::Evade))
+	{
+		// the contact named, else the selected one, else the nearest
+		TargetPick = C.Index >= 0 ? ContactByNo(C.Index + 1) : (Selected.IsValid() && ContactNo(Selected.Get()) ? Selected.Get() : NearestContact());
+		if (!TargetPick)
+		{
+			V = EVerdict::NoContact;
+		}
+	}
 	const TCHAR* Who = TEXT("副長");
 	FString Line;
 	if (!Accepted(V))
@@ -402,6 +420,12 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		return Line;
 	}
 
+	// 21f: the player's own order for the helm, the planes or the engine ends the crew's task (a task order replaces it)
+	if (C.Type == ECmd::Engine || C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Depth
+		|| C.Type == ECmd::EmergencyBlow || C.Type == ECmd::Cancel)
+	{
+		PlayerTakesOver();
+	}
 	const FInputActionValue None;
 	// the readback comes before what the order sets off (the tube drill, the ping, the blow)
 	bool bSaid = false;
@@ -503,6 +527,21 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 	case ECmd::Report:
 		Line = StatusReport();
 		break;
+	case ECmd::Task:
+		if (bCaptainMode)
+		{
+			CaptainPauseT = 120.f;   // the player handed out this task: the AI captain lets it run
+		}
+		StartCrewTask(C.Task, TargetPick, false);
+		switch (C.Task)
+		{
+		case ETask::Patrol: Line = TEXT("哨戒にかかります。半速、4 km ごとに右へ 90 度"); break;
+		case ETask::Follow: Line = FString::Printf(TEXT("%s を追尾します。後方 3 km、深さ 100"), *ContactLabel(TargetPick)); break;
+		case ETask::Evade: Line = FString::Printf(TEXT("%s から離れます。全速、深く"), *ContactLabel(TargetPick)); break;
+		case ETask::GoToPort: Line = TEXT("行き先の港へ向かいます。前進全速"); break;
+		default: break;
+		}
+		break;
 	case ECmd::Cancel:
 		// keep things as they are now
 		bHeadingHold = true;
@@ -525,6 +564,292 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		CrewSay(Who, Line);
 	}
 	return Line;
+}
+
+// ---------------------------------------------------------------------------------------------- 21f: two modes and tasks
+
+static TAutoConsoleVariable<int32> CVarCrewAutoFire(TEXT("Crew.AutoFire"), 0,
+	TEXT("Phase 21f: 1 = the crew may fire a torpedo at the contact they follow without asking (filming). 0 = they ask the player first."));
+
+namespace
+{
+	const TCHAR* TaskWord(CrewMath::ETask T)
+	{
+		switch (T)
+		{
+		case CrewMath::ETask::Patrol: return TEXT("哨戒");
+		case CrewMath::ETask::Follow: return TEXT("追尾");
+		case CrewMath::ETask::Evade: return TEXT("回避");
+		case CrewMath::ETask::GoToPort: return TEXT("帰港");
+		default: return TEXT("");
+		}
+	}
+}
+
+FString ASubmarinePawn::CrewTaskText() const
+{
+	using CrewMath::ETask;
+	if (CrewTask == ETask::None)
+	{
+		return FString();
+	}
+	if ((CrewTask == ETask::Follow || CrewTask == ETask::Evade) && TaskTarget.IsValid())
+	{
+		return FString::Printf(TEXT("%s %s"), *ContactLabel(TaskTarget.Get()), TaskWord(CrewTask));
+	}
+	return TaskWord(CrewTask);
+}
+
+AActor* ASubmarinePawn::NearestContact(float* OutKm, bool* bOutClosing) const
+{
+	const FCrewContact* Best = nullptr;
+	float BestCm = TNumericLimits<float>::Max();
+	for (const FCrewContact& E : CrewContacts)
+	{
+		const AActor* A = E.Actor.Get();
+		if (!E.bSeen || !A)
+		{
+			continue;
+		}
+		const float R = FVector::Dist2D(A->GetActorLocation(), GetActorLocation());
+		if (R < BestCm)
+		{
+			BestCm = R;
+			Best = &E;
+		}
+	}
+	if (OutKm) { *OutKm = Best ? BestCm / 100000.f : 1e9f; }
+	if (bOutClosing) { *bOutClosing = Best && Best->bApproaching; }
+	return Best ? Best->Actor.Get() : nullptr;
+}
+
+void ASubmarinePawn::SetCaptainMode(bool bOn)
+{
+	if (bCaptainMode == bOn)
+	{
+		return;
+	}
+	bCaptainMode = bOn;
+	CaptainThinkT = 1.f;
+	CaptainPauseT = 0.f;
+	UE_LOG(LogTemp, Log, TEXT("Crew: mode %s"), bOn ? TEXT("captain (AI)") : TEXT("XO (player)"));
+	if (bOn)
+	{
+		CrewSay(TEXT("副長"), TEXT("艦長モード：AI の艦長が指揮をとります（K で戻る。キーや号令はいつでも効きます）"));
+	}
+	else
+	{
+		StopCrewTask(nullptr);
+		CrewSay(TEXT("副長"), TEXT("副長モード：艦長の号令を待ちます"));
+	}
+}
+
+void ASubmarinePawn::OnCaptainModeKey(const FInputActionValue&)
+{
+	SetCaptainMode(!bCaptainMode);
+}
+
+void ASubmarinePawn::PlayerTakesOver()
+{
+	if (CrewTask != CrewMath::ETask::None)
+	{
+		StopCrewTask(TEXT("艦長の操作で任務をやめます"));
+	}
+	if (bCaptainMode)
+	{
+		CaptainPauseT = 30.f;   // the AI captain leaves the boat to the player for a while
+	}
+}
+
+void ASubmarinePawn::StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bByCaptain)
+{
+	using CrewMath::ETask;
+	CrewTask = Task;
+	TaskTarget = Target;
+	bTaskByCaptain = bByCaptain;
+	bFollowReported = false;
+	AskedFireAt = nullptr;
+	PatrolLeg = 0;
+	PatrolLegStart = GetActorLocation();
+	PatrolFirstDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+	if (Target && (Task == ETask::Follow || Task == ETask::Evade))
+	{
+		Selected = Target;
+	}
+	UE_LOG(LogTemp, Log, TEXT("Crew: task %s%s%s"), TaskWord(Task), Target ? TEXT(" ") : TEXT(""), Target ? *ContactLabel(Target) : TEXT(""));
+}
+
+void ASubmarinePawn::StopCrewTask(const TCHAR* Why)
+{
+	if (CrewTask == CrewMath::ETask::None)
+	{
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("Crew: task %s ends"), TaskWord(CrewTask));
+	CrewTask = CrewMath::ETask::None;
+	TaskTarget = nullptr;
+	if (Why)
+	{
+		CrewSay(TEXT("副長"), Why);
+	}
+}
+
+void ASubmarinePawn::UpdateCrewTask(float Dt)
+{
+	using namespace CrewMath;
+	AutoFireCooldown = FMath::Max(0.f, AutoFireCooldown - Dt);
+	if (CrewTask == ETask::None || bEmergencyBlow)
+	{
+		return;
+	}
+	const FBoatState S = CrewState();
+	auto Steer = [this](float Deg)
+	{
+		bHeadingHold = true;
+		HoldHeadingDeg = FMath::Fmod(Deg + 360.f, 360.f);
+		HoldTurn = 0;
+		bHoldReported = true;   // the task speaks for itself; no 「ヨーソロー」 every few seconds
+	};
+	const FVector Me = GetActorLocation();
+	switch (CrewTask)
+	{
+	case ETask::Patrol:
+	{
+		Order = 2;   // slow enough for the towed array
+		DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+		if (FVector::Dist2D(Me, PatrolLegStart) > PatrolLegKm * 100000.f)
+		{
+			++PatrolLeg;
+			PatrolLegStart = Me;
+			CrewSay(TEXT("操舵員"), FString::Printf(TEXT("哨戒、次の区間。針路 %03.0f"), PatrolLegHeading(PatrolFirstDeg, PatrolLeg)));
+		}
+		Steer(PatrolLegHeading(PatrolFirstDeg, PatrolLeg));
+		break;
+	}
+	case ETask::Follow:
+	case ETask::Evade:
+	{
+		AActor* T = TaskTarget.Get();
+		if (!T || !ContactNo(T) || !ContactByNo(ContactNo(T)))
+		{
+			StopCrewTask(TEXT("目標を見失いました。任務をやめます"));
+			return;
+		}
+		const float Km = FVector::Dist2D(T->GetActorLocation(), Me) / 100000.f;
+		const float Brg = BearingDeg(Me, T->GetActorLocation());
+		if (CrewTask == ETask::Evade)
+		{
+			Order = 3;
+			DepthOrderM = TaskDepth(EvadeDepthM, S.ReachM, DepthOrderM);
+			Steer(Brg + 180.f);
+			if (Km > EvadeDoneKm)
+			{
+				StopCrewTask(*FString::Printf(TEXT("%s から %.0f km 離れました。回避おわり"), *ContactLabel(T), Km));
+			}
+			break;
+		}
+		Order = FollowEngineOrder(Km);
+		DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+		Steer(Brg);
+		if (!bFollowReported && Km < FollowKm + 0.6f)
+		{
+			bFollowReported = true;
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("%s の後ろにつきました（距離 %.1f km）"), *ContactLabel(T), Km));
+		}
+		// in torpedo range: fire only with the player's leave (Crew.AutoFire 1 gives it for filming)
+		if (Km < FireRangeKm && S.bTubeFree)
+		{
+			if (CVarCrewAutoFire.GetValueOnGameThread() > 0 && AutoFireCooldown <= 0.f)
+			{
+				AutoFireCooldown = 60.f;
+				Selected = T;
+				FCmd C;
+				C.Type = ECmd::Fire;
+				C.Weapon = EWeapon::Torpedo;
+				ExecuteCrewCommand(C);
+			}
+			else if (CVarCrewAutoFire.GetValueOnGameThread() <= 0 && AskedFireAt.Get() != T)
+			{
+				AskedFireAt = T;
+				CrewSay(TEXT("副長"), FString::Printf(TEXT("艦長、%s を射程内（%.1f km）に捉えました。撃つなら 1 か「魚雷発射」を"), *ContactLabel(T), Km));
+			}
+		}
+		break;
+	}
+	case ETask::GoToPort:
+	{
+		const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+		if (!V || V->State != EVoyageState::AtSea || V->bFreeSail)
+		{
+			StopCrewTask(TEXT("行き先の港がありません（O の世界地図で港を決めてください）"));
+			return;
+		}
+		Order = 3;
+		DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+		Steer(float(V->HeadingDeg));
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void ASubmarinePawn::UpdateCaptain(float Dt)
+{
+	using namespace CrewMath;
+	if (!bCaptainMode)
+	{
+		return;
+	}
+	if (CaptainPauseT > 0.f)
+	{
+		CaptainPauseT -= Dt;
+		if (CaptainPauseT <= 0.f)
+		{
+			CrewSay(TEXT("艦長（AI）"), TEXT("指揮に戻る"));
+			CaptainThinkT = 0.f;
+		}
+		return;
+	}
+	if ((CaptainThinkT -= Dt) > 0.f)
+	{
+		return;
+	}
+	CaptainThinkT = 10.f;   // a look round every 10 s
+	if (bEmergencyBlow || CrewQuiet())
+	{
+		return;
+	}
+	float Km = 0.f;
+	bool bClosing = false;
+	AActor* Near = NearestContact(&Km, &bClosing);
+	int32 Seen = 0;
+	for (const FCrewContact& E : CrewContacts) { Seen += E.bSeen && E.Actor.IsValid() ? 1 : 0; }
+	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing);
+	// keep a task that is going well: the same kind (follow keeps its contact unless another one is closing in)
+	if (Want == CrewTask && (Want == ETask::Patrol || TaskTarget.IsValid()))
+	{
+		return;
+	}
+	if (Want == ETask::Follow && CrewTask == ETask::Evade)
+	{
+		return;   // evade runs until it is clear (8 km)
+	}
+	StartCrewTask(Want, Want == ETask::Patrol ? nullptr : Near, true);
+	switch (Want)
+	{
+	case ETask::Patrol:
+		CrewSay(TEXT("艦長（AI）"), TEXT("探知なし。哨戒にかかれ、半速、深さ 100"));
+		break;
+	case ETask::Follow:
+		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s を追尾する。後方 3 km、深さ 100"), *ContactLabel(Near)));
+		break;
+	case ETask::Evade:
+		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s が近い（%.1f km）。回避、全速、深く"), *ContactLabel(Near), Km));
+		break;
+	default:
+		break;
+	}
 }
 
 // ---------------------------------------------------------------------------------------------- development commands
@@ -632,6 +957,18 @@ namespace
 		else if (Type == TEXT("decoy")) { C.Type = ECmd::Decoy; }
 		else if (Type == TEXT("report")) { C.Type = ECmd::Report; }
 		else if (Type == TEXT("cancel")) { C.Type = ECmd::Cancel; }
+		else if (Type == TEXT("task"))
+		{
+			C.Type = ECmd::Task;
+			O->TryGetStringField(TEXT("task"), Str);
+			C.Task = Str == TEXT("patrol") ? ETask::Patrol : (Str == TEXT("follow") ? ETask::Follow
+				: (Str == TEXT("evade") ? ETask::Evade : (Str == TEXT("go_to_port") ? ETask::GoToPort : ETask::None)));
+			C.Index = ContactField(O) - 1;
+			if (C.Task == ETask::None)
+			{
+				return false;
+			}
+		}
 		else { return false; }
 		return true;
 	}
@@ -693,6 +1030,16 @@ namespace
 				const FString Text = FString::Join(Args, TEXT(" "));
 				Sub->CrewSay(TEXT("艦長"), Text);
 				Sub->AskCrewAI(Text);
+			}
+		}));
+
+	FAutoConsoleCommandWithWorldAndArgs GCrewMode(TEXT("Crew.Mode"),
+		TEXT("Phase 21f: Crew.Mode captain = the AI captain commands, Crew.Mode xo = the player commands (as the K key)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (ASubmarinePawn* Sub = FindCrewSub(World))
+			{
+				Sub->SetCaptainMode(Args.Num() > 0 ? Args[0].StartsWith(TEXT("c")) : !Sub->IsCaptainMode());
 			}
 		}));
 
@@ -774,6 +1121,7 @@ namespace
 		TEXT("- fire：weapon は torpedo（魚雷）／missile（ミサイル）／mine（機雷）。目標を言われたら先に target を入れる。")
 		TEXT("地点を方位と距離で言われたら fire に bearing（0〜359。北東 45 など）と km（キロメートル。メートルは 1000 で割る）を付け、target は入れない。距離だけなら km だけ（まっすぐ前）\n")
 		TEXT("- decoy：デコイ　- report：状況報告（報告しろと言われたら report を入れる）　- cancel：いまの命令を取り消して今の針路・深さを保つ\n")
+		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れのときに使う\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
 		TEXT("- contacts にない番号は使わない（そのときは commands を空にして say で言う）。\n")
@@ -799,10 +1147,14 @@ namespace
 		TEXT("「南西 8 キロの地点にミサイルを撃ち込め」→ {\"say\":\"南西 8 キロにミサイル発射\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"missile\",\"bearing\":225,\"km\":8}]}\n")
 		TEXT("「取り消せ、今のままでいい」→ {\"say\":\"取り消します\",\"commands\":[{\"type\":\"cancel\"}]}\n")
 		TEXT("「あの船から離れろ」→ {\"say\":\"S4 から離れます\",\"commands\":[{\"type\":\"heading\",\"contact\":\"S4\",\"away\":true}]}（「あの船」は selected が true の探知。それが S4 のとき）\n")
-		TEXT("「状況報告」→ {\"say\":\"報告します\",\"commands\":[{\"type\":\"report\"}]}\n");
+		TEXT("「状況報告」→ {\"say\":\"報告します\",\"commands\":[{\"type\":\"report\"}]}\n")
+		TEXT("「この海域を哨戒しろ」→ {\"say\":\"哨戒にかかります\",\"commands\":[{\"type\":\"task\",\"task\":\"patrol\"}]}\n")
+		TEXT("「S3 をつけろ、見失うな」→ {\"say\":\"S3 を追尾します\",\"commands\":[{\"type\":\"task\",\"task\":\"follow\",\"contact\":\"S3\"}]}\n")
+		TEXT("「あいつから逃げろ」→ {\"say\":\"S4 を回避します\",\"commands\":[{\"type\":\"task\",\"task\":\"evade\",\"contact\":\"S4\"}]}（selected が S4 のとき）\n")
+		TEXT("「港へ帰れ」→ {\"say\":\"行き先の港へ向かいます\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n");
 
 	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
-		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel"]},)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port"]},)")
 		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
 		TEXT(R"("mode":{"type":"string","enum":["active","passive"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
 		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
@@ -834,6 +1186,8 @@ FString ASubmarinePawn::CrewStateJson() const
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
 	O->SetNumberField(TEXT("tubes_loaded"), Loaded);
+	O->SetStringField(TEXT("mode"), bCaptainMode ? TEXT("captain_ai") : TEXT("xo"));
+	O->SetStringField(TEXT("task"), CrewTaskText());
 	TArray<TSharedPtr<FJsonValue>> List;
 	for (const FCrewContact& E : CrewContacts)
 	{

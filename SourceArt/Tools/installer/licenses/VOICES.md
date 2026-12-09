@@ -6,3 +6,6 @@
 - ろてじん（長老ボイス）（696c98a2-c0b7-4fe7-8cf2-c7e9b8a9bd82、v1.0.0）：ろてじん
 - 立神ケイ（b2bee8fc-3f65-4c99-9607-a1075a10066b、v1.0.0）：ニッケル、海月ニケ
 - yukyu（1f04a608-916c-4d9e-bf6e-b9da5c176f85、v1.0.0）：yukyu
+
+ゲームの乗員のセリフは、これらの声で合成した音声です。話者ご本人・制作者の方とは関係のない、非公式の利用です。
+The crew lines are synthesized with these voices. This is unofficial use, not affiliated with the speakers or the model creators.

@@ -21,6 +21,10 @@ namespace
 	const TCHAR* ForecastFields = TEXT("wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,cape,weather_code,temperature_2m");
 	const TCHAR* MarineFields = TEXT("wave_height,wind_wave_height,swell_wave_height,swell_wave_period,swell_wave_direction");
 	constexpr int32 MaxPoints = 40;
+	// Open-Meteo's free API allows 600 calls a minute, 5,000 an hour and 10,000 a day per IP, and a request for
+	// N places counts as N calls (more with over 10 fields). One fetch here is up to 40 places x 2 APIs (~90 calls).
+	constexpr double SettleSeconds = 3.0;      // the route must stay the same this long (clicking ports on the map)
+	constexpr double MinGapSeconds = 60.0;     // never two fetches closer than this
 
 	float Clamp01(float X) { return FMath::Clamp(X, 0.f, 1.f); }
 
@@ -305,14 +309,22 @@ void UVoyageWeatherSubsystem::Tick(float DeltaTime)
 	}
 	// (re)fetch: a new route/leg, an hour old, or the ship far from every point
 	const FString Key = FString::Printf(TEXT("%d:%d:%d:%d"), V->CurrentLeg, V->Route.FromPort, V->Route.ToPort, V->ItineraryPorts.Num());
-	bool bNeed = Key != RouteKey || (FDateTime::UtcNow() - FetchedAt).GetTotalMinutes() > 60.0;
-	if (!bNeed && Data.Num())
+	const FDateTime UtcNow = FDateTime::UtcNow();
+	if (Key != SeenKey)
+	{
+		SeenKey = Key;
+		SeenKeyAt = UtcNow;
+	}
+	const bool bSettled = (UtcNow - SeenKeyAt).GetTotalSeconds() >= SettleSeconds;
+	const bool bGapOk = FetchedAt.GetTicks() == 0 || (UtcNow - FetchedAt).GetTotalSeconds() >= MinGapSeconds;
+	bool bNeed = (Key != RouteKey && bSettled) || (UtcNow - FetchedAt).GetTotalMinutes() > 60.0;
+	if (!bNeed && Data.Num() && Key == RouteKey)
 	{
 		double Nearest = 1e18;
 		for (const FPoint& P : Data) { Nearest = FMath::Min(Nearest, UVoyageSubsystem::GreatCircleKm(V->Lon, V->Lat, P.Lon, P.Lat)); }
 		bNeed = Nearest > 400.0;
 	}
-	if (bNeed && Pending == 0)
+	if (bNeed && Pending == 0 && bGapOk)
 	{
 		TArray<FVector2D> Pts;
 		if (V->Route.IsValid() && Key != RouteKey)

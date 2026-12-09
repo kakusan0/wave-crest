@@ -392,12 +392,33 @@ void UShipHarbourComponent::SetAtSea(bool bInAtSea)
 		}
 		T->ShowLine(false);
 		T->Velocity = FVector::ZeroVector;
-		T->SetActorHiddenInGame(bAtSea);
+		T->SetActorHiddenInGame(bAtSea || bTugsAway);
+		T->SetActorEnableCollision(!(bAtSea || bTugsAway));
 		if (!bAtSea && I < 2)
 		{
 			FVector Pos = HomePos[I];
 			Pos.Z = WaveZ(Pos);
 			T->SetActorLocationAndRotation(Pos, FRotator(0.f, HomeYaw, 0.f));
+		}
+	}
+}
+
+void UShipHarbourComponent::SetTugsAway(bool bAway)
+{
+	bTugsAway = bAway;
+	if (bAway)
+	{
+		Phase = ETugPhase::Home;
+		LateralMs = 0.f;
+	}
+	for (ATugBoat* T : Tugs)
+	{
+		if (IsValid(T))
+		{
+			T->ShowLine(false);
+			T->Velocity = FVector::ZeroVector;
+			T->SetActorHiddenInGame(bAtSea || bTugsAway);
+			T->SetActorEnableCollision(!(bAtSea || bTugsAway));
 		}
 	}
 }

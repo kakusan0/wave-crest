@@ -75,7 +75,7 @@ WAVE CREST 波頭
 ■ 使っているもの
 ・Unreal Engine 5.8 で作りました。船・港・潜水艦は Blender で作った架空のもので、実在の船・会社・ロゴは出てきません。
 ・天気：Open-Meteo（CC BY 4.0）／航路網：Eurostat SeaRoute（EUPL-1.2）／地図と港：Natural Earth
-・AI の乗員：llama.cpp と Qwen3.5-4B、whisper.cpp、AivisSpeech Engine（LGPL-3.0）と AivisHub の声。ライセンスはインストール先の NOTICES.txt と CrewAI\licenses にあります。
+・AI の乗員：llama.cpp と Qwen3.5-4B、whisper.cpp、AivisSpeech Engine（LGPL-3.0）と AivisHub の声（ACML 1.0、声の作者は VOICES.md。非公式の利用で、話者ご本人とは関係ありません）。ライセンスはインストール先の NOTICES.txt と CrewAI\licenses にあります。
 
 ■ まだできないこと
 ・客船の効果音はまだありません（潜水艦の音はあります）。
@@ -115,7 +115,7 @@ Internet and privacy
 Credits
 - Made with Unreal Engine 5.8. The ships, harbours and submarine were made in Blender and are fictional; no real ships, companies or logos appear.
 - Weather: Open-Meteo (CC BY 4.0). Sea routes: Eurostat SeaRoute (EUPL-1.2). Map and ports: Natural Earth.
-- AI crew: llama.cpp with Qwen3.5-4B, whisper.cpp, AivisSpeech Engine (LGPL-3.0) and voices from AivisHub. Licences are in NOTICES.txt and CrewAI\licenses in the install folder.
+- AI crew: llama.cpp with Qwen3.5-4B, whisper.cpp, AivisSpeech Engine (LGPL-3.0) and voices from AivisHub (ACML 1.0; creators in VOICES.md; unofficial use, not affiliated with the speakers). Licences are in NOTICES.txt and CrewAI\licenses in the install folder.
 
 Not yet
 - The cruise ship has no sound effects yet (the submarine does).
@@ -132,6 +132,6 @@ itch.io は、生成 AI を使った物があるかを聞きます。正直に�
 
 ## 出す前に確かめること
 
-- [ ] 乗員の声 6 つの条件（AivisHub のページで、ゲームでの利用・再配布・クレジットの書き方）。`Installer_Spec.md` 10 節。
+- [x] 乗員の声 6 つの条件（12-09：6 つとも ACML 1.0 で独自の条項なし。営利・非営利とも可、クレジットは任意。`Installer_Spec.md` 10 節）。
 - [ ] Open-Meteo：無料の API は商用でない使い方だけ。無料で配り、寄付も付けないので今のまま。
 - [ ] ページの文の「動く環境」と大きさを、出す版のインストーラで合わせる。
