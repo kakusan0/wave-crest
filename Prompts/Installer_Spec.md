@@ -11,7 +11,7 @@
 | I-b | パックの場所 `%CREWAI%`・パックが無いときの案内 | できた（12-06） |
 | I-c | AI 乗員パックを配布元から落として入れる | できた（12-07）。本物の配布元でも通った |
 | I-d | まっさらな Windows で通す | Windows Sandbox で「ゲームだけ」「すべて」「GPU なし」が通った（12-07〜09）。GPU が無いときの案内を足した。AMD・Intel の GPU と更新（上書き）はまだ |
-| I-e | 署名・資料 | README と取扱説明書（ローカル版）は書いた。署名はユーザーの申し込み待ち。共有版の取扱説明書・itch.io はまだ |
+| I-e | 署名・資料 | README と取扱説明書（ローカル版）は書いた。共有版の取扱説明書も済み（12-09）。署名は**しない**と決めた（12-09、9 節）。itch.io はまだ |
 
 - 公開した版（GitHub の Releases、どれもプレリリース・署名なし）：v0.14.0（本体だけ）、v0.15.0（パックを選べる）、v0.15.1（ダウンロード時間の説明）、v0.15.2（GPU が無いときの案内。12-09）。
 - 残っていることは 7 節。
@@ -21,7 +21,7 @@
 - **一般に公開・無料**（12-06 夜）。広告・有料の追加・寄付の受付は付けない（Open-Meteo の無料 API は「商用でない」使い方だけのため）。
 - **配る場所は itch.io**（Steam は 1 本 100 ドルの登録料が無料のゲームでは戻らないので見送り）。GitHub の Releases にも出す（下）。
 - **ユーザーごと・管理者なし**で入れる（`PrivilegesRequired=lowest`、`%LOCALAPPDATA%\Programs\WAVE CREST\`）。Program Files への切り替えは出さない。
-- **コード署名する**。手段はユーザーが選んで申し込む（9 節）。
+- **コード署名はしない**（12-09 にユーザーが決めた。理由は 9 節）。SmartScreen の「詳細情報 → 実行」を README・取扱説明書・配布ページに書く。
 - **exe は `WaveCrest.exe`**。
 - **AI 乗員パックは同梱せず、インストール中にそれぞれの配布元から落とす**（大きさ：GitHub のリリースは 1 ファイル 2 GB まで。再配布の条件：声の ACML 1.0・AivisSpeech の LGPL・CUDA を避けられる）。
 - **コミット・プッシュのときは、インストーラを GitHub の Releases にも出す**（12-06、「コミット・プッシュ時にインストーラを合わせて GitHub の Releases に公開したい」）。版を上げて出す。
@@ -64,7 +64,7 @@ AI 乗員パック（`crew_pack.isi`、11 個。版を固定し、全部 SHA-256
   - `{app}\CrewAI` を丸ごと消す（展開した物はアンインストールの記録に無いため）→ 空になった `{app}` も消す。
   - AivisSpeech のデータ（`%APPDATA%\AivisSpeech-Engine`）は、入れる前に無かったときだけ丸ごと消す（印 `aivis_data_is_ours.txt`）。あったときは乗員の声 6 つだけ消す。
   - セーブを消すか聞く（既定は残す）。
-- 署名：`/DSign` で `SignTool=wavecrest`・`SignedUninstaller=yes`（I-e。まだ）。
+- 署名：しない（9 節）。あとで署名するときは `/DSign` で `SignTool=wavecrest`・`SignedUninstaller=yes`。
 - 更新：同じ `AppId` で上書き。版は `Config/DefaultGame.ini` の `ProjectVersion`。
 
 ## 4. ゲーム側の作り
@@ -114,7 +114,7 @@ AI 乗員パック（`crew_pack.isi`、11 個。版を固定し、全部 SHA-256
 - AMD・Intel の GPU のパソコン（実機）：ゲームが動くか、llama の Vulkan 版が動くか、「声の号令」が外れるか。
 - 更新：前の版の上に入れる（セーブが残るか、パックを落とし直さないか）。
 - 途中で切れたときの再開（配布元はどこも Range に答えるので、できるはず）。
-- 署名（ユーザーの申し込み待ち）、共有版の取扱説明書（claude.ai）、itch.io（butler・ページ）。
+- itch.io：ページの文・カバー・スクリーンショットは `Docs/itch/`（12-09）、アップロードは `publish_itch.ps1 -Target <user>/wave-crest [-DryRun]`。アカウント・butler の導入と `butler login`・ページの作成と公開はユーザー（`Docs/itch/page.md` の「出すまでの手順」）。署名はしない。
 - 声のモデル（ACML 1.0）の条件をユーザーが確かめる（10 節）。
 - 試験で D: に空・途中の `D:\WaveCrestInstallTest`・`D:\WaveCrestInstallTest2` が残っている（消すのが止められた。手で消してよい）。
 
@@ -145,7 +145,15 @@ AI 乗員パック（`crew_pack.isi`、11 個。版を固定し、全部 SHA-256
   - ゲームは窓を出さずに 20 秒以内に終わった（起動役の終了コード 0、案内なし、ログもクラッシュ記録もなし。sb4）。`-warp` では起動直後にクラッシュ（終了コード 3、sb5）。乗員はこの形では見られない。
 - **GPU が無いときの案内（sb6・sb7、12-08〜09）**：GPU なしの Sandbox で 20 秒以内に案内の窓が出て OK を待つ、クラッシュなし（`sb7/start_WaveCrest-Win64-Shipping.png`）。sb6 では最後の行が窓の幅からはみ出したので文を短くした。このパソコン（RTX 3080）では何も出ずにいつもどおり港の画面。main `5326d0f`、v0.15.2。
 
-## 9. 署名の手段（ユーザーが選んで申し込む）
+## 9. 署名（しないと決めた）
+
+**12-09 の決定：署名しないで出す。** 調べた結果（12-09）：
+- Microsoft の Azure Artifact Signing（旧 Trusted Signing）は、個人はアメリカとカナダだけ。日本は組織だけ。
+- SignPath Foundation（OSS 向け無料）は、全部の部品が OSI のライセンス（Unreal Engine が合わない）で、CI の自動ビルドを署名する決まり（このパソコンでビルドするので合わない）。
+- Certum の Open Source Code Signing（クラウドの SimplySign、€49 前後・最長 459 日）は使えそうだが、リポジトリに OSS のライセンスが要り、エンジンが OSS でない点の扱いは Certum に聞く必要がある。
+- 個人の証明書では、発行元に本名が出る。
+- あとで署名するときの候補は、Certum の OSS 向けか、個人の OV。下はそのときの覚え書き。
+
 
 - 認証局の OV のコード署名証明書：年に数万円。秘密鍵をハードウェア（USB のトークンかクラウドの HSM）に置く決まりなので、ビルドのパソコンでの署名の手順もそれに合わせる。
 - Microsoft のクラウドの署名サービス（Azure の Trusted Signing）：月額の安い料金。個人で使えるか・どの国で使えるかを、申し込む前に確かめる。
