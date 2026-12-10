@@ -292,6 +292,12 @@ private:
 	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> UnderwaterMID;
 	/** Deep or dark sea: the boat's lines are drawn in colour (M_PP_SubOutline, after tonemapping, from custom depth). */
 	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> OutlineMID;
+	/** film look: the hull wets on surfacing and in rain, then dries (M_SubHull "Wetness", "SeaLevelZ") */
+	UPROPERTY(Transient) TArray<TObjectPtr<class UMaterialInstanceDynamic>> HullMIDs;
+	bool bHullMIDsMade = false;
+	float HullWetness = 0.f;
+	float HullWetT = 0.f;
+	void UpdateHullWetness(float Dt);
 	bool bOutlineMeshes = false;
 	/** How dark the water around the camera is (0 day near the surface .. 1 no light), from SetUnderwaterParams. */
 	float DeepDark = 0.f;

@@ -292,6 +292,20 @@ void ASeaStateDirector::Tick(float DeltaSeconds)
 	}
 }
 
+float ASeaStateDirector::CurrentRain(const UObject* WorldContext)
+{
+	UWorld* W = WorldContext ? WorldContext->GetWorld() : nullptr;
+	if (!W)
+	{
+		return 0.f;
+	}
+	for (TActorIterator<ASeaStateDirector> It(W); It; ++It)
+	{
+		return FMath::Clamp(It->WeatherNum(TEXT("CRain"), 0.f), 0.f, 1.f);
+	}
+	return 0.f;
+}
+
 float ASeaStateDirector::WeatherNum(const TCHAR* Name, float Default) const
 {
 	const AActor* Wx = Weather.Get();

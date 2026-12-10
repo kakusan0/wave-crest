@@ -156,6 +156,8 @@ public:
 	 * (WakeLifeS). Strength 0..1. No-op without a director or the wake-trail assets.
 	 */
 	static void AddFoam(const UObject* WorldContext, const FVector& A, const FVector& B, float RadiusCm, float Strength);
+	/** The weather manager's current rain 0..1 (CRain), 0 without a director. */
+	static float CurrentRain(const UObject* WorldContext);
 private:
 	struct FFoamStamp { FVector2D A, B; float RadiusCm, Strength; };
 	TArray<FFoamStamp> FoamQueue;

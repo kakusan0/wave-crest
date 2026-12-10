@@ -18,6 +18,7 @@
 #include "Components/AudioComponent.h"
 #include "TimerManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/Material.h"
 #include "UObject/UObjectIterator.h"
 #include "HAL/IConsoleManager.h"
 #include "Dom/JsonObject.h"
@@ -610,6 +611,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	UpdateCaptain(Dt);
 	UpdateCrewTask(Dt);
 	AnimateParts(Dt);
+	UpdateHullWetness(Dt);
 	UpdateOrbit(Dt);
 	if (SnapCameraFrames > 0 && Arm && --SnapCameraFrames == 0)
 	{
@@ -945,9 +947,24 @@ void ASubmarinePawn::UpdateFollowCam(float Dt)
 	AActor* W = FollowWeapon.Get();
 	if (!W)
 	{
-		// hit (or self-destruct): hold on the spot for a moment, then go back to the boat
+		// hit (or self-destruct): hold on the spot for a moment, then go back to the boat. The lens was ~20 m behind the
+		// weapon: right inside the 60-100 m water column (a white screen), so it backs off and climbs to see the column whole.
 		FollowHold += Dt;
-		if (FollowHold > 4.f)
+		{
+			FVector D = FollowDir.GetSafeNormal2D();
+			if (D.IsNearlyZero())
+			{
+				D = FRotator(0.f, HeadingDeg, 0.f).Vector();
+			}
+			const float Sea = SubWeapons::WaterZAt(this, FollowLast);
+			FVector Want = FollowLast - D * 25000.f;
+			Want.Z = Sea + 6000.f;
+			const FVector Eye = FMath::Lerp(WatchCam->GetActorLocation(), Want, 1.f - FMath::Exp(-2.5f * Dt));
+			const FVector Look(FollowLast.X, FollowLast.Y, Sea + 3000.f);
+			WatchCam->SetActorLocationAndRotation(Eye, FVector(Look - Eye).Rotation());
+			SetUnderwaterLook(Eye.Z < SubWeapons::WaterZAt(this, Eye) - 20.f);
+		}
+		if (FollowHold > 6.f)
 		{
 			StopFollow(true);
 		}
@@ -1327,6 +1344,51 @@ void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
 	}
 }
 
+void ASubmarinePawn::UpdateHullWetness(float Dt)
+{
+	// a boat that has just come up streams with water and dries over a couple of minutes; rain keeps it wet
+	if (!bHullMIDsMade)
+	{
+		bHullMIDsMade = true;
+		TArray<UStaticMeshComponent*> Meshes;
+		GetComponents(Meshes);
+		for (UStaticMeshComponent* C : Meshes)
+		{
+			for (int32 I = 0; I < C->GetNumMaterials(); ++I)
+			{
+				UMaterialInterface* M = C->GetMaterial(I);
+				const UMaterial* Base = M ? M->GetBaseMaterial() : nullptr;
+				if (Base && Base->GetName() == TEXT("M_SubHull"))
+				{
+					HullMIDs.Add(C->CreateDynamicMaterialInstance(I));
+				}
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("SubHull: %d hull material slots wet at run time"), HullMIDs.Num());
+	}
+	if (HullMIDs.Num() == 0)
+	{
+		return;
+	}
+	const float WetTarget = DepthM > 6.f ? 1.f : 0.f;   // the deck goes under at about 6 m
+	HullWetness = FMath::Max(WetTarget, HullWetness - Dt / 120.f);
+	HullWetness = FMath::Max(HullWetness, 0.65f * ASeaStateDirector::CurrentRain(this));
+	if ((HullWetT -= Dt) > 0.f)
+	{
+		return;
+	}
+	HullWetT = 0.25f;
+	const float SeaZ = WaterZAt(GetActorLocation());
+	for (UMaterialInstanceDynamic* MID : HullMIDs)
+	{
+		if (MID)
+		{
+			MID->SetScalarParameterValue(TEXT("Wetness"), HullWetness);
+			MID->SetScalarParameterValue(TEXT("SeaLevelZ"), SeaZ);
+		}
+	}
+}
+
 UMaterialInstanceDynamic* ASubmarinePawn::GetUnderwaterMID()
 {
 	if (!UnderwaterMID)
@@ -1514,11 +1576,19 @@ void ASubmarinePawn::UpdateNightFill(bool bUnder)
 	const float Lux = bUnder ? WaterLightLux() * FMath::Exp(-FMath::Max(DepthM, 0.f) / 60.f) : 1e6f;
 	const float Dark = FMath::Clamp(1.f - FMath::Log2((Lux + 1.f) / 2.f) / FMath::Log2(150.f), 0.f, 1.f);
 	NightDark = bUnder ? Dark : 0.f;
-	const float Cd = NightFillCandela * Dark * FMath::Max(CVarSubNightFill.GetValueOnGameThread(), 0.f);
+	float Cd = NightFillCandela * Dark * FMath::Max(CVarSubNightFill.GetValueOnGameThread(), 0.f);
+	FVector At = GetActorLocation() + FVector(0.f, 0.f, 3000.f);
+	if (bDoorShot && WatchCam && PendingTube != INDEX_NONE)
+	{
+		// the muzzle-door shot looks up at a black rubber hull from below: a soft light by the lens shows the door open
+		const FVector DoorW = TubeDoorWorld(PendingTube);
+		At = FMath::Lerp(WatchCam->GetActorLocation(), DoorW, 0.35f) - FVector(0.f, 0.f, 200.f);
+		Cd = FMath::Max(Cd, NightFillCandela * 0.6f * FMath::Max(CVarSubNightFill.GetValueOnGameThread(), 0.f));
+	}
 	NightFill->SetVisibility(Cd > 1.f);
 	if (Cd > 1.f)
 	{
-		NightFill->SetWorldLocation(GetActorLocation() + FVector(0.f, 0.f, 3000.f));
+		NightFill->SetWorldLocation(At);
 		NightFill->SetIntensity(Cd);
 	}
 }
