@@ -148,6 +148,72 @@ namespace CasinoMath
 		return Pt == Dt ? 0 : -2;
 	}
 
+	// ------------------------------------------------------------------ baccarat (8 decks, punto banco: player 1:1, banker 0.95:1, tie 8:1)
+	constexpr int BacDecks = 8;
+
+	enum class EBaccaratBet : int { Player, Banker, Tie, Count };
+	enum class EBaccaratWinner : int { Player, Banker, Tie };
+
+	/** baccarat pip value of a card 0..51: A = 1, 2..9 = face value, 10/J/Q/K = 0 */
+	inline int BacCardValue(int C)
+	{
+		const int R = C % 13;
+		return R >= 9 ? 0 : R + 1;
+	}
+
+	inline int BacTotal(const int* Cards, int N)
+	{
+		int T = 0;
+		for (int I = 0; I < N; ++I) { T += BacCardValue(Cards[I]); }
+		return T % 10;
+	}
+
+	inline bool BacIsNatural(int PTotal, int BTotal) { return PTotal >= 8 || BTotal >= 8; }
+
+	/** player draws a 3rd card on 0..5 unless either side has a natural 8 or 9 */
+	inline bool BacPlayerDraws(int PTotal, int BTotal)
+	{
+		return !BacIsNatural(PTotal, BTotal) && PTotal <= 5;
+	}
+
+	/** banker 3rd card tableau; PlayerThirdCard < 0 when the player stood on two cards */
+	inline bool BacBankerDraws(int PTotal, int BTotal, int PlayerThirdCard)
+	{
+		if (BacIsNatural(PTotal, BTotal)) { return false; }
+		if (PlayerThirdCard < 0) { return BTotal <= 5; }
+		const int V = BacCardValue(PlayerThirdCard);
+		switch (BTotal)
+		{
+		case 0: case 1: case 2: return true;
+		case 3: return V != 8;
+		case 4: return V >= 2 && V <= 7;
+		case 5: return V >= 4 && V <= 7;
+		case 6: return V == 6 || V == 7;
+		default: return false;
+		}
+	}
+
+	inline EBaccaratWinner BacWinner(int PTotal, int BTotal)
+	{
+		if (PTotal > BTotal) { return EBaccaratWinner::Player; }
+		if (BTotal > PTotal) { return EBaccaratWinner::Banker; }
+		return EBaccaratWinner::Tie;
+	}
+
+	/** total chips returned (including stake; 0 on loss, Stake on tie push for Player/Banker bets) */
+	inline int64_t BacReturn(EBaccaratBet Bet, EBaccaratWinner Win, int64_t Stake)
+	{
+		if (Win == EBaccaratWinner::Tie)
+		{
+			return Bet == EBaccaratBet::Tie ? Stake * 9 : Stake;
+		}
+		if (Win == EBaccaratWinner::Player)
+		{
+			return Bet == EBaccaratBet::Player ? Stake * 2 : 0;
+		}
+		return Bet == EBaccaratBet::Banker ? Stake + (Stake * 19) / 20 : 0;
+	}
+
 	// ------------------------------------------------------------------ chips
 	constexpr int StartChips = 1000;
 	constexpr int RefillChips = 500;

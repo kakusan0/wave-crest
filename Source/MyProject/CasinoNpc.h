@@ -26,7 +26,7 @@ public:
 	/** builds the crowd of the casino room R (ship-local places from the room's fixed pieces); SlotTaken gets the slot
 	 *  seats (UShipWalkComponent's order: slot banks in list order, three machines each) the slot players sit at */
 	static void SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShipRoomSpec& R, const URoomTypeData* Type, int32 Seed,
-		TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken, TSet<int32>& BjTaken);
+		TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken, TSet<int32>& BjTaken, TSet<int32>& BacTaken);
 
 	UPROPERTY(VisibleAnywhere) TObjectPtr<USkeletalMeshComponent> Body;
 

@@ -11,6 +11,7 @@
 #include "CasinoNpc.h"
 #include "CasinoRoulette.h"
 #include "CasinoBlackjack.h"
+#include "CasinoBaccarat.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
 #include "InteriorTypes.h"
@@ -721,6 +722,10 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	{
 		Line = FText::GetEmpty();
 	}
+	else if (NearestSeat(WalkerLocal) >= BacBase)
+	{
+		Line = FText::FromString(TEXT("E：バカラの席に座る（1 回 10〜200 チップ）"));
+	}
 	else if (NearestSeat(WalkerLocal) >= BjBase)
 	{
 		Line = FText::FromString(TEXT("E：ブラックジャックの席に座る（1 回 10〜200 チップ）"));
@@ -763,8 +768,9 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 	if (Hint && (NewPrompt != Prompt || !bHintSet || bFpsDue))
 	{
-		FString Help = IsSeated() ? (AtBlackjack() ? TEXT("ブラックジャックの席　V：操船に戻る")
-			: (AtRoulette() ? TEXT("ルーレットの席　V：操船に戻る") : TEXT("スロットの席　V：操船に戻る")))
+		FString Help = IsSeated() ? (AtBaccarat() ? TEXT("バカラの席　V：操船に戻る")
+			: (AtBlackjack() ? TEXT("ブラックジャックの席　V：操船に戻る")
+			: (AtRoulette() ? TEXT("ルーレットの席　V：操船に戻る") : TEXT("スロットの席　V：操船に戻る"))))
 			: TEXT("徒歩モード　WASD：歩く　Shift：走る　マウス：見回す　スペース：ジャンプ　E：ドア　V：操船に戻る");
 		if (bShowFps)
 		{
@@ -790,6 +796,9 @@ void UShipWalkComponent::BuildSlotSeats()
 	BjSeats.Reset();
 	BjSeatYaw.Reset();
 	bHasBlackjack = false;
+	BacSeats.Reset();
+	BacSeatYaw.Reset();
+	bHasBaccarat = false;
 	for (const FShipRoomSpec& R : Rooms)
 	{
 		const URoomTypeData* T = R.Type.LoadSynchronous();
@@ -813,6 +822,13 @@ void UShipWalkComponent::BuildSlotSeats()
 				bHasBlackjack = true;
 				BlackjackXf = FTransform(FRotator(0.f, F.Yaw, 0.f), FVector(F.Location.X, F.Location.Y, 0.f)) * RoomXf;
 				ACasinoBlackjack::ChairSeats(BlackjackXf, R.Origin.Z, BjSeats, BjSeatYaw);
+				continue;
+			}
+			if (F.Mesh && F.Mesh->GetName() == TEXT("SM_Casino_Baccarat") && !bHasBaccarat)
+			{
+				bHasBaccarat = true;
+				BaccaratXf = FTransform(FRotator(0.f, F.Yaw, 0.f), FVector(F.Location.X, F.Location.Y, 0.f)) * RoomXf;
+				ACasinoBaccarat::ChairSeats(BaccaratXf, R.Origin.Z, BacSeats, BacSeatYaw);
 				continue;
 			}
 			if (!F.Mesh || !F.Mesh->GetName().Contains(TEXT("SlotBank")))
@@ -864,6 +880,15 @@ int32 UShipWalkComponent::NearestSeat(const FVector& Local) const
 			Best = BjBase + I;
 		}
 	}
+	for (int32 I = 0; I < BacSeats.Num(); ++I)
+	{
+		const float D = FVector::Dist2D(Local, BacSeats[I]);
+		if (D < BestD && FMath::Abs(Local.Z - BacSeats[I].Z) < 150.f && !BacTaken.Contains(I) && Baccarat.IsValid())
+		{
+			BestD = D;
+			Best = BacBase + I;
+		}
+	}
 	return Best;
 }
 
@@ -871,7 +896,23 @@ void UShipWalkComponent::SitAt(int32 Index)
 {
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
 	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
-	if (Index >= BjBase && Walker && PC && Blackjack.IsValid() && BjSeats.IsValidIndex(Index - BjBase))
+	if (Index >= BacBase && Walker && PC && Baccarat.IsValid() && BacSeats.IsValidIndex(Index - BacBase))
+	{
+		Seat = Index;
+		PlaceWalker(Walker, BacSeats[Index - BacBase], BacSeatYaw[Index - BacBase]);
+		if (AController* C = Walker->GetController())
+		{
+			C->SetControlRotation(C->GetControlRotation() + FRotator(-28.f, 0.f, 0.f));   // eyes on the felt
+		}
+		if (Walker->Camera)
+		{
+			Walker->Camera->SetRelativeLocation(FVector(25.f, 0.f, 34.f));   // seated on the chair, leaning in
+		}
+		Baccarat->Sit(PC, Index - BacBase);
+		UE_LOG(LogTemp, Log, TEXT("Casino: sit at baccarat chair %d"), Index - BacBase);
+		return;
+	}
+	if (Index >= BjBase && Index < BacBase && Walker && PC && Blackjack.IsValid() && BjSeats.IsValidIndex(Index - BjBase))
 	{
 		Seat = Index;
 		PlaceWalker(Walker, BjSeats[Index - BjBase], BjSeatYaw[Index - BjBase]);
@@ -943,8 +984,9 @@ void UShipWalkComponent::StandUp()
 	{
 		return;
 	}
-	UE_LOG(LogTemp, Log, TEXT("Casino: stand up from %s %d"), AtBlackjack() ? TEXT("blackjack chair") : (AtRoulette() ? TEXT("roulette stool") : TEXT("slot")),
-		AtBlackjack() ? Seat - BjBase : (AtRoulette() ? Seat - StoolBase : Seat));
+	UE_LOG(LogTemp, Log, TEXT("Casino: stand up from %s %d"),
+		AtBaccarat() ? TEXT("baccarat chair") : (AtBlackjack() ? TEXT("blackjack chair") : (AtRoulette() ? TEXT("roulette stool") : TEXT("slot"))),
+		AtBaccarat() ? Seat - BacBase : (AtBlackjack() ? Seat - BjBase : (AtRoulette() ? Seat - StoolBase : Seat)));
 	if (AtRoulette() && Roulette.IsValid())
 	{
 		Roulette->Stand();
@@ -952,6 +994,10 @@ void UShipWalkComponent::StandUp()
 	if (AtBlackjack() && Blackjack.IsValid())
 	{
 		Blackjack->Stand();
+	}
+	if (AtBaccarat() && Baccarat.IsValid())
+	{
+		Baccarat->Stand();
 	}
 	Seat = INDEX_NONE;
 	if (Walker && Walker->Camera)
@@ -975,6 +1021,11 @@ void UShipWalkComponent::SlotSpin()
 	if (AtBlackjack())
 	{
 		if (Blackjack.IsValid()) { Blackjack->Space(); }
+		return;
+	}
+	if (AtBaccarat())
+	{
+		if (Baccarat.IsValid()) { Baccarat->Deal(); }
 		return;
 	}
 	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
@@ -1010,6 +1061,10 @@ void UShipWalkComponent::SlotSide(int32 Dir)
 	{
 		Blackjack->Side(Dir);
 	}
+	if (AtBaccarat() && Baccarat.IsValid())
+	{
+		Baccarat->ChangeSide(Dir);
+	}
 }
 
 void UShipWalkComponent::SlotClear()
@@ -1032,6 +1087,11 @@ void UShipWalkComponent::SlotBet(int32 Dir)
 		if (Blackjack.IsValid()) { Blackjack->ChangeBet(Dir); }
 		return;
 	}
+	if (AtBaccarat())
+	{
+		if (Baccarat.IsValid()) { Baccarat->ChangeBet(Dir); }
+		return;
+	}
 	if (!IsSeated() || SpinT >= 0.f || !SlotUi)
 	{
 		return;
@@ -1052,8 +1112,9 @@ void UShipWalkComponent::UpdateSlot(float Dt)
 		return;
 	}
 	// stay on the stool (the walker still rides the ship; only the input is taken away)
-	const FVector Want = BodyXf().TransformPosition(AtBlackjack() ? BjSeats[Seat - BjBase]
-		: (AtRoulette() ? StoolSeats[Seat - StoolBase] : SlotSeats[Seat]));
+	const FVector Want = BodyXf().TransformPosition(AtBaccarat() ? BacSeats[Seat - BacBase]
+		: (AtBlackjack() ? BjSeats[Seat - BjBase]
+		: (AtRoulette() ? StoolSeats[Seat - StoolBase] : SlotSeats[Seat])));
 	if (FVector::Dist2D(Walker->GetActorLocation(), Want) > 25.f)
 	{
 		Walker->SetActorLocation(FVector(Want.X, Want.Y, Walker->GetActorLocation().Z));
@@ -1114,7 +1175,8 @@ void UShipWalkComponent::UpdateCrowd()
 		SlotTaken.Reset();
 		StoolTaken.Reset();
 		BjTaken.Reset();
-		ACasinoNpc::SpawnCrowd(GetWorld(), Body(), Rooms[CasinoRoom], Rooms[CasinoRoom].Type.LoadSynchronous(), 1903, Out, SlotTaken, StoolTaken, BjTaken);
+		BacTaken.Reset();
+		ACasinoNpc::SpawnCrowd(GetWorld(), Body(), Rooms[CasinoRoom], Rooms[CasinoRoom].Type.LoadSynchronous(), 1903, Out, SlotTaken, StoolTaken, BjTaken, BacTaken);
 		for (ACasinoNpc* N : Out)
 		{
 			Crowd.Add(N);
@@ -1145,6 +1207,20 @@ void UShipWalkComponent::UpdateCrowd()
 				}
 			}
 		}
+		if (bHasBaccarat)
+		{
+			Baccarat = ACasinoBaccarat::Spawn(GetWorld(), Body(), BaccaratXf);
+			float BestD = 300.f;
+			const FVector At = BodyXf().TransformPosition(BaccaratXf.GetLocation());
+			for (ACasinoNpc* N : Out)
+			{
+				if (Baccarat.IsValid() && N && N->GetRole() == ECasinoNpcRole::Dealer && FVector::Dist2D(N->GetActorLocation(), At) < BestD)
+				{
+					BestD = FVector::Dist2D(N->GetActorLocation(), At);
+					Baccarat->Dealer = N;
+				}
+			}
+		}
 	}
 	else if (!bRoom && Crowd.Num() > 0)
 	{
@@ -1154,7 +1230,7 @@ void UShipWalkComponent::UpdateCrowd()
 
 void UShipWalkComponent::DespawnCrowd()
 {
-	if (AtRoulette() || AtBlackjack())
+	if (AtRoulette() || AtBlackjack() || AtBaccarat())
 	{
 		StandUp();
 	}
@@ -1170,6 +1246,12 @@ void UShipWalkComponent::DespawnCrowd()
 	}
 	Blackjack.Reset();
 	BjTaken.Reset();
+	if (Baccarat.IsValid())
+	{
+		Baccarat->Destroy();
+	}
+	Baccarat.Reset();
+	BacTaken.Reset();
 	for (const TWeakObjectPtr<ACasinoNpc>& N : Crowd)
 	{
 		if (N.IsValid())

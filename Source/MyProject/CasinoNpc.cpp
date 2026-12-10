@@ -235,7 +235,7 @@ void ACasinoNpc::Tick(float Dt)
 // ---------------------------------------------------------------------------------------------- the crowd
 
 void ACasinoNpc::SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShipRoomSpec& R, const URoomTypeData* Type, int32 Seed,
-	TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken, TSet<int32>& BjTaken)
+	TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken, TSet<int32>& BjTaken, TSet<int32>& BacTaken)
 {
 	if (!World || !ShipBody || !Type)
 	{
@@ -378,6 +378,10 @@ void ACasinoNpc::SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShi
 			else if (Name.Contains(TEXT("Blackjack")))
 			{
 				BjTaken.Add(K);
+			}
+			else if (Name.Contains(TEXT("Baccarat")))
+			{
+				BacTaken.Add(K);
 			}
 			Spawn(Guest(), SeatRole, At(Seats[K].X, Seats[K].Y), Faces[K]);
 		}

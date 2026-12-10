@@ -85,6 +85,16 @@
 - 確かめたこと（エディタ版 -game、`SourceArt/Tools/session_tools/p19_blackjack.ps1`）：配る・ヒット・スタンド（17 対 17 で引き分け、17 対 18 で負け）・ダブル（19 対 22 で ＋200）・立つ（`bj19a_sheet.png`・`bj19b_cards.png`）。座って 44〜50 fps。
 - まだ：絵札の絵・マーク、カードが配られて動く演出、客の手、スプリット、音、本物のキーボード、exe での遊び。
 
+### 0.7 19f の結果（2026-12-10）
+
+- ルール（`CasinoMath.h`）：8 デッキのプント・バンコ。カードの値（A＝1、2〜9＝そのまま、10/J/Q/K＝0）、合計の 1 の位（`BacTotal`）、ナチュラル 8/9（`BacIsNatural`）、プレイヤー 3 枚目（0〜5 で引く、`BacPlayerDraws`）、バンカー 3 枚目の標準表（`BacBankerDraws`）、勝敗と配当（プレイヤー 2 倍・バンカー 1.95 倍・タイ 9 倍、引き分け時はプレイヤー／バンカー賭け返金、`BacReturn`）。単体テスト（`test_casino_math.cpp`、40 万回シミュレーション）で還元率 P 99.1%・B 98.7%・T 85.8% を確認（`run_unit_tests.bat` 全通過）。
+- ゲーム：`ACasinoBaccarat`（`Source/MyProject/CasinoBaccarat.*`）。客のいない椅子（6 席のうち 2〜3 は客）の後ろで E で座る。←→ で賭け先（プレイヤー／バンカー／タイ）、↑↓ で賭け金（10〜200）、スペースで配る、E で立つ。初期 4 枚（0.45 秒ごと）→ ナチュラルでなければ 3 枚目を自動判定（0.7 秒ごと、3 枚目は横向き配置）。直近 12 回の履歴（P/B/T）を表示。賭け先に応じて台上のチップ位置（プレイヤー枠・バンカー枠・タイ位置）が変わる。ディーラーは配るとき DealerDeal、当たりで Bow。
+- 撮影補助の修正：`wincap2.ps1` が日本語 IME の `UAC Input Indicator`（50×50）を掴むことがあったため、`UnrealWindow` クラス（または最大可視ウィンドウ）を優先して取得するように修正。
+- 確かめたこと（エディタ版 -game、`SourceArt/Tools/session_tools/p19_baccarat.ps1`、Chair 3）：
+  - Seed 19（`bac19c_*`）：バンカー 20（P 9 vs B 3 はずれ）、プレイヤー 50（P 9 vs B 0 当たり ＋100）、タイ 50（P 5 vs B 9 はずれ）、離席。
+  - Seed 23（`bac19d_*`、`bac19d_sheet.png`）：バンカー 20 で両者 3 枚目ドロー → P 4 vs B 4 タイ（賭け金 20 返金、横向きカード表示）、プレイヤー 50 で P 8 vs B 4 当たり ＋100、タイ 50 はずれ、離席。パネル下端の重なりも調整済み（アンカー Y 0.79）。座って 37〜40 fps。
+- まだ：絵札の絵・マーク、カードが配られて動く演出、客の賭けとチップ表示、音、本物のキーボード、exe での遊び、共有版の取扱説明書。
+
 ## 1. 部屋
 
 - 部屋の種類を新しく作る：`DA_RoomType_ShipCasino`（`URoomTypeData`、`Source/MyProject/InteriorTypes.h`）。

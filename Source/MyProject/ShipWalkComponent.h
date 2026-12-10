@@ -17,6 +17,7 @@ class UCasinoSlotWidget;
 class ACasinoNpc;
 class ACasinoRoulette;
 class ACasinoBlackjack;
+class ACasinoBaccarat;
 
 /** One room of the ship's interior deck, in the ship's local space (cm). Origin = the room's corner (see ARoomBuilder). */
 USTRUCT(BlueprintType)
@@ -181,7 +182,16 @@ private:
 	bool AtRoulette() const { return Seat >= StoolBase && Seat < BjBase; }
 	// ---- blackjack (Phase 19e): seats BjBase + k are the blackjack table's chairs
 	static constexpr int32 BjBase = 2000;
-	bool AtBlackjack() const { return Seat >= BjBase; }
+	bool AtBlackjack() const { return Seat >= BjBase && Seat < BacBase; }
+	// ---- baccarat (Phase 19f): seats BacBase + k are the baccarat table's 6 chairs
+	static constexpr int32 BacBase = 3000;
+	bool AtBaccarat() const { return Seat >= BacBase; }
+	TWeakObjectPtr<ACasinoBaccarat> Baccarat;
+	TArray<FVector> BacSeats;
+	TArray<float> BacSeatYaw;
+	TSet<int32> BacTaken;
+	FTransform BaccaratXf;
+	bool bHasBaccarat = false;
 	TWeakObjectPtr<ACasinoBlackjack> Blackjack;
 	TArray<FVector> BjSeats;
 	TArray<float> BjSeatYaw;

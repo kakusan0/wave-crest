@@ -112,6 +112,69 @@ int main()
 		CHECK(Rtp > 0.97 && Rtp < 1.0);
 	}
 
+	// baccarat: card values, naturals, 3rd-card tableau, payouts and 8-deck RTP
+	{
+		CHECK(BacCardValue(0) == 1 && BacCardValue(8) == 9 && BacCardValue(9) == 0 && BacCardValue(12) == 0);
+		const int Nat9[2] = { 0, 7 }, Six[2] = { 9, 5 }, Five[2] = { 1, 2 };
+		CHECK(BacTotal(Nat9, 2) == 9 && BacTotal(Six, 2) == 6 && BacTotal(Five, 2) == 5);
+		CHECK(BacIsNatural(9, 5) && BacIsNatural(5, 8) && !BacIsNatural(7, 6));
+		CHECK(!BacPlayerDraws(5, 8) && BacPlayerDraws(5, 7) && !BacPlayerDraws(6, 5));
+		// banker tableau when player stands
+		CHECK(BacBankerDraws(6, 5, -1) && !BacBankerDraws(6, 6, -1));
+		// banker tableau when player drew a 3rd card (pass card rank = V - 1, or 9 for value 0)
+		auto CardOfVal = [](int V) { return V == 0 ? 9 : V - 1; };
+		for (int V = 0; V <= 9; ++V)
+		{
+			const int C = CardOfVal(V);
+			CHECK(BacBankerDraws(5, 2, C));
+			CHECK(BacBankerDraws(5, 3, C) == (V != 8));
+			CHECK(BacBankerDraws(5, 4, C) == (V >= 2 && V <= 7));
+			CHECK(BacBankerDraws(5, 5, C) == (V >= 4 && V <= 7));
+			CHECK(BacBankerDraws(5, 6, C) == (V == 6 || V == 7));
+			CHECK(!BacBankerDraws(5, 7, C));
+		}
+		// payouts (stake = 100)
+		CHECK(BacReturn(EBaccaratBet::Player, EBaccaratWinner::Player, 100) == 200);
+		CHECK(BacReturn(EBaccaratBet::Player, EBaccaratWinner::Banker, 100) == 0);
+		CHECK(BacReturn(EBaccaratBet::Player, EBaccaratWinner::Tie, 100) == 100);
+		CHECK(BacReturn(EBaccaratBet::Banker, EBaccaratWinner::Banker, 100) == 195);
+		CHECK(BacReturn(EBaccaratBet::Banker, EBaccaratWinner::Player, 100) == 0);
+		CHECK(BacReturn(EBaccaratBet::Banker, EBaccaratWinner::Tie, 100) == 100);
+		CHECK(BacReturn(EBaccaratBet::Tie, EBaccaratWinner::Tie, 100) == 900);
+		CHECK(BacReturn(EBaccaratBet::Tie, EBaccaratWinner::Banker, 100) == 0);
+		// simulate 400,000 hands from an 8-deck shoe: expected RTP ~98.76% (P), ~98.94% (B), ~85.64% (T)
+		std::mt19937 G(1906);
+		std::vector<int> Shoe;
+		size_t Pos = 0;
+		double RetP = 0.0, RetB = 0.0, RetT = 0.0;
+		const int Hands = 400000;
+		for (int H = 0; H < Hands; ++H)
+		{
+			if (Pos + 16 > Shoe.size())
+			{
+				Shoe.clear();
+				for (int D = 0; D < BacDecks * 52; ++D) { Shoe.push_back(D % 52); }
+				std::shuffle(Shoe.begin(), Shoe.end(), G);
+				Pos = 0;
+			}
+			int P[3], B[3], PN = 0, BN = 0;
+			P[PN++] = Shoe[Pos++]; B[BN++] = Shoe[Pos++]; P[PN++] = Shoe[Pos++]; B[BN++] = Shoe[Pos++];
+			const int P2 = BacTotal(P, 2), B2 = BacTotal(B, 2);
+			int P3 = -1;
+			if (BacPlayerDraws(P2, B2)) { P3 = Shoe[Pos++]; P[PN++] = P3; }
+			if (BacBankerDraws(P2, B2, P3)) { B[BN++] = Shoe[Pos++]; }
+			const EBaccaratWinner W = BacWinner(BacTotal(P, PN), BacTotal(B, BN));
+			RetP += double(BacReturn(EBaccaratBet::Player, W, 100)) / 100.0;
+			RetB += double(BacReturn(EBaccaratBet::Banker, W, 100)) / 100.0;
+			RetT += double(BacReturn(EBaccaratBet::Tie, W, 100)) / 100.0;
+		}
+		const double RtpP = RetP / Hands, RtpB = RetB / Hands, RtpT = RetT / Hands;
+		std::printf("baccarat RTP: player=%.4f banker=%.4f tie=%.4f\n", RtpP, RtpB, RtpT);
+		CHECK(RtpP > 0.980 && RtpP < 0.995);
+		CHECK(RtpB > 0.982 && RtpB < 0.996);
+		CHECK(RtpT > 0.840 && RtpT < 0.875);
+	}
+
 	// refill: +500, capped at 5,000, never takes chips away
 	CHECK(Refill(0) == 500);
 	CHECK(Refill(4800) == 5000);

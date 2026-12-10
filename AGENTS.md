@@ -45,6 +45,6 @@
 5. `SourceArt\Tools\installer\publish_release.ps1 -NotesFile <ノート> -Prerelease`（GitHub の Releases。作業ツリーが汚れていると断られる）→ `publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io）。
 6. `Prompts/HANDOFF.md` に公開の記録（コミット・ビルドの番号）を書いて、コミット・プッシュ。
 
-## Claude 以外の AI ができないこと
+## 取扱説明書
 
-- 共有版の取扱説明書（https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA ）は Claude Docs のコネクタでしか書き換えられない。ローカル版（`Docs/WAVE_CREST_取扱説明書.md`・`Packaged/Windows/取扱説明書.md`）だけを直し、HANDOFF に「共有版はまだ」と書いて、ユーザーに頼む。
+- 取扱説明書はリポジトリ内の Markdown（`Docs/WAVE_CREST_取扱説明書.md`）を正本とする（`build_installer.ps1` が `Packaged/Windows/取扱説明書.md` へコピーする。共有版 Claude Docs は更新しない方針）。
