@@ -5,13 +5,13 @@
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$DefaultDir = Join-Path $env:LOCALAPPDATA "WaveCrest\CrewAI"
+$DefaultDir = Join-Path $env:PUBLIC "WaveCrest\CrewAI"
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  WAVE CREST / 波頭 - AI 乗員パック 導入ツール" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "インストール先（既定）: $DefaultDir"
-Write-Host "※ itch.io アプリでゲーム本体が更新されてもそのまま引き継がれます。"
+Write-Host "※ itch.io アプリのサンドボックス起動・自動更新後もそのまま引き継がれます。"
 Write-Host ""
 Write-Host "  1) すべてダウンロード（AI 副長 + 声の号令 + 乗員の声 / 約 5.6 GB）"
 Write-Host "  2) 既存の AI 乗員パックのフォルダを登録する（ダウンロード不要）"
@@ -19,19 +19,26 @@ Write-Host "  Q) やめる"
 $choice = (Read-Host "選択 [1/2/Q]").Trim().ToUpper()
 if ($choice -eq "Q" -or $choice -eq "") { exit 0 }
 
-$cfgDir = Join-Path $env:LOCALAPPDATA "WaveCrest"
+$cfgDir = Join-Path $env:PUBLIC "WaveCrest"
 New-Item -ItemType Directory -Force $cfgDir | Out-Null
+
+function Register-PackDir($path) {
+	$enc = New-Object System.Text.UTF8Encoding($false)
+	[System.IO.File]::WriteAllText((Join-Path $cfgDir "CrewAIDir.txt"), $path, $enc)
+	[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot "CrewAIDir.txt"), $path, $enc)
+}
 
 if ($choice -eq "2") {
 	$existing = (Read-Host "既存の CrewAI フォルダのパスを入力（例: D:\CrewAIPack）").Trim().Trim('"')
 	if (-not (Test-Path $existing)) { throw "フォルダが見つかりません: $existing" }
-	[System.IO.File]::WriteAllText((Join-Path $cfgDir "CrewAIDir.txt"), $existing, (New-Object System.Text.UTF8Encoding($false)))
-	Write-Host "登録しました: $existing -> $cfgDir\CrewAIDir.txt" -ForegroundColor Green
+	Register-PackDir $existing
+	Write-Host "登録しました: $existing" -ForegroundColor Green
 	exit 0
 }
 
 $Dest = $DefaultDir
 New-Item -ItemType Directory -Force $Dest | Out-Null
+Register-PackDir $Dest
 
 $Items = @(
 	@{ Name="llama-b11193-bin-win-vulkan-x64.zip"; Sub="llama"; Url="https://github.com/ggml-org/llama.cpp/releases/download/b11193/llama-b11193-bin-win-vulkan-x64.zip"; Sha="a106346b30d79883626bd9cf9f0d787ff949eeaf3feaf6a4f31d41a2ecf9086b"; Kind="zip"; Check="llama\llama-server.exe" },

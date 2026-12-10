@@ -3,10 +3,12 @@
 // FPaths::RootDir() in a packaged build). The pack folder is, in order:
 //   1. -CrewAIDir=<dir> on the command line
 //   2. the first line of <Game>/CrewAIDir.txt
-//   3. the first line of %LOCALAPPDATA%/WaveCrest/CrewAIDir.txt (persists across itch.io app updates)
-//   4. %LOCALAPPDATA%/WaveCrest/CrewAI if that directory exists (default target of Install_CrewAI.bat)
-//   5. editor builds only: [CrewAI] PackDir in DefaultEditor.ini (a developer's own copy; not shipped)
-//   6. <Game>/CrewAI
+//   3. the first line of %PUBLIC%/WaveCrest/CrewAIDir.txt (visible even from itch.io app sandbox user)
+//   4. %PUBLIC%/WaveCrest/CrewAI if that directory exists (default target of Install_CrewAI.bat)
+//   5. the first line of %LOCALAPPDATA%/WaveCrest/CrewAIDir.txt
+//   6. %LOCALAPPDATA%/WaveCrest/CrewAI if that directory exists
+//   7. editor builds only: [CrewAI] PackDir in DefaultEditor.ini (a developer's own copy; not shipped)
+//   8. <Game>/CrewAI
 #pragma once
 
 #include "CoreMinimal.h"
@@ -41,6 +43,19 @@ namespace CrewPaths
 		if (!FParse::Value(FCommandLine::Get(), TEXT("-CrewAIDir="), Dir) || Dir.IsEmpty())
 		{
 			Dir = ReadFirstLine(GameDir() / TEXT("CrewAIDir.txt"));
+		}
+		const FString PublicDir = FPlatformMisc::GetEnvironmentVariable(TEXT("PUBLIC"));
+		if (Dir.IsEmpty() && !PublicDir.IsEmpty())
+		{
+			Dir = ReadFirstLine(PublicDir / TEXT("WaveCrest/CrewAIDir.txt"));
+		}
+		if (Dir.IsEmpty() && !PublicDir.IsEmpty())
+		{
+			const FString PubPack = PublicDir / TEXT("WaveCrest/CrewAI");
+			if (FPaths::DirectoryExists(PubPack))
+			{
+				Dir = PubPack;
+			}
 		}
 		const FString LocalApp = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
 		if (Dir.IsEmpty() && !LocalApp.IsEmpty())
