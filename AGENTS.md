@@ -24,7 +24,7 @@
 - 海の FFT やシェーダーを足すとき、港の見た目（段階 2）に入るときは、事前に相談する。
 - テストで画面を撮るときは、ゲームのウィンドウだけを撮る（`SourceArt/Tools/session_tools/wincap2.ps1`）。画面全体は撮らない。本物のマウスは動かさない。
 - 外部サービスに個人情報を送らない。ファイルをダウンロードする前に、ファイル名・入手先・大きさを示して許可を取る。
-- 作業が一区切りしてテストが完了したら、自分が変えたファイルだけコミット・プッシュする（リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`、Git LFS。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない）。パッケージと Releases／itch.io への公開はユーザーに言われたときに行う。
+- 作業が一区切りしてテストが完了したら、自分が変えたファイルだけコミット・プッシュする（リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`、Git LFS。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない）。パッケージと itch.io への公開はユーザーに言われたときに行う。
 - 作業の区切りごとに、`Prompts/HANDOFF.md` の「1. 次にやること」と「2. 現在の状態」を更新する。確かめていないことを「できた」と書かない。
 
 ## 環境
@@ -42,7 +42,7 @@
 2. `powershell -File SourceArt\Tools\installer\build_installer.ps1 -Package`（パッケージとインストーラ、30 分ほど）。
 3. `Packaged\Windows\WaveCrest.exe` を起動して 40 秒動くことを確かめる。`SourceArt\Tools\installer\check_pack.ps1` が `all downloads OK`。
 4. 自分が変えたファイルだけコミットしてプッシュする。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない。
-5. `SourceArt\Tools\installer\publish_release.ps1 -NotesFile <ノート> -Prerelease`（GitHub の Releases へインストーラ版を公開。作業ツリーが汚れていると断られる）→ `publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io へポータブル版 `windows` チャンネル一本を公開・自動差分更新対応）。
+5. `SourceArt\Tools\installer\publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io へポータブル版 `windows` チャンネル一本を公開・自動差分更新対応。GitHub Releases は使わない）。
 6. `Prompts/HANDOFF.md` に公開の記録（コミット・ビルドの番号）を書いて、コミット・プッシュ。
 
 ## 取扱説明書

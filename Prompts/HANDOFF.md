@@ -38,7 +38,7 @@
 - `SubWeapons.cpp`：メッシュ（`WeaponMesh`）・Niagara（`CachedSubFx`）・サウンド（`CachedSubSound`）の `LoadObject` を `TMap<FName, TWeakObjectPtr<...>>` でキャッシュ化（デコイ 1.2 秒ごとの再ロード等を解消）。
 - `CasinoNpc.cpp`：カジノの非移動 NPC（着席客・スロット客・ディーラー・バー客、約 30 体）の Tick 間隔を `0.25s`（4 Hz）に設定。
 - 確認：`run_unit_tests.bat` 全通過、`WaveCrestEditor` ビルド成功、`-game`（`p21_captain_asw.ps1 -Tag opt1`、`opt1_3after.png`）で水中潜航・AI 艦長回避中のフレームレートが **114 fps → 137 fps（＋20%）** に向上したことを確認。
-- **公開（v0.22.1）**：main `4ae163d` をプッシュ、GitHub Releases に `v0.22.1`（プレリリース）、itch.io にインストーラ版（`windows-installer`、ビルド `#2661428`）とポータブル版（`windows`、ビルド `#2661451`、`*.pdb` 除外・61.05 MiB 差分パッチで 89.07% 削減）を公開。`WAVE_CREST_Setup_0.22.1.exe`（395 MB、2026-12-10 21:27 版）、`WaveCrest.exe` の 42 秒起動確認済み、`check_pack.ps1` は 11 個すべて OK。
+- **公開（v0.22.1）**：main `4ae163d` をプッシュ、itch.io にポータブル版（`windows`、ビルド `#2661451`、`*.pdb` 除外・61.05 MiB 差分パッチで 89.07% 削減）を公開。配布は **itch.io ポータブル版（`windows` チャンネル）一本**へ統一し、GitHub Releases は廃止（既存 15 件 `v0.14.0`〜`v0.22.1` を削除済み）。`Packaged\Windows\WaveCrest.exe` の 42 秒起動確認済み、`check_pack.ps1` は 11 個すべて OK。
 
 **12-10（Antigravity）：潜水艦 AI 艦長 ASW 連携＆リアル船体損傷 8 パターン（コミット・プッシュ済み）**
 - **AI 艦長の対潜回避・自動デコイ連携（`CrewMath.h`・`SubmarineCrew.cpp`・`SubmarinePawn.h`）**：敵魚雷接近（4 km 以内）を検知すると 10 秒の思考周期を待たず即応し、2.4 km 以内でデコイ自動発射（18 秒クールダウン）・魚雷進路に対し直角（ビーム）方向へ全速回避・380 m 深潜航を実施。警戒中または 6.5 km 以内の護衛艦（`ASubEscortActor`）に対しても自動で回避タスクに移行。単体テスト（`test_crew_math.cpp`）全通過、`-game`（`p21_captain_asw.ps1 -Tag capasw1`、`capasw1_0captain_on.png`・`capasw1_3after.png`、114 fps）で自動デコイ・直角回避・護衛艦回避移行を確認。
