@@ -1606,6 +1606,7 @@ void ASubmarinePawn::UpdateBoatUnderwater()
 			UnderEye = Eye;
 		}
 		bAny |= bUnder;
+		Cam->PostProcessBlendWeight = 1.f;
 		SetUnderwaterExposure(Cam->PostProcessSettings, bUnder, Eye);
 		bool bHave = false;
 		for (FWeightedBlendable& B : Cam->PostProcessSettings.WeightedBlendables.Array)

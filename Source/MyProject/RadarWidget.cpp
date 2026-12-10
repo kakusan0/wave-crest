@@ -3,6 +3,7 @@
 #include "VoyageTrafficSubsystem.h"
 #include "VoyageWeatherSubsystem.h"
 #include "ShipVoyageComponent.h"
+#include "ShipWalkComponent.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Rendering/DrawElements.h"
@@ -75,12 +76,19 @@ int32 URadarWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo, co
 	{
 		return Layer;
 	}
-	// open sea only: not in the departure harbour nor while coming in to the berth
+	// open sea only: not in the departure harbour, not while coming in to the berth, and not while walking indoors
 	if (const UShipVoyageComponent* VC = Voyage.Get())
 	{
 		if (VC->Stage != EVoyageStage::OpenSea)
 		{
 			return Layer;
+		}
+		if (const AActor* Ship = VC->GetOwner())
+		{
+			if (const UShipWalkComponent* Walk = Ship->FindComponentByClass<UShipWalkComponent>(); Walk && Walk->bWalking)
+			{
+				return Layer;
+			}
 		}
 	}
 

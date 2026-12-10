@@ -147,9 +147,9 @@ void UShipDeckCamComponent::OnOrbitStart()
 {
 	AActor* Ship = GetOwner();
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
-	if (bOrbit || bOn || !Ship || !PC || !PC->PlayerCameraManager || !CanUse())
+	if (bOrbit || bOn || !Ship || !PC || !PC->PlayerCameraManager || !CanUse() || (GetWorld() && GetWorld()->GetTimeSeconds() < 2.0))
 	{
-		return;   // the deck camera (L) already turns with the mouse
+		return;   // the deck camera (L) already turns with the mouse; ignore spurious input right after start
 	}
 	if (PC->GetViewTarget() != Ship)
 	{

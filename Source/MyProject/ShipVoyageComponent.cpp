@@ -242,7 +242,7 @@ bool UShipVoyageComponent::EvaluateCurrentLeg(VoyageMath::FLegEvaluation& OutEva
 		: FString();
 
 	OutSummary = FString::Printf(
-		TEXT("%s%s → %s（%.0f 海里） %s  ETA %s %.1f h  %s  快適度 %.0f%% → 航海倍率 ×%.2f"),
+		TEXT("%s%s → %s（%.0f 海里） 航海評価 %s  ETA %s %.1f h  %s  快適度 %.0f%% → 航海倍率 ×%.2f"),
 		*LegTag, *FromName, *ToName, M.DistanceKm / VoyageMath::kKmPerNm, StarStr,
 		EtaLabel, FMath::Abs(EtaDiffH), *WxDesc, M.AvgComfort, OutEval.CombinedRewardMul);
 	return true;
