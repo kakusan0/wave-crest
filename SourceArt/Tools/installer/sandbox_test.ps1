@@ -1,23 +1,28 @@
-﻿# Installer I-d on this PC: try the newest installer in Windows Sandbox (a clean Windows that is thrown away when it
-# closes). Needs the Windows feature "Windows Sandbox" (Containers-DisposableClientVM) turned on once by an admin.
-#   powershell -File SourceArt/Tools/installer/sandbox_test.ps1 [-Tag sb1] [-Type game|full] [-Gpu] [-GameArgs "-warp"]
-# The sandbox sees Packaged\Installer and session_tools read-only and writes its results (log, shots, game logs) to
-# Saved\Shots\sandbox\<Tag>. It runs sandbox_inner.ps1 at logon; this script waits for done.txt, then closes it.
-param([string]$Tag = "sb1", [ValidateSet("game", "full")][string]$Type = "game", [switch]$Gpu, [int]$TimeoutMin = 20, [string]$GameArgs = "")
+﻿# Installer / Portable clean-Windows test in Windows Sandbox (thrown away when it closes).
+# Needs the Windows feature "Windows Sandbox" (Containers-DisposableClientVM) turned on once by an admin.
+#   powershell -File SourceArt/Tools/installer/sandbox_test.ps1 [-Tag sb1] [-Type portable|game|full] [-Gpu] [-MapCrewPack] [-GameArgs "-warp"]
+# The sandbox sees Packaged\Windows (portable), Packaged\Installer, and session_tools read-only and writes its results
+# (log, shots, game logs) to Saved\Shots\sandbox\<Tag>. It runs sandbox_inner.ps1 at logon; this script waits for done.txt, then closes it.
+param([string]$Tag = "sb1", [ValidateSet("portable", "game", "full")][string]$Type = "portable", [switch]$Gpu, [switch]$MapCrewPack, [int]$TimeoutMin = 20, [string]$GameArgs = "")
 $Root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 $out = "$Root\Saved\Shots\sandbox\$Tag"
 New-Item -ItemType Directory -Force $out | Out-Null
 Remove-Item "$out\*" -Force -ErrorAction SilentlyContinue
 $wsb = "$out\test.wsb"
+$crewMap = ""
+if ($MapCrewPack -and (Test-Path "D:\CrewAIPack")) {
+  $crewMap = "`n    <MappedFolder><HostFolder>D:\CrewAIPack</HostFolder><SandboxFolder>C:\Test\crewpack</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>"
+}
 @"
 <Configuration>
   <vGPU>$(if ($Gpu) { 'Enable' } else { 'Disable' })</vGPU>
   <Networking>Enable</Networking>
   <MemoryInMB>8192</MemoryInMB>
   <MappedFolders>
+    <MappedFolder><HostFolder>$Root\Packaged\Windows</HostFolder><SandboxFolder>C:\Test\portable</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>$Root\Packaged\Installer</HostFolder><SandboxFolder>C:\Test\installer</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>$Root\SourceArt\Tools\session_tools</HostFolder><SandboxFolder>C:\Test\tools</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
-    <MappedFolder><HostFolder>$PSScriptRoot</HostFolder><SandboxFolder>C:\Test\scripts</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>$PSScriptRoot</HostFolder><SandboxFolder>C:\Test\scripts</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>$crewMap
     <MappedFolder><HostFolder>$out</HostFolder><SandboxFolder>C:\Test\out</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>
   <LogonCommand><Command>powershell -ExecutionPolicy Bypass -File C:\Test\scripts\sandbox_inner.ps1 -Type $Type$(if ($GameArgs) { " -GameArgs `" $GameArgs`"" })</Command></LogonCommand>
