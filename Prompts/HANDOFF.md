@@ -51,7 +51,7 @@
   7. 岸壁・陸地・係留艦との高速衝突（4 kn 超で 3〜25%。低速接触は無傷）
   8. 重損傷（耐久 50% 未満）による浸水・最大速力低下（最大 25% 減・HUD に「浸水・速力低下」表示）
 - 確認：`run_unit_tests.bat` 全通過（`test_submarine_math.cpp` に全数式テスト追加）、`WaveCrestEditor` ビルド成功、`-game`（`p20_sub_damage.ps1 -Tag subdmg2`、127 fps）で統一ダメージ処理・HUD・副長報告を確認。取扱説明書 `Docs/WAVE_CREST_取扱説明書.md` 反映済み。
-- **公開（v0.22.0）**：main `9722d0c` をプッシュ、GitHub の Releases に `v0.22.0`（プレリリース）、itch.io にビルド `#2661092`。`WAVE_CREST_Setup_0.22.0.exe`（395 MB、2026-12-10 20:44 版）、`Packaged\Windows\WaveCrest.exe` の 42 秒起動確認済み、`check_pack.ps1` は 11 個すべて OK。
+- **公開（v0.22.0）**：main `9722d0c` をプッシュ、GitHub の Releases に `v0.22.0`（プレリリース）、itch.io にインストーラ版（`windows-installer`、ビルド `#2661092`）とポータブル版（`windows`、`.itch.toml` 付き・itch.io アプリ自動差分更新対応、`publish_itch.ps1 -Channel all|installer|portable` 対応）を公開。`WAVE_CREST_Setup_0.22.0.exe`（395 MB、2026-12-10 20:44 版）、`Packaged\Windows\WaveCrest.exe` の 42 秒起動確認済み、`check_pack.ps1` は 11 個すべて OK。
 
 **12-10（Antigravity）：既知の細かい不具合の修正（コミット・プッシュ済み）**
 - 徒歩モード（V）で左下にレーダーが出たままだった件：`RadarWidget::NativePaint` で `UShipWalkComponent::bWalking` を見て徒歩中は描画しないよう修正。外洋 → V 徒歩 → V 復帰を `-game`（`fix6_0sea.png`・`fix6_1walk.png`・`fix6_2back.png`）で確認。
