@@ -78,7 +78,7 @@ public:
 	/** Water depth (cm) under midships, as used to damp the waves in shallow water. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WaveMotion|State") float HullWaterDepth = 0.f;
 	/** Stem immersion (cm) that gives full bow spray. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WaveMotion|Response") float BowSprayImmersionCm = 250.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WaveMotion|Response") float BowSprayImmersionCm = 190.f;
 
 	UFUNCTION(BlueprintCallable, Category = "WaveMotion") void ResetPeaks() { PeakRoll = PeakPitch = 0.f; }
 

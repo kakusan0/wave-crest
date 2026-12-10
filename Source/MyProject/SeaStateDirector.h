@@ -86,6 +86,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float MoonElevationDeg = 35.f;
 	/** Auto exposure minimum (EV100) at night; the day value is read from the level's PPV. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float NightMinEV = -2.f;
+	/** Auto exposure minimum (EV100) in a daytime storm so heavy clouds/rain stay readable instead of crushing to black. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float StormDayMinEV = 2.2f;
+	/** Exposure compensation (stops) in a daytime storm (slightly moody, not sunny-bright). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float StormDayExposureBias = -0.35f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float StarBrightness = 3.f;
 	/** Exposure compensation (stops) added at night on top of the day value. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sea|Sky") float NightExposureBias = -1.5f;

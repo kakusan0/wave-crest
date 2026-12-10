@@ -497,12 +497,15 @@ void ASeaStateDirector::UpdateSky(float DeltaSeconds)
 		}
 	}
 
-	// ---- exposure: let the eye adapt down at night
+	// ---- exposure: let the eye adapt down in daytime storms and at night
 	if (APostProcessVolume* V = ExposurePPV.Get())
 	{
-		V->Settings.AutoExposureMinBrightness = FMath::Lerp(DayMinEV, NightMinEV, Night);
+		const float WetDay = FMath::Clamp(FMath::Max(Overcast * 0.75f + RainNow * 0.45f, Foggy * 0.65f), 0.f, 1.f);
+		const float EffectiveDayMinEV = FMath::Lerp(DayMinEV, FMath::Min(DayMinEV, StormDayMinEV), WetDay);
+		const float EffectiveDayBias = DayBias + StormDayExposureBias * WetDay;
+		V->Settings.AutoExposureMinBrightness = FMath::Lerp(EffectiveDayMinEV, NightMinEV, Night);
 		// the eye adapts, but a night should still read as night: keep it darker than mid-grey
-		V->Settings.AutoExposureBias = FMath::Lerp(DayBias, DayBias + NightExposureBias, Night);
+		V->Settings.AutoExposureBias = FMath::Lerp(EffectiveDayBias, DayBias + NightExposureBias, Night);
 	}
 
 	// ---- atmosphere: overcast and fog scatter more (grey, hazy) and leave less blue
