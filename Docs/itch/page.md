@@ -26,7 +26,7 @@ itch.io の「Create new project」の欄に、そのまま貼るための文で
 | Kind of project | Downloadable |
 | Release status | In development |
 | Pricing | No payments（無料。投げ銭なし） |
-| Uploads | `windows-installer` チャンネル（butler で上げる。下の「アップロード」） |
+| Uploads | `windows`（ポータブル版・itch.io アプリ自動差分更新対応）＋ `windows-installer`（インストーラ版）。`publish_itch.ps1` で両方上げる |
 | Genre | Simulation |
 | Tags | ship, sailing, simulation, submarine, ocean, weather, 3D, singleplayer, voice-control, ai |
 | AI generation disclosure | Yes（下の「AI について」を参照。itch.io の欄で、どれに AI を使ったかを選ぶ） |
@@ -53,8 +53,8 @@ WAVE CREST 波頭
 ・客船の操船：テレグラフと舵、スラスター、タグボート、自動操船と自動着岸
 ・天気：快晴から嵐・雪まで。FFT で作った波、船首のしぶき、旋回で曲がる航跡、夜の星と月
 ・世界の航海：最大 7 港の寄港地、外洋の燃料、ほかの船とレーダー、×1000 までの早送り
-・船内を歩く：客室・ダイニング・カジノ（見るだけ）・甲板
-・潜水艦：潜航（試験深度 490 m）、魚雷・巡航ミサイル・デコイ・機雷、ソナー、水中の見え方
+・船内を歩く：客室・ダイニング・カジノ（スロット／ルーレット／ブラックジャック／バカラ／ポーカー）・甲板
+・潜水艦：潜航（試験深度 490 m）、魚雷・巡航ミサイル・デコイ・機雷、ソナー、護衛艦と対潜戦、水中の見え方
 ・AI の乗員（入れたときだけ）：Q を押してマイクで号令 →「面舵いっぱい」「深さ 150」「方位 090、距離 5 キロに魚雷発射」。副長はパソコンの中で動く AI です
 
 ■ 動く環境
@@ -64,7 +64,13 @@ WAVE CREST 波頭
 ・AI の乗員：NVIDIA の GPU（VRAM 6 GB 以上）をおすすめします。声の号令は NVIDIA の GPU が要ります
 
 ■ 入れ方
-1. WAVE_CREST_Setup_<版>.exe を落として開きます。管理者の権限は要りません。
+【おすすめ：itch.io 公式アプリで自動アップデート（ポータブル版）】
+1. itch.io 公式アプリ（https://itch.io/app ）をインストールして起動します。
+2. アプリ内でこのページを開き、「インストール」から `wave-crest-windows.zip`（ポータブル版）を選びます。
+3. 以降はアプリから起動するだけで、新しいバージョンが出たときに変更分だけ自動で差分アップデートされます。
+
+【AI 乗員パックもまとめて入れる場合（インストーラ版）】
+1. `WAVE_CREST_Setup_<版>.exe` を落として開きます。管理者の権限は要りません。
 2. コード署名をしていないので、Windows の SmartScreen が出たら「詳細情報」→「実行」を押します。
 3. 「ゲームだけ」か「すべて（AI の乗員つき）」を選びます。AI の乗員（約 5.9 GB）は、セットアップ中にそれぞれの配布元から落とします（回線しだいで約 30 分）。あとから入れることもできます。
 
@@ -80,7 +86,7 @@ WAVE CREST 波頭
 ■ まだできないこと
 ・客船の効果音はまだありません（潜水艦の音はあります）。
 ・開発中です。操作や中身は変わることがあります。
-・取扱説明書：https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA
+・取扱説明書：インストール先フォルダの `取扱説明書.md` に入っています。
 
 ---
 
@@ -93,8 +99,8 @@ Features
 - Ship handling: telegraph, rudder, thrusters, tugboats, autopilot and auto-berthing
 - Weather from clear skies to storms and snow, with an FFT ocean, bow spray, a curving wake, and stars and moon at night
 - World voyages with up to 7 ports of call, fuel at sea, other ships, radar, and time skip up to x1000
-- Walk inside the ship: cabins, dining, a casino (to look at) and the decks
-- Submarine: diving (test depth 490 m), torpedoes, cruise missiles, decoys, mines, sonar and an underwater view
+- Walk inside the ship: cabins, dining, a playable casino (slots, roulette, blackjack, baccarat, stud poker) and the decks
+- Submarine: diving (test depth 490 m), torpedoes, cruise missiles, decoys, mines, sonar, escort destroyers & ASW combat, and an underwater view
 - AI crew (optional): hold Q and speak orders into your microphone. The executive officer is an AI that runs on your PC. Voice orders are in Japanese.
 
 Requirements
@@ -104,6 +110,12 @@ Requirements
 - AI crew: an NVIDIA GPU with 6 GB of VRAM or more is recommended; voice orders need an NVIDIA GPU
 
 Install
+Recommended (automatic delta updates via the itch.io app):
+1. Install and open the itch.io desktop app (https://itch.io/app).
+2. Open this page in the app and click "Install", choosing `wave-crest-windows.zip` (portable build).
+3. Launch from the itch.io app — future updates are downloaded and applied automatically as small delta patches.
+
+Standalone installer (includes optional AI crew pack downloader):
 1. Download and run WAVE_CREST_Setup_<version>.exe. No administrator rights are needed.
 2. The installer is not code-signed. If Windows SmartScreen appears, click "More info" and then "Run anyway".
 3. Choose "Game only" or "Everything" (with the AI crew). The AI crew (about 5.9 GB) is downloaded from its original sources during setup (about 30 minutes, depending on your connection). You can add it later.
