@@ -52,6 +52,7 @@ path = "WaveCrest.exe"
 		"push", $pkg, "${Target}:windows",
 		"--userversion", $ver,
 		"--ignore", "Manifest_*.txt",
+		"--ignore", "*.pdb",
 		"--ignore", "WaveCrest/Saved/*"
 	)
 	if ($DryRun) { $butlerArgs += "--dry-run" }
