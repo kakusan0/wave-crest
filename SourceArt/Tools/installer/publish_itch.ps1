@@ -1,13 +1,12 @@
 # Upload WAVE CREST builds to itch.io with butler.
-#   powershell -File SourceArt/Tools/installer/publish_itch.ps1 -Target <user>/wave-crest [-Channel all|installer|portable] [-DryRun]
-# Channels:
-#   windows-installer : single-file Inno Setup installer (WAVE_CREST_Setup_<ver>.exe)
-#   windows           : portable Packaged/Windows folder (supports automatic delta patching in the itch.io app)
+#   powershell -File SourceArt/Tools/installer/publish_itch.ps1 -Target <user>/wave-crest [-Channel portable|installer|all] [-DryRun]
+# Default channel: windows (portable Packaged/Windows folder with .itch.toml; supports automatic delta updates in the itch.io app).
+# Standalone installer (WAVE_CREST_Setup_<ver>.exe) is distributed via GitHub Releases (publish_release.ps1).
 # User version = ProjectVersion (Config/DefaultGame.ini). The build must already exist (build_installer.ps1 -Package).
 # butler must be on PATH and logged in once by the user: `butler login` (key stays in %USERPROFILE%\.config\itch\butler_creds).
 param(
 	[Parameter(Mandatory = $true)][string]$Target,
-	[ValidateSet("all", "installer", "portable")][string]$Channel = "all",
+	[ValidateSet("portable", "installer", "all")][string]$Channel = "portable",
 	[switch]$DryRun
 )
 $ErrorActionPreference = "Stop"

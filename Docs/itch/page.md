@@ -26,7 +26,7 @@ itch.io の「Create new project」の欄に、そのまま貼るための文で
 | Kind of project | Downloadable |
 | Release status | In development |
 | Pricing | No payments（無料。投げ銭なし） |
-| Uploads | `windows`（ポータブル版・itch.io アプリ自動差分更新対応）＋ `windows-installer`（インストーラ版）。`publish_itch.ps1` で両方上げる |
+| Uploads | `windows` チャンネル（ポータブル版・itch.io アプリ自動差分更新対応。`publish_itch.ps1` で上げる） |
 | Genre | Simulation |
 | Tags | ship, sailing, simulation, submarine, ocean, weather, 3D, singleplayer, voice-control, ai |
 | AI generation disclosure | Yes（下の「AI について」を参照。itch.io の欄で、どれに AI を使ったかを選ぶ） |
@@ -63,16 +63,12 @@ WAVE CREST 波頭
 ・空き容量：ゲームだけ 約 0.6 GB、AI の乗員も入れると 約 7〜8 GB
 ・AI の乗員：NVIDIA の GPU（VRAM 6 GB 以上）をおすすめします。声の号令は NVIDIA の GPU が要ります
 
-■ 入れ方
-【おすすめ：itch.io 公式アプリで自動アップデート（ポータブル版）】
+■ 入れ方（自動アップデート対応）
 1. itch.io 公式アプリ（https://itch.io/app ）をインストールして起動します。
-2. アプリ内でこのページを開き、「インストール」から `wave-crest-windows.zip`（ポータブル版）を選びます。
+2. アプリ内でこのページを開き、「インストール」を押します。
 3. 以降はアプリから起動するだけで、新しいバージョンが出たときに変更分だけ自動で差分アップデートされます。
-
-【AI 乗員パックもまとめて入れる場合（インストーラ版）】
-1. `WAVE_CREST_Setup_<版>.exe` を落として開きます。管理者の権限は要りません。
-2. コード署名をしていないので、Windows の SmartScreen が出たら「詳細情報」→「実行」を押します。
-3. 「ゲームだけ」か「すべて（AI の乗員つき）」を選びます。AI の乗員（約 5.9 GB）は、セットアップ中にそれぞれの配布元から落とします（回線しだいで約 30 分）。あとから入れることもできます。
+※ ブラウザから `wave-crest-windows.zip` を落として解凍し、`WaveCrest.exe` を直接開いて遊ぶこともできます（手動ダウンロードの場合は自動更新されません）。
+※ AI 乗員パック（音声号令・AI 副長）を追加したい場合は、GitHub Releases のインストーラ版から導入できます。
 
 ■ インターネットとプライバシー
 ・天気のために、ゲームの中の船の位置（緯度・経度）を Open-Meteo に送ります。名前やパソコンの情報は送りません。
@@ -109,16 +105,11 @@ Requirements
 - Disk: about 0.6 GB for the game, about 7-8 GB with the AI crew
 - AI crew: an NVIDIA GPU with 6 GB of VRAM or more is recommended; voice orders need an NVIDIA GPU
 
-Install
-Recommended (automatic delta updates via the itch.io app):
+Install (automatic delta updates)
 1. Install and open the itch.io desktop app (https://itch.io/app).
-2. Open this page in the app and click "Install", choosing `wave-crest-windows.zip` (portable build).
+2. Open this page in the app and click "Install".
 3. Launch from the itch.io app — future updates are downloaded and applied automatically as small delta patches.
-
-Standalone installer (includes optional AI crew pack downloader):
-1. Download and run WAVE_CREST_Setup_<version>.exe. No administrator rights are needed.
-2. The installer is not code-signed. If Windows SmartScreen appears, click "More info" and then "Run anyway".
-3. Choose "Game only" or "Everything" (with the AI crew). The AI crew (about 5.9 GB) is downloaded from its original sources during setup (about 30 minutes, depending on your connection). You can add it later.
+(You can also download `wave-crest-windows.zip` from the browser, extract it, and run `WaveCrest.exe` directly, though manual downloads do not auto-update.)
 
 Internet and privacy
 - For the weather, the game sends the in-game position of your ship (latitude and longitude) to Open-Meteo. Your name and information about your PC are not sent.

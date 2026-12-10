@@ -42,7 +42,7 @@
 2. `powershell -File SourceArt\Tools\installer\build_installer.ps1 -Package`（パッケージとインストーラ、30 分ほど）。
 3. `Packaged\Windows\WaveCrest.exe` を起動して 40 秒動くことを確かめる。`SourceArt\Tools\installer\check_pack.ps1` が `all downloads OK`。
 4. 自分が変えたファイルだけコミットしてプッシュする。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない。
-5. `SourceArt\Tools\installer\publish_release.ps1 -NotesFile <ノート> -Prerelease`（GitHub の Releases。作業ツリーが汚れていると断られる）→ `publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io）。
+5. `SourceArt\Tools\installer\publish_release.ps1 -NotesFile <ノート> -Prerelease`（GitHub の Releases へインストーラ版を公開。作業ツリーが汚れていると断られる）→ `publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io へポータブル版 `windows` チャンネル一本を公開・自動差分更新対応）。
 6. `Prompts/HANDOFF.md` に公開の記録（コミット・ビルドの番号）を書いて、コミット・プッシュ。
 
 ## 取扱説明書
