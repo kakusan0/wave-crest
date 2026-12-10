@@ -25,11 +25,17 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/ProgressBar.h"
+#include "Components/SizeBox.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -76,95 +82,315 @@ TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
 	{
 		UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass());
 		WidgetTree->RootWidget = Root;
-		UVerticalBox* Box = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-		UCanvasPanelSlot* S = Root->AddChildToCanvas(Box);
-		S->SetAnchors(FAnchors(0.f, 1.f));
-		S->SetAlignment(FVector2D(0.f, 1.f));
-		S->SetPosition(FVector2D(28.f, -28.f));
-		S->SetAutoSize(true);
-		BigText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
-		SmallText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
-		for (UTextBlock* T : { BigText.Get(), SmallText.Get() })
+
+		auto MakeText = [&](int32 Size, const FLinearColor& Color, ETextJustify::Type Justify = ETextJustify::Left)
 		{
+			UTextBlock* T = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
 			FSlateFontInfo F = T->GetFont();
-			F.Size = (T == BigText) ? 30 : 15;
+			F.Size = Size;
 			T->SetFont(F);
-			T->SetShadowOffset(FVector2D(1.5f, 1.5f));
-			T->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.85f));
-			Box->AddChildToVerticalBox(T);
+			T->SetJustification(Justify);
+			T->SetShadowOffset(FVector2D(1.f, 1.f));
+			T->SetShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.75f));
+			T->SetColorAndOpacity(FSlateColor(Color));
+			return T;
+		};
+
+		// Helper: dark frosted-glass card with a 4 px colored accent bar on left (or right)
+		auto MakeCard = [&](float MinWidth, const FLinearColor& BgColor, const FLinearColor& AccentColor, bool bAccentRight, TObjectPtr<UBorder>* OutAccent, UVerticalBox*& OutBody)
+		{
+			UBorder* Outer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+			Outer->SetBrushColor(BgColor);
+			Outer->SetPadding(FMargin(0.f));
+
+			USizeBox* SB = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+			if (MinWidth > 0.f) { SB->SetMinDesiredWidth(MinWidth); }
+			Outer->SetContent(SB);
+
+			UHorizontalBox* Row = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
+			SB->SetContent(Row);
+
+			UBorder* Bar = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+			Bar->SetBrushColor(AccentColor);
+			USizeBox* BarSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+			BarSize->SetWidthOverride(4.f);
+			Bar->SetContent(BarSize);
+			if (OutAccent) { *OutAccent = Bar; }
+
+			UBorder* Inner = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+			Inner->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.f));
+			Inner->SetPadding(FMargin(14.f, 10.f, 14.f, 10.f));
+			OutBody = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+			Inner->SetContent(OutBody);
+
+			if (!bAccentRight)
+			{
+				if (UHorizontalBoxSlot* BS = Row->AddChildToHorizontalBox(Bar)) { BS->SetVerticalAlignment(VAlign_Fill); }
+				if (UHorizontalBoxSlot* IS = Row->AddChildToHorizontalBox(Inner)) { IS->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); }
+			}
+			else
+			{
+				if (UHorizontalBoxSlot* IS = Row->AddChildToHorizontalBox(Inner)) { IS->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); }
+				if (UHorizontalBoxSlot* BS = Row->AddChildToHorizontalBox(Bar)) { BS->SetVerticalAlignment(VAlign_Fill); }
+			}
+			return Outer;
+		};
+
+		const FLinearColor GlassBg(0.02f, 0.06f, 0.11f, 0.78f);
+		const FLinearColor Cyan(0.32f, 0.88f, 0.96f, 1.f);
+		const FLinearColor SoftWhite(0.90f, 0.95f, 0.99f, 1.f);
+		const FLinearColor Muted(0.62f, 0.76f, 0.86f, 1.f);
+
+		// ---- Bottom-left stack: Sonar card above Helm card (never overlap)
+		UVerticalBox* LeftStack = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		UCanvasPanelSlot* LS = Root->AddChildToCanvas(LeftStack);
+		LS->SetAnchors(FAnchors(0.f, 1.f));
+		LS->SetAlignment(FVector2D(0.f, 1.f));
+		LS->SetPosition(FVector2D(24.f, -24.f));
+		LS->SetAutoSize(true);
+
+		// 1) Sonar & contacts card
+		UVerticalBox* SonarBody = nullptr;
+		UBorder* SonarCard = MakeCard(420.f, FLinearColor(0.02f, 0.06f, 0.11f, 0.72f), FLinearColor(0.20f, 0.78f, 0.78f, 0.95f), false, &SonarAccent, SonarBody);
+		if (UVerticalBoxSlot* SS = LeftStack->AddChildToVerticalBox(SonarCard)) { SS->SetPadding(FMargin(0.f, 0.f, 0.f, 8.f)); }
+		SonarHeaderText = MakeText(12, Cyan);
+		if (UVerticalBoxSlot* HS = SonarBody->AddChildToVerticalBox(SonarHeaderText)) { HS->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f)); }
+		ContactTexts.Reset();
+		for (int32 I = 0; I < 4; ++I)
+		{
+			UTextBlock* CT = MakeText(13, SoftWhite);
+			if (UVerticalBoxSlot* CS = SonarBody->AddChildToVerticalBox(CT)) { CS->SetPadding(FMargin(0.f, 1.f, 0.f, 1.f)); }
+			ContactTexts.Add(CT);
 		}
-		BigText->SetColorAndOpacity(FSlateColor(FLinearColor(0.55f, 0.95f, 0.85f)));
-		// weapon in flight: top centre
-		WeaponText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
-		UCanvasPanelSlot* WS = Root->AddChildToCanvas(WeaponText);
+
+		// 2) Helm & hull card
+		UVerticalBox* HelmBody = nullptr;
+		UBorder* HelmCard = MakeCard(420.f, GlassBg, Cyan, false, &HelmAccent, HelmBody);
+		LeftStack->AddChildToVerticalBox(HelmCard);
+
+		// Header row: vessel name + hull %
+		UHorizontalBox* HelmHead = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
+		if (UVerticalBoxSlot* HHS = HelmBody->AddChildToVerticalBox(HelmHead)) { HHS->SetPadding(FMargin(0.f, 0.f, 0.f, 2.f)); }
+		UTextBlock* VesselLbl = MakeText(11, Muted);
+		VesselLbl->SetText(FText::FromString(TEXT("SSN-01 アビス")));
+		if (UHorizontalBoxSlot* VS = HelmHead->AddChildToHorizontalBox(VesselLbl)) { VS->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); }
+		HullText = MakeText(12, FLinearColor(0.45f, 0.95f, 0.65f, 1.f), ETextJustify::Right);
+		HelmHead->AddChildToHorizontalBox(HullText);
+
+		// Speed + engine order row
+		UHorizontalBox* SpeedRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
+		if (UVerticalBoxSlot* SRS = HelmBody->AddChildToVerticalBox(SpeedRow)) { SRS->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f)); }
+		SpeedText = MakeText(26, FLinearColor(0.55f, 0.96f, 0.90f, 1.f));
+		if (UHorizontalBoxSlot* SpS = SpeedRow->AddChildToHorizontalBox(SpeedText)) { SpS->SetPadding(FMargin(0.f, 0.f, 12.f, 0.f)); SpS->SetVerticalAlignment(VAlign_Bottom); }
+		OrderText = MakeText(15, FLinearColor(0.98f, 0.84f, 0.42f, 1.f));
+		if (UHorizontalBoxSlot* OS = SpeedRow->AddChildToHorizontalBox(OrderText)) { OS->SetVerticalAlignment(VAlign_Bottom); OS->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f)); }
+
+		// Nav & depth rows
+		NavText = MakeText(13, SoftWhite);
+		if (UVerticalBoxSlot* NS = HelmBody->AddChildToVerticalBox(NavText)) { NS->SetPadding(FMargin(0.f, 1.f, 0.f, 1.f)); }
+		DepthText = MakeText(13, SoftWhite);
+		if (UVerticalBoxSlot* DS = HelmBody->AddChildToVerticalBox(DepthText)) { DS->SetPadding(FMargin(0.f, 1.f, 0.f, 5.f)); }
+
+		// Hull integrity progress bar
+		USizeBox* BarWrap = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		BarWrap->SetHeightOverride(5.f);
+		HullBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass());
+		HullBar->SetPercent(1.f);
+		HullBar->SetFillColorAndOpacity(FLinearColor(0.30f, 0.88f, 0.58f, 1.f));
+		BarWrap->SetContent(HullBar);
+		if (UVerticalBoxSlot* HBS = HelmBody->AddChildToVerticalBox(BarWrap)) { HBS->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f)); }
+
+		// Tubes & kills row
+		TubeText = MakeText(12, Muted);
+		HelmBody->AddChildToVerticalBox(TubeText);
+
+		// ---- Top-centre: Weapon in flight / Enemy torpedo alert card
+		WeaponCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+		WeaponCard->SetBrushColor(FLinearColor(0.03f, 0.08f, 0.15f, 0.84f));
+		WeaponCard->SetPadding(FMargin(18.f, 8.f, 18.f, 8.f));
+		UCanvasPanelSlot* WS = Root->AddChildToCanvas(WeaponCard);
 		WS->SetAnchors(FAnchors(0.5f, 0.f));
 		WS->SetAlignment(FVector2D(0.5f, 0.f));
-		WS->SetPosition(FVector2D(0.f, 70.f));
+		WS->SetPosition(FVector2D(0.f, 56.f));
 		WS->SetAutoSize(true);
-		// target marker: placed every frame over the target
-		MarkText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		WeaponText = MakeText(17, FLinearColor(1.f, 0.84f, 0.38f, 1.f), ETextJustify::Center);
+		WeaponCard->SetContent(WeaponText);
+		WeaponCard->SetVisibility(ESlateVisibility::Collapsed);
+
+		// ---- Target screen-space marker
+		MarkText = MakeText(15, FLinearColor(1.f, 0.84f, 0.38f, 1.f), ETextJustify::Center);
 		MarkSlot = Root->AddChildToCanvas(MarkText);
 		MarkSlot->SetAnchors(FAnchors(0.f, 0.f));
 		MarkSlot->SetAlignment(FVector2D(0.5f, 1.f));
 		MarkSlot->SetAutoSize(true);
-		for (UTextBlock* T : { WeaponText.Get(), MarkText.Get() })
-		{
-			FSlateFontInfo F = T->GetFont();
-			F.Size = (T == WeaponText) ? 20 : 16;
-			T->SetFont(F);
-			T->SetJustification(ETextJustify::Center);
-			T->SetShadowOffset(FVector2D(1.5f, 1.5f));
-			T->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
-			T->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 0.82f, 0.35f)));
-		}
 		MarkText->SetVisibility(ESlateVisibility::Collapsed);
-		// Phase 21b: the crew's lines, bottom right
-		CrewText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
-		UCanvasPanelSlot* CS = Root->AddChildToCanvas(CrewText);
+
+		// ---- Bottom-right: Crew intercom card (fixed max width so it never overlaps bottom-left)
+		UVerticalBox* CrewBody = nullptr;
+		CrewCard = MakeCard(460.f, FLinearColor(0.02f, 0.06f, 0.11f, 0.74f), FLinearColor(0.35f, 0.68f, 0.98f, 0.95f), false, nullptr, CrewBody);
+		UCanvasPanelSlot* CS = Root->AddChildToCanvas(CrewCard);
 		CS->SetAnchors(FAnchors(1.f, 1.f));
 		CS->SetAlignment(FVector2D(1.f, 1.f));
-		CS->SetPosition(FVector2D(-28.f, -28.f));
+		CS->SetPosition(FVector2D(-24.f, -24.f));
 		CS->SetAutoSize(true);
-		FSlateFontInfo CF = CrewText->GetFont();
-		CF.Size = 15;
-		CrewText->SetFont(CF);
-		CrewText->SetShadowOffset(FVector2D(1.5f, 1.5f));
-		CrewText->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
-		CrewText->SetColorAndOpacity(FSlateColor(FLinearColor(0.8f, 0.92f, 1.f)));
-		// Phase 21f: top right, who has the boat and the crew's task
-		ModeText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
-		UCanvasPanelSlot* MS = Root->AddChildToCanvas(ModeText);
+		UTextBlock* CrewHead = MakeText(11, Muted);
+		CrewHead->SetText(FText::FromString(TEXT("艦内通話  [Q: 音声号令 / F1: 操作ガイド]")));
+		if (UVerticalBoxSlot* CHS = CrewBody->AddChildToVerticalBox(CrewHead)) { CHS->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f)); }
+		CrewText = MakeText(13, FLinearColor(0.84f, 0.93f, 1.f, 1.f));
+		CrewText->SetAutoWrapText(true);
+		CrewText->SetWrapTextAt(440.f);
+		CrewBody->AddChildToVerticalBox(CrewText);
+
+		// ---- Top-right: Command mode & task badge
+		UVerticalBox* ModeBody = nullptr;
+		UBorder* ModeCard = MakeCard(240.f, GlassBg, Cyan, true, &ModeAccent, ModeBody);
+		UCanvasPanelSlot* MS = Root->AddChildToCanvas(ModeCard);
 		MS->SetAnchors(FAnchors(1.f, 0.f));
 		MS->SetAlignment(FVector2D(1.f, 0.f));
-		MS->SetPosition(FVector2D(-28.f, 28.f));
+		MS->SetPosition(FVector2D(-24.f, 24.f));
 		MS->SetAutoSize(true);
-		FSlateFontInfo MF = ModeText->GetFont();
-		MF.Size = 18;
-		ModeText->SetFont(MF);
-		ModeText->SetJustification(ETextJustify::Right);
-		ModeText->SetShadowOffset(FVector2D(1.5f, 1.5f));
-		ModeText->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.9f));
+		ModeText = MakeText(14, Cyan, ETextJustify::Right);
+		ModeBody->AddChildToVerticalBox(ModeText);
+
+		// ---- Bottom-centre: Transient toast notification
+		ToastCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+		ToastCard->SetBrushColor(FLinearColor(0.03f, 0.09f, 0.16f, 0.86f));
+		ToastCard->SetPadding(FMargin(16.f, 7.f, 16.f, 7.f));
+		UCanvasPanelSlot* TS = Root->AddChildToCanvas(ToastCard);
+		TS->SetAnchors(FAnchors(0.5f, 1.f));
+		TS->SetAlignment(FVector2D(0.5f, 1.f));
+		TS->SetPosition(FVector2D(0.f, -24.f));
+		TS->SetAutoSize(true);
+		ToastText = MakeText(14, FLinearColor(0.95f, 0.98f, 1.f, 1.f), ETextJustify::Center);
+		ToastCard->SetContent(ToastText);
+		ToastCard->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	return Super::RebuildWidget();
 }
 
+void USubmarineHudWidget::SetHelm(const FString& SpeedStr, const FString& OrderStr, const FString& NavLine, const FString& DepthLine,
+	const FString& WeaponStatus, float HullPct, int32 HitsTaken, bool bAlert)
+{
+	if (SpeedText) { SpeedText->SetText(FText::FromString(SpeedStr)); }
+	if (OrderText) { OrderText->SetText(FText::FromString(OrderStr)); }
+	if (NavText) { NavText->SetText(FText::FromString(NavLine)); }
+	if (DepthText)
+	{
+		DepthText->SetText(FText::FromString(DepthLine));
+		DepthText->SetColorAndOpacity(FSlateColor(bAlert ? FLinearColor(1.f, 0.42f, 0.35f, 1.f) : FLinearColor(0.90f, 0.95f, 0.99f, 1.f)));
+	}
+	if (TubeText) { TubeText->SetText(FText::FromString(WeaponStatus)); }
+	const float Frac = FMath::Clamp(HullPct / 100.f, 0.f, 1.f);
+	const FLinearColor HullCol = HullPct < 40.f ? FLinearColor(0.98f, 0.32f, 0.28f, 1.f)
+		: (HullPct < 70.f ? FLinearColor(0.98f, 0.78f, 0.25f, 1.f) : FLinearColor(0.32f, 0.90f, 0.60f, 1.f));
+	if (HullBar)
+	{
+		HullBar->SetPercent(Frac);
+		HullBar->SetFillColorAndOpacity(HullCol);
+	}
+	if (HullText)
+	{
+		FString H = FString::Printf(TEXT("船体 %.0f%%"), HullPct);
+		if (HitsTaken > 0) { H += FString::Printf(TEXT(" (損傷 %d)"), HitsTaken); }
+		if (HullPct < 50.f) { H += TEXT(" 浸水"); }
+		HullText->SetText(FText::FromString(H));
+		HullText->SetColorAndOpacity(FSlateColor(HullCol));
+	}
+	if (HelmAccent)
+	{
+		HelmAccent->SetBrushColor((bAlert || HullPct < 50.f) ? FLinearColor(0.98f, 0.35f, 0.28f, 1.f) : FLinearColor(0.32f, 0.88f, 0.96f, 1.f));
+	}
+}
+
+void USubmarineHudWidget::SetSonar(const FString& Header, bool bActive, const TArray<FString>& Lines, int32 SelectedIdx)
+{
+	if (SonarHeaderText)
+	{
+		SonarHeaderText->SetText(FText::FromString(Header));
+		SonarHeaderText->SetColorAndOpacity(FSlateColor(bActive ? FLinearColor(1.f, 0.82f, 0.32f, 1.f) : FLinearColor(0.32f, 0.88f, 0.96f, 1.f)));
+	}
+	if (SonarAccent)
+	{
+		SonarAccent->SetBrushColor(bActive ? FLinearColor(1.f, 0.78f, 0.24f, 1.f) : FLinearColor(0.20f, 0.78f, 0.78f, 0.95f));
+	}
+	for (int32 I = 0; I < ContactTexts.Num(); ++I)
+	{
+		UTextBlock* T = ContactTexts[I];
+		if (!T) { continue; }
+		if (Lines.IsValidIndex(I))
+		{
+			T->SetVisibility(ESlateVisibility::HitTestInvisible);
+			T->SetText(FText::FromString(Lines[I]));
+			const bool bSel = (I == SelectedIdx);
+			T->SetColorAndOpacity(FSlateColor(bSel ? FLinearColor(1.f, 0.88f, 0.42f, 1.f) : FLinearColor(0.80f, 0.90f, 0.96f, 1.f)));
+		}
+		else if (I == 0 && Lines.Num() == 0)
+		{
+			T->SetVisibility(ESlateVisibility::HitTestInvisible);
+			T->SetText(FText::FromString(TEXT("（探知なし）")));
+			T->SetColorAndOpacity(FSlateColor(FLinearColor(0.55f, 0.65f, 0.74f, 1.f)));
+		}
+		else
+		{
+			T->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+}
+
+void USubmarineHudWidget::SetToast(const FString& Text)
+{
+	if (!ToastCard || !ToastText) { return; }
+	if (Text.IsEmpty())
+	{
+		ToastCard->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else
+	{
+		ToastText->SetText(FText::FromString(Text));
+		ToastCard->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+}
+
 void USubmarineHudWidget::SetCrewLog(const FString& Text)
 {
-	if (CrewText) { CrewText->SetText(FText::FromString(Text)); }
+	if (!CrewCard || !CrewText) { return; }
+	if (Text.IsEmpty())
+	{
+		CrewCard->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else
+	{
+		CrewText->SetText(FText::FromString(Text));
+		CrewCard->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
 }
 
 void USubmarineHudWidget::SetModeLine(const FString& Text, bool bCaptain)
 {
+	const FLinearColor Col = bCaptain ? FLinearColor(1.f, 0.74f, 0.30f, 1.f) : FLinearColor(0.42f, 0.92f, 0.88f, 1.f);
 	if (ModeText)
 	{
 		ModeText->SetText(FText::FromString(Text));
-		ModeText->SetColorAndOpacity(FSlateColor(bCaptain ? FLinearColor(1.f, 0.7f, 0.3f) : FLinearColor(0.6f, 0.95f, 0.85f)));
+		ModeText->SetColorAndOpacity(FSlateColor(Col));
+	}
+	if (ModeAccent)
+	{
+		ModeAccent->SetBrushColor(Col);
 	}
 }
 
-void USubmarineHudWidget::SetWeaponLine(const FString& Line)
+void USubmarineHudWidget::SetWeaponLine(const FString& Line, bool bDanger)
 {
-	if (WeaponText) { WeaponText->SetText(FText::FromString(Line)); }
+	if (!WeaponCard || !WeaponText) { return; }
+	if (Line.IsEmpty())
+	{
+		WeaponCard->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	WeaponText->SetText(FText::FromString(Line));
+	WeaponText->SetColorAndOpacity(FSlateColor(bDanger ? FLinearColor(1.f, 0.92f, 0.92f, 1.f) : FLinearColor(1.f, 0.84f, 0.38f, 1.f)));
+	WeaponCard->SetBrushColor(bDanger ? FLinearColor(0.42f, 0.05f, 0.06f, 0.90f) : FLinearColor(0.03f, 0.08f, 0.15f, 0.84f));
+	WeaponCard->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void USubmarineHudWidget::SetMarker(bool bShow, const FVector2D& Pos, const FString& Label)
@@ -179,12 +405,6 @@ void USubmarineHudWidget::SetMarker(bool bShow, const FVector2D& Pos, const FStr
 		MarkSlot->SetPosition(Pos);
 		MarkText->SetText(FText::FromString(Label));
 	}
-}
-
-void USubmarineHudWidget::SetLines(const FString& Big, const FString& Small)
-{
-	if (BigText) { BigText->SetText(FText::FromString(Big)); }
-	if (SmallText) { SmallText->SetText(FText::FromString(Small)); }
 }
 
 // ---------------------------------------------------------------------------------------------- pawn
@@ -628,65 +848,71 @@ void ASubmarinePawn::UpdateHud()
 	}
 	using namespace SubmarineMath;
 	const float Kn = SpeedMs / KnToMs;
-	const FString Big = FString::Printf(TEXT("%.1f kn  %s"), Kn, UTF8_TO_TCHAR(OrderNameUtf8(Order)));
+	const FString SpeedStr = FString::Printf(TEXT("%.1f kn"), Kn);
+	const FString OrderStr = FString::Printf(TEXT("%s  (最大 %.0f kn)"), UTF8_TO_TCHAR(OrderNameUtf8(Order)),
+		DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn);
 	const float Hdg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
 	const FString Rudder = FMath::Abs(RudderDeg) < 0.5f ? FString(TEXT("中央"))
 		: FString::Printf(TEXT("%s %.0f°"), RudderDeg < 0.f ? TEXT("取舵") : TEXT("面舵"), FMath::Abs(RudderDeg));
-	const FString Hold = bHeadingHold ? FString::Printf(TEXT("（操舵員：針路 %03.0f° に保つ）"), HoldHeadingDeg) : FString();
-	// 20c depth gauge: depth below the surface (axis + 3 m), the order, the dive angle, the floor below the keel
-	const TCHAR* State = bEmergencyBlow ? TEXT("緊急浮上") : (DepthM < 0.5f ? TEXT("浮上") : (DepthM < SubmergedFromM ? TEXT("潜航中") : (DepthM <= 24.f ? TEXT("潜望鏡深度") : TEXT("潜航"))));
-	const FString Floor = SeabedDepthM < 5000.f ? FString::Printf(TEXT("  海底まで %.0f m"), FMath::Max(0.f, SeabedDepthM - DepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM)) : FString(TEXT("  海底：深い"));
-	const FString Pitch = DivePitchDeg > 0.5f ? FString::Printf(TEXT("  艦首下げ %.0f°"), DivePitchDeg) : (DivePitchDeg < -0.5f ? FString::Printf(TEXT("  艦首上げ %.0f°"), -DivePitchDeg) : FString());
-	const FString Small = FString::Printf(TEXT("SSN-01「アビス」（架空）  針路 %03.0f°  舵 %s%s  最大 %.0f kn\n深度 %.0f m（%s）  目標 %.0f m%s%s%s\nW／S：号令  A／D：舵  X：舵中央  R／F：深く／浅く  Z：緊急浮上  C：カメラ（追従・セイル／潜望鏡）  O：世界地図  F2：客船に戻る（港で）"),
-		Hdg, *Rudder, *Hold, DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn, DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor,
+	const FString Hold = bHeadingHold ? FString::Printf(TEXT("  [保針 %03.0f°]"), HoldHeadingDeg) : FString();
+	const FString NavLine = FString::Printf(TEXT("針路 %03.0f°   舵 %s%s"), Hdg, *Rudder, *Hold);
+
+	const TCHAR* State = bEmergencyBlow ? TEXT("緊急浮上") : (DepthM < 0.5f ? TEXT("浮上") : (DepthM < SubmergedFromM ? TEXT("潜航中") : (DepthM <= 24.f ? TEXT("潜望鏡") : TEXT("潜航"))));
+	const FString Floor = SeabedDepthM < 5000.f ? FString::Printf(TEXT("海底 %.0f m"), FMath::Max(0.f, SeabedDepthM - DepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM)) : FString(TEXT("海底 深い"));
+	const FString Pitch = DivePitchDeg > 0.5f ? FString::Printf(TEXT("  ↓%.0f°"), DivePitchDeg) : (DivePitchDeg < -0.5f ? FString::Printf(TEXT("  ↑%.0f°"), -DivePitchDeg) : FString());
+	const bool bDepthAlert = DepthM > TestDepthM || bEmergencyBlow;
+	const FString DepthLine = FString::Printf(TEXT("深度 %.0f m (%s)  目標 %.0f m%s   %s%s"),
+		DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor,
 		DepthM > TestDepthM ? TEXT("  ！試験深度超え") : TEXT(""));
-	// weapons and sonar
+
+	// Tube dots (● loaded / ○ reloading)
+	FString TubeDots;
 	int32 Loaded = 0;
-	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
-	FString W = bUnlimitedAmmo
-		? FString::Printf(TEXT("\n発射管 %d/4 装填  弾数：無制限（魚雷・ミサイル・デコイ）"), Loaded)
-		: FString::Printf(TEXT("\n発射管 %d/4 装填（予備 %d）  垂直発射 %d  デコイ %d"), Loaded, TorpedoStock, MissilesLeft, DecoysLeft);
+	for (int32 K = 0; K < 4; ++K)
+	{
+		const bool bReady = TubeReload[K] <= 0.f && DrainT[K] <= 0.f;
+		if (bReady) { ++Loaded; }
+		TubeDots += bReady ? TEXT("● ") : TEXT("○ ");
+	}
+	FString WeaponStatus = FString::Printf(TEXT("発射管 %s(%d/4)   [1:魚雷 2:ミサイル 3:デコイ 4:機雷]"), *TubeDots, Loaded);
 	if (const UVoyageTrafficSubsystem* Traffic = UVoyageTrafficSubsystem::Get(this); Traffic && Traffic->NumSunk() > 0)
 	{
-		W += FString::Printf(TEXT("  撃沈 %d 隻"), Traffic->NumSunk());
+		WeaponStatus += FString::Printf(TEXT("   撃沈 %d"), Traffic->NumSunk());
 	}
-	if (HullIntegrity < 99.5f || HitsTaken > 0)
-	{
-		W += HitsTaken > 0
-			? FString::Printf(TEXT("  船体 %.0f%%（損傷 %d）"), HullIntegrity, HitsTaken)
-			: FString::Printf(TEXT("  船体 %.0f%%"), HullIntegrity);
-		if (HullIntegrity < 50.f)
-		{
-			W += TEXT("（浸水・速力低下）");
-		}
-	}
+	Hud->SetHelm(SpeedStr, OrderStr, NavLine, DepthLine, WeaponStatus, HullIntegrity, HitsTaken, bDepthAlert);
+
+	// Sonar & contacts card
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
-	W += FString::Printf(TEXT("\nソナー：%s %.0f km  %s"), bTowed ? TEXT("曳航ソナー") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
-		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f 秒"), PingTimer) : TEXT("パッシブ（方位だけ）"));
-	int32 Shown = 0;
+	const FString SonarHeader = FString::Printf(TEXT("SONAR  %s %.0f km   %s"),
+		bTowed ? TEXT("曳航") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
+		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f秒"), PingTimer) : TEXT("パッシブ [P:発信 / Tab:選択]"));
+	TArray<FString> ContactLines;
+	int32 SelectedIdx = INDEX_NONE;
 	for (const TWeakObjectPtr<AActor>& C : Contacts)
 	{
-		if (!C.IsValid() || Shown >= 4)
+		if (!C.IsValid() || ContactLines.Num() >= 4)
 		{
 			continue;
 		}
+		if (C == Selected)
+		{
+			SelectedIdx = ContactLines.Num();
+		}
 		const FVector D = C->GetActorLocation() - GetActorLocation();
 		const float Brg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
-		const FString Range = TEXT("  ") + RangeText(D.Size2D(), PingTimer > 0.f);
-		W += FString::Printf(TEXT("\n%s %s  方位 %03.0f°%s"), C == Selected ? TEXT("▶") : TEXT("　"), *ContactLabel(C.Get()), Brg, *Range);
-		++Shown;
+		ContactLines.Add(FString::Printf(TEXT("%s %s   方位 %03.0f°   %s"),
+			C == Selected ? TEXT("▶") : TEXT("  "), *ContactLabel(C.Get()), Brg, *RangeText(D.Size2D(), PingTimer > 0.f)));
 	}
-	if (Contacts.Num() == 0)
-	{
-		W += TEXT("\n（探知なし）");
-	}
-	if (MsgTimer > 0.f)
-	{
-		W += TEXT("\n") + Msg;
-	}
+	Hud->SetSonar(SonarHeader, PingTimer > 0.f, ContactLines, SelectedIdx);
+
+	// Toast notification (bottom centre)
+	Hud->SetToast(MsgTimer > 0.f ? Msg : FString());
+
+	// Crew log (bottom right)
 	Hud->SetCrewLog(CrewLogText());
+
+	// Command mode & task badge (top right)
 	{
-		// 21f: who has the boat, and the crew's task
 		FString Mode = bCaptainMode ? FString(TEXT("艦長モード（AI 指揮）")) : FString(TEXT("副長モード"));
 		const FString Task = CrewTaskText();
 		if (!Task.IsEmpty())
@@ -695,10 +921,11 @@ void ASubmarinePawn::UpdateHud()
 		}
 		if (bCaptainMode && CaptainPauseT > 0.f)
 		{
-			Mode += FString::Printf(TEXT("\n艦長に任せています（あと %.0f 秒）"), CaptainPauseT);
+			Mode += FString::Printf(TEXT("\n手動優先（あと %.0f 秒）"), CaptainPauseT);
 		}
-		Hud->SetModeLine(Mode + TEXT("\nK：モード切り替え"), bCaptainMode);
+		Hud->SetModeLine(Mode + TEXT("\nK：モード切替"), bCaptainMode);
 	}
+
 	// 20i: warn on top centre when an enemy ASW torpedo is closing in
 	{
 		float BestDist = 400000.f;
@@ -718,10 +945,9 @@ void ASubmarinePawn::UpdateHud()
 		}
 		if (BestDist < 400000.f)
 		{
-			Hud->SetWeaponLine(FString::Printf(TEXT("！敵魚雷接近！ 方位 %03.0f°  距離 %.0f m （3：デコイ／深く潜って回避）"), BestBrg, BestDist / 100.f));
+			Hud->SetWeaponLine(FString::Printf(TEXT("！敵魚雷接近！ 方位 %03.0f°  距離 %.0f m （3：デコイ／深く潜って回避）"), BestBrg, BestDist / 100.f), true);
 		}
 	}
-	Hud->SetLines(Big, Small + W + TEXT("\n1：魚雷  2：ミサイル  3：デコイ  4：機雷  Tab：目標  P：アクティブ・ソナー  G：武装カメラ  N：ガイドライン  ホイール押し：見回す"));
 }
 
 void ASubmarinePawn::Tick(float DeltaSeconds)

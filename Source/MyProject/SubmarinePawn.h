@@ -17,34 +17,59 @@ class UTextBlock;
 class UWaterBodyComponent;
 struct FInputActionValue;
 
-/** Bottom-left instrument panel of the submarine (speed, order, heading, rudder, depth). Built in C++. */
+/** Modern multi-card CIC HUD for the submarine (helm, sonar contacts, hull/tubes, weapon/alert, mode, crew log, toast). Built in C++. */
 UCLASS()
 class MYPROJECT_API USubmarineHudWidget : public UUserWidget
 {
 	GENERATED_BODY()
 
 public:
-	void SetLines(const FString& Big, const FString& Small);
-	/** top centre: the weapon in flight (target, distance to go, time to impact) */
-	void SetWeaponLine(const FString& Line);
-	/** a marker over the target on screen, with its name and distance */
+	/** Helm instrument card (bottom-left): speed/order, heading/rudder, depth/seabed, hull integrity, tubes & kills. */
+	void SetHelm(const FString& SpeedStr, const FString& OrderStr, const FString& NavLine, const FString& DepthLine,
+		const FString& WeaponStatus, float HullPct, int32 HitsTaken, bool bAlert);
+	/** Sonar & contacts card (above helm): sonar header, active ping flag, and up to 4 contact lines (SelectedIdx highlighted). */
+	void SetSonar(const FString& Header, bool bActive, const TArray<FString>& Lines, int32 SelectedIdx);
+	/** Bottom-centre transient toast notification (hidden when empty). */
+	void SetToast(const FString& Text);
+	/** Top-centre: weapon in flight or enemy ASW torpedo alert (hidden when empty). */
+	void SetWeaponLine(const FString& Line, bool bDanger = false);
+	/** Screen-space marker over the selected target / weapon target. */
 	void SetMarker(bool bShow, const FVector2D& Pos, const FString& Label);
-	/** Phase 21b: bottom right, the crew's last lines */
+	/** Bottom-right: the crew's last lines (auto-wrapped inside a glass card). */
 	void SetCrewLog(const FString& Text);
-	/** 21f: top right, who commands (the AI captain or the player) and the crew's task */
+	/** Top-right: who commands (AI captain or player XO) and current task. */
 	void SetModeLine(const FString& Text, bool bCaptain);
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 
 private:
-	UPROPERTY(Transient) TObjectPtr<UTextBlock> BigText;
-	UPROPERTY(Transient) TObjectPtr<UTextBlock> SmallText;
+	UPROPERTY(Transient) TObjectPtr<class UBorder> HelmAccent;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> SpeedText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrderText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> HullText;
+	UPROPERTY(Transient) TObjectPtr<class UProgressBar> HullBar;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> NavText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> DepthText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> TubeText;
+
+	UPROPERTY(Transient) TObjectPtr<class UBorder> SonarAccent;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> SonarHeaderText;
+	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> ContactTexts;
+
+	UPROPERTY(Transient) TObjectPtr<class UBorder> WeaponCard;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> WeaponText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> MarkText;
 	UPROPERTY(Transient) TObjectPtr<class UCanvasPanelSlot> MarkSlot;
+
+	UPROPERTY(Transient) TObjectPtr<class UBorder> CrewCard;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> CrewText;
+
+	UPROPERTY(Transient) TObjectPtr<class UBorder> ModeAccent;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> ModeText;
+
+	UPROPERTY(Transient) TObjectPtr<class UBorder> ToastCard;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> ToastText;
 };
 
 /**
