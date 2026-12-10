@@ -151,6 +151,10 @@ void ACasinoNpc::Setup(USkeletalMesh* Mesh, ECasinoNpcRole InRole, FRandomStream
 	}
 	Loop(Idle(), true);
 	NextAct = Rng.FRandRange(3.f, 15.f);
+	if (Role != ECasinoNpcRole::Walker)
+	{
+		SetActorTickInterval(0.25f);
+	}
 }
 
 void ACasinoNpc::Gesture(const TCHAR* Name)

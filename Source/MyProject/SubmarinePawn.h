@@ -203,6 +203,15 @@ private:
 	/** Rain and snow do not fall under the sea: the weather's NS_Rain / NS_Snow are hidden while a boat camera is under. */
 	void HideWeatherUnderwater(bool bUnder);
 	bool bWeatherHidden = false;   // 0 = daylight under the sea .. 1 = a moonless night (set by UpdateNightFill)
+	TArray<TWeakObjectPtr<class UNiagaraComponent>> CachedWeatherFx;
+	double WeatherFxScanT = -10.0;
+	mutable TArray<TWeakObjectPtr<class UDirectionalLightComponent>> CachedDirLights;
+	mutable double DirLightsScanT = -10.0;
+	mutable TArray<TWeakObjectPtr<AActor>> CachedWaterBodies;
+	void AddIgnoredWaterBodies(struct FCollisionQueryParams& Q) const;
+	TArray<float> HullClearanceNow;
+	TArray<float> HullClearanceNext;
+	float ShipCollisionScanT = 0.f;
 	float TraceTimer = 0.f;
 	/** underwater post-process on the boat's own cameras (chase / sail) when they are below the surface */
 	void UpdateBoatUnderwater();

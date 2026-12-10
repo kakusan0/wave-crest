@@ -409,13 +409,12 @@ void ASubmarinePawn::Float(float Dt)
 	FVector P = GetActorLocation() + Fwd * (SpeedMs * 100.f * Dt);
 	// quays, land and ships stop the hull: a move (or turn) that brings any part of the outline closer to something is refused
 	{
-		TArray<float> Now, Next;
-		HullClearance(GetActorLocation(), PrevHeading, Now);
-		HullClearance(P, HeadingDeg, Next);
+		HullClearance(GetActorLocation(), PrevHeading, HullClearanceNow);
+		HullClearance(P, HeadingDeg, HullClearanceNext);
 		bool bBlocked = false;
-		for (int32 K = 0; K < Next.Num(); ++K)
+		for (int32 K = 0; K < HullClearanceNext.Num(); ++K)
 		{
-			if (Next[K] < 1.f && Next[K] < Now[K] - KINDA_SMALL_NUMBER)
+			if (HullClearanceNext[K] < 1.f && HullClearanceNext[K] < HullClearanceNow[K] - KINDA_SMALL_NUMBER)
 			{
 				bBlocked = true;
 				break;
@@ -443,9 +442,11 @@ void ASubmarinePawn::Float(float Dt)
 		}
 		ContactCooldown = FMath::Max(0.f, ContactCooldown - Dt);
 	}
-	// shallow-depth collision with surface ships (draft / screws at periscope or surface depth, < 22 m)
-	if (DepthM < 22.f && ShipCollisionCooldown <= 0.f)
+	// shallow-depth collision with surface ships (draft / screws at periscope or surface depth, < 22 m; 5 Hz scan)
+	ShipCollisionScanT -= Dt;
+	if (DepthM < 22.f && ShipCollisionCooldown <= 0.f && ShipCollisionScanT <= 0.f)
 	{
+		ShipCollisionScanT = 0.2f;
 		TArray<AActor*> Ships;
 		SubWeapons::GatherTargets(GetWorld(), Ships);
 		for (AActor* Ship : Ships)
@@ -513,6 +514,24 @@ void ASubmarinePawn::Float(float Dt)
 	}
 }
 
+void ASubmarinePawn::AddIgnoredWaterBodies(FCollisionQueryParams& Q) const
+{
+	if (CachedWaterBodies.Num() == 0 && GetWorld())
+	{
+		for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
+		{
+			CachedWaterBodies.Add(*It);
+		}
+	}
+	for (const TWeakObjectPtr<AActor>& W : CachedWaterBodies)
+	{
+		if (const AActor* A = W.Get())
+		{
+			Q.AddIgnoredActor(A);
+		}
+	}
+}
+
 void ASubmarinePawn::HullClearance(const FVector& Loc, float Heading, TArray<float>& Out) const
 {
 	// the outline at two heights (deck edge and below the waterline), traced out from the centreline. Complex traces: the
@@ -524,10 +543,7 @@ void ASubmarinePawn::HullClearance(const FVector& Loc, float Heading, TArray<flo
 	const FVector Fwd = Yaw.Vector();
 	const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubHull), true, this);
-	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
-	{
-		Q.AddIgnoredActor(*It);   // the sea itself has collision
-	}
+	AddIgnoredWaterBodies(Q);   // the sea itself has collision
 	Out.Reset();
 	for (const float H : Heights)
 	{
@@ -1248,10 +1264,7 @@ float ASubmarinePawn::FloorDepthM(const FVector& P, float SeaZ) const
 		return 10000.f;
 	}
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubFloor), true, this);   // complex: the floor's simple box reaches above the water
-	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
-	{
-		Q.AddIgnoredActor(*It);
-	}
+	AddIgnoredWaterBodies(Q);
 	const FVector From(P.X, P.Y, SeaZ - 200.f);
 	const FVector To(P.X, P.Y, SeaZ - 60000.f);
 	for (int32 Try = 0; Try < 4; ++Try)
@@ -1807,16 +1820,29 @@ void ASubmarinePawn::HideWeatherUnderwater(bool bUnder)
 	{
 		return;
 	}
-	// every frame while under: the weather blueprint may switch its rain back on when the weather changes
-	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (CachedWeatherFx.Num() == 0 || Now - WeatherFxScanT > 2.0)
 	{
-		UNiagaraComponent* C = *It;
-		if (C->GetWorld() != GetWorld() || !C->GetAsset())
+		WeatherFxScanT = Now;
+		CachedWeatherFx.Reset();
+		for (TObjectIterator<UNiagaraComponent> It; It; ++It)
 		{
-			continue;
+			UNiagaraComponent* C = *It;
+			if (C->GetWorld() != GetWorld() || !C->GetAsset())
+			{
+				continue;
+			}
+			const FString Name = C->GetAsset()->GetName();
+			if (Name == TEXT("NS_Rain") || Name == TEXT("NS_Snow"))
+			{
+				CachedWeatherFx.Add(C);
+			}
 		}
-		const FString Name = C->GetAsset()->GetName();
-		if (Name == TEXT("NS_Rain") || Name == TEXT("NS_Snow"))
+	}
+	// every frame while under: the weather blueprint may switch its rain back on when the weather changes
+	for (const TWeakObjectPtr<UNiagaraComponent>& W : CachedWeatherFx)
+	{
+		if (UNiagaraComponent* C = W.Get())
 		{
 			C->SetHiddenInGame(bUnder);
 		}
@@ -1937,10 +1963,7 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		const FVector From = Arm->GetComponentLocation();
 		const FVector Dir = -Arm->GetComponentRotation().Vector();
 		FCollisionQueryParams Q(SCENE_QUERY_STAT(SubChaseCam), true, this);
-		for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
-		{
-			Q.AddIgnoredActor(*It);   // the sea has collision: from a dived boat the camera line crosses the surface
-		}
+		AddIgnoredWaterBodies(Q);   // the sea has collision: from a dived boat the camera line crosses the surface
 		// a test dive below the harbour floor (Sub.IgnoreFloor): the floor above the boat would pull the camera onto the screw
 		static const bool bCmdIgnoreFloor = FParse::Param(FCommandLine::Get(), TEXT("SubIgnoreFloor"));
 		const bool bFloorIgnoredForTest = bCmdIgnoreFloor || CVarSubIgnoreFloor.GetValueOnGameThread() != 0;
@@ -2021,10 +2044,7 @@ bool ASubmarinePawn::IsOpenWater(const FVector& P) const
 {
 	// nothing standing above the water over a ship-sized patch (complex: the seabed's simple box reaches above the water)
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(SubOpenWater), true, this);
-	for (TActorIterator<AWaterBody> It(GetWorld()); It; ++It)
-	{
-		Q.AddIgnoredActor(*It);
-	}
+	AddIgnoredWaterBodies(Q);
 	const float Sea = SubWeapons::WaterZAt(this, P);
 	for (float Dx : { -3500.f, 0.f, 3500.f })
 	{
@@ -2320,12 +2340,26 @@ void ASubmarinePawn::LaunchFromTube(int32 Tube, ESubWeapon Kind)
 
 float ASubmarinePawn::WaterLightLux() const
 {
-	// daylight reaching the sea: each directional light (sun, moon) times how high it stands
-	float L = 0.f;
-	for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+	// daylight reaching the sea: each directional light (sun, moon) times how high it stands (cached 5 s to avoid per-frame TObjectIterator)
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (CachedDirLights.Num() == 0 || Now - DirLightsScanT > 5.0)
 	{
-		const UDirectionalLightComponent* C = *It;
-		if (C->GetWorld() != GetWorld() || !C->IsVisible())
+		DirLightsScanT = Now;
+		CachedDirLights.Reset();
+		for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+		{
+			UDirectionalLightComponent* C = *It;
+			if (C->GetWorld() == GetWorld())
+			{
+				CachedDirLights.Add(C);
+			}
+		}
+	}
+	float L = 0.f;
+	for (const TWeakObjectPtr<UDirectionalLightComponent>& W : CachedDirLights)
+	{
+		const UDirectionalLightComponent* C = W.Get();
+		if (!C || !C->IsVisible())
 		{
 			continue;
 		}

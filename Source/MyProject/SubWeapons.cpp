@@ -29,7 +29,41 @@ namespace
 {
 	UStaticMesh* WeaponMesh(const TCHAR* Name)
 	{
-		return LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/Meshes/Submarine/%s.%s"), Name, Name));
+		static TMap<FName, TWeakObjectPtr<UStaticMesh>> Cache;
+		const FName Key(Name);
+		if (TWeakObjectPtr<UStaticMesh>* Found = Cache.Find(Key); Found && Found->IsValid())
+		{
+			return Found->Get();
+		}
+		UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/Meshes/Submarine/%s.%s"), Name, Name));
+		if (M) { Cache.Add(Key, M); }
+		return M;
+	}
+
+	UNiagaraSystem* CachedSubFx(const TCHAR* Name)
+	{
+		static TMap<FName, TWeakObjectPtr<UNiagaraSystem>> Cache;
+		const FName Key(Name);
+		if (TWeakObjectPtr<UNiagaraSystem>* Found = Cache.Find(Key); Found && Found->IsValid())
+		{
+			return Found->Get();
+		}
+		UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/FX/%s.%s"), Name, Name));
+		if (Sys) { Cache.Add(Key, Sys); }
+		return Sys;
+	}
+
+	USoundBase* CachedSubSound(const TCHAR* Name)
+	{
+		static TMap<FName, TWeakObjectPtr<USoundBase>> Cache;
+		const FName Key(Name);
+		if (TWeakObjectPtr<USoundBase>* Found = Cache.Find(Key); Found && Found->IsValid())
+		{
+			return Found->Get();
+		}
+		USoundBase* S = LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/Audio/Sub/%s.%s"), Name, Name));
+		if (S) { Cache.Add(Key, S); }
+		return S;
 	}
 
 	TWeakObjectPtr<UWaterBodyComponent> GWater;
@@ -147,7 +181,7 @@ UAudioComponent* SubWeapons::PlaySound(UObject* Ctx, const TCHAR* Name, const FV
 	{
 		return nullptr;
 	}
-	USoundBase* Sound = LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/Audio/Sub/%s.%s"), Name, Name));
+	USoundBase* Sound = CachedSubSound(Name);
 	if (!Sound)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("SubSound: missing %s"), Name);
@@ -254,10 +288,10 @@ UNiagaraComponent* SubWeapons::SpawnFx(UWorld* World, const TCHAR* Name, const F
 	{
 		return nullptr;
 	}
-	UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, *FString::Printf(TEXT("/Game/CruiseShip/FX/%s.%s"), Name, Name));
+	UNiagaraSystem* Sys = CachedSubFx(Name);
 	if (!Sys)
 	{
-		Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_BowSpray.NS_BowSpray"));   // look assets not made yet
+		Sys = CachedSubFx(TEXT("NS_BowSpray"));   // look assets not made yet
 	}
 	if (!Sys)
 	{
@@ -739,7 +773,7 @@ void ASubWeaponActor::TickEnemyTorpedo(float Dt)
 
 	if (!Trail)
 	{
-		if (UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_SubBubbles.NS_SubBubbles")))
+		if (UNiagaraSystem* Sys = CachedSubFx(TEXT("NS_SubBubbles")))
 		{
 			Trail = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, N, GetActorRotation(), FVector(0.8f), true);
 			if (Trail)
@@ -836,7 +870,7 @@ void ASubWeaponActor::TickTorpedo(float Dt)
 	if (!Trail)
 	{
 		// bubbles from the propulsor (seen by the weapon camera under the sea)
-		if (UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_SubBubbles.NS_SubBubbles")))
+		if (UNiagaraSystem* Sys = CachedSubFx(TEXT("NS_SubBubbles")))
 		{
 			Trail = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, N, GetActorRotation(), FVector(1.f), true);
 			if (Trail)
@@ -1029,7 +1063,7 @@ void ASubWeaponActor::TickDecoy(float Dt)
 		// the noise maker's bubbles break the surface above it
 		BubbleTimer = 1.2f;
 		ASeaStateDirector::AddFoam(this, FVector(P.X, P.Y, Sea), FVector(P.X + 10.f, P.Y, Sea), 450.f, 0.5f);
-		if (UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_BowSpray.NS_BowSpray")))
+		if (UNiagaraSystem* Sys = CachedSubFx(TEXT("NS_BowSpray")))
 		{
 			if (UNiagaraComponent* C = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, FVector(P.X, P.Y, Sea), FRotator::ZeroRotator, FVector(0.6f), true))
 			{

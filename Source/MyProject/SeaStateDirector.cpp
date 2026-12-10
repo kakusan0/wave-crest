@@ -292,16 +292,34 @@ void ASeaStateDirector::Tick(float DeltaSeconds)
 	}
 }
 
+namespace
+{
+	ASeaStateDirector* FindDirectorCached(UWorld* W)
+	{
+		if (!W)
+		{
+			return nullptr;
+		}
+		static TWeakObjectPtr<ASeaStateDirector> Cached;
+		if (!Cached.IsValid() || Cached->GetWorld() != W)
+		{
+			Cached = nullptr;
+			for (TActorIterator<ASeaStateDirector> It(W); It; ++It)
+			{
+				Cached = *It;
+				break;
+			}
+		}
+		return Cached.Get();
+	}
+}
+
 float ASeaStateDirector::CurrentRain(const UObject* WorldContext)
 {
 	UWorld* W = WorldContext ? WorldContext->GetWorld() : nullptr;
-	if (!W)
+	if (const ASeaStateDirector* D = FindDirectorCached(W))
 	{
-		return 0.f;
-	}
-	for (TActorIterator<ASeaStateDirector> It(W); It; ++It)
-	{
-		return FMath::Clamp(It->WeatherNum(TEXT("CRain"), 0.f), 0.f, 1.f);
+		return FMath::Clamp(D->WeatherNum(TEXT("CRain"), 0.f), 0.f, 1.f);
 	}
 	return 0.f;
 }
@@ -670,17 +688,7 @@ void ASeaStateDirector::AddFoam(const UObject* WorldContext, const FVector& A, c
 	{
 		return;
 	}
-	static TWeakObjectPtr<ASeaStateDirector> Cached;
-	if (!Cached.IsValid() || Cached->GetWorld() != W)
-	{
-		Cached = nullptr;
-		for (TActorIterator<ASeaStateDirector> It(W); It; ++It)
-		{
-			Cached = *It;
-			break;
-		}
-	}
-	ASeaStateDirector* D = Cached.Get();
+	ASeaStateDirector* D = FindDirectorCached(W);
 	if (D && D->FoamQueue.Num() < 48)   // the queue is drawn (and emptied) by the next wake update
 	{
 		D->FoamQueue.Add({ FVector2D(A.X, A.Y), FVector2D(B.X, B.Y), RadiusCm, Strength });
