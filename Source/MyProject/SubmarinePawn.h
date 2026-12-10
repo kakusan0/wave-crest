@@ -351,6 +351,8 @@ private:
 	/** film look: water running off the deck and the sail as the boat comes up (NS_BowSpray along the hull edges) */
 	UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraComponent>> DeckWash;
 	float DeckDrainT = 0.f;
+	/** after coming up the chase camera holds a close quarter view (deck wash, wet hull) before easing out to ChaseArmLength */
+	float SurfaceViewT = 0.f;
 	bool bWasUnder = false;
 	float WashFoamT = 0.f;
 	void UpdateDeckWash(float Dt, const FVector& P, const FVector& Fwd, const FVector& Right);

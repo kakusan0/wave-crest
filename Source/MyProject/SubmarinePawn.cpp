@@ -1380,7 +1380,12 @@ void ASubmarinePawn::UpdateDeckWash(float Dt, const FVector& P, const FVector& F
 	{
 		bWasUnder = false;
 		DeckDrainT = 10.f;
+		SurfaceViewT = 25.f;
 		UE_LOG(LogTemp, Log, TEXT("SubDeckWash: surfaced, water runs off the deck"));
+	}
+	if (bWasUnder && DepthM < 14.f && DepthOrderM < DepthM - 1.f)
+	{
+		SurfaceViewT = 25.f;   // coming up: the camera closes in before the casing breaks the surface
 	}
 	DeckDrainT = FMath::Max(0.f, DeckDrainT - Dt);
 	const float Drain = DeckDrainT / 10.f;
@@ -1710,7 +1715,12 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 	// dived: the chase camera comes in close and low and follows the boat under the sea (only ~35 m can be seen there)
 	const float Dived = FMath::Clamp((DepthM - SubmarineMath::SubmergedFromM) / 12.f, 0.f, 1.f);
 	// in the dark sea the camera comes closer still (35 m): from 55 m the hull is mostly lost in the water
-	const float ArmLen = FMath::Lerp(ChaseArmLength, FMath::Lerp(4000.f, 3500.f, NightDark), Dived);
+	float ArmLen = FMath::Lerp(ChaseArmLength, FMath::Lerp(4000.f, 3500.f, NightDark), Dived);
+	// just surfaced: instead of running straight back out to 170 m (the boat small in the frame while the water pours
+	// off it), hold 65 m off the starboard quarter for ~20 s, then ease out over the last 5 s
+	SurfaceViewT = FMath::Max(0.f, SurfaceViewT - Dt);
+	const float Surf = FMath::SmoothStep(0.f, 1.f, FMath::Min(SurfaceViewT / 5.f, 1.f)) * (1.f - Dived);
+	ArmLen = FMath::Lerp(ArmLen, 6500.f, Surf);
 	if (bOrbitHeld && !bSailView)
 	{
 		// development aid (no real mouse in the tests): DeckCam.Spin turns the held orbit too
@@ -1725,9 +1735,9 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 		// released: swing back astern. Dived, the camera stands off the starboard quarter and a little higher: from
 		// dead astern a boat going down at 15 degrees shows only its screw, from the quarter its length and heading show
 		const float A = 1.f - FMath::Exp(-3.f * Dt);
-		const float HomeYaw = FMath::Lerp(0.f, 50.f, Dived);
+		const float HomeYaw = FMath::Lerp(FMath::Lerp(0.f, 50.f, Dived), 35.f, Surf);
 		OrbitYaw = FRotator::NormalizeAxis(OrbitYaw + FRotator::NormalizeAxis(HomeYaw - OrbitYaw) * A);
-		OrbitPitch += (FMath::Lerp(-12.f, -14.f, Dived) - OrbitPitch) * A;
+		OrbitPitch += (FMath::Lerp(FMath::Lerp(-12.f, -14.f, Dived), -10.f, Surf) - OrbitPitch) * A;
 	}
 	float ForcedPitch = 0.f;
 	if (TestLookPitch(ForcedPitch))
