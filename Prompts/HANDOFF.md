@@ -35,6 +35,7 @@
 - スロット 48 台に座って遊べる：近づいて E で座る、スペースで回す、↑↓ で賭け金（10〜200）、E で立つ。ルールは `CasinoMath.h`（還元率 94.8%、単体テスト `SourceArt/Tools/phase19/tests/test_casino_math.cpp`）、チップは `UCasinoSubsystem`（セーブ `Casino`、最初 1,000、客船の出港と寄港地で ＋500・上限 5,000）、画面は `UCasinoSlotWidget`。席は `UShipWalkComponent::BuildSlotSeats`（カジノの `Fixed` から）。開発用 `Casino.Chips`・`Casino.Seed`・`Casino.Refill`。
 - 確認（エディタ版 -game、`SourceArt/Tools/session_tools/p19_slots.ps1`）：座る・回す・賭け金・立つ・補充（4,800 → 5,000）・当たりの表示（`slot19b_sheet.png`・`slot19c_win.png`）。詳しくは `Phase19_Casino.md` の 0.3 節。
 - まだ：機械の画面は紫のまま（リールは手前の UI）、音、本物のキーボードでの操作、exe での遊び（起動だけ確認）、共有版の取扱説明書。
+- **公開**：main `ae2478f` をプッシュ、GitHub の Releases に `v0.17.0`（プレリリース）、itch.io にビルド #2658492。exe は 12-10 14:1x 版（40 秒起動を確認）、`check_pack.ps1` は全部 OK。
 
 **12-10 夕方：浮上のときの追従カメラ（ユーザーの指示「Chase camera after surfacing」。v0.16.3）**
 - 原因：水上の追従カメラはもともと 170 m（`ChaseArmLength`）。潜ると 40 m に寄り、浮上するとすぐ 170 m に戻るので、水が流れ落ちる場面で艦が小さかった。
