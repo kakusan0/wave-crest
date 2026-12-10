@@ -35,6 +35,7 @@
 - Blender で一から作った架空の人 6 種類（共通の骨）と手付けの動き 12（`build_casino_npc.py` → `p19_import_npc.py` → `/Game/CruiseShip/Interior/Casino/Npc/`）。ゲームでは `ACasinoNpc` が 37 人（ディーラー 4・台の客・スロットの客 12・バー・通路を歩く人）をカジノの部屋がある間だけ置く。
 - 確認（エディタ版 -game、`p19_crowd.ps1`）：全体 33〜34 fps、台の近く 45 fps。スロットも通る。詳しくは `Phase19_Casino.md` の 0.4 節。
 - まだ：顔は簡略、ぶつかり判定なし、exe での見た目（起動だけ確認）、共有版の取扱説明書。
+- **公開**：main `66769ec` をプッシュ、GitHub の Releases に `v0.18.0`（プレリリース）、itch.io にビルド #2658754。exe は 12-10 14:49 版（40 秒起動を確認）、`check_pack.ps1` は全部 OK。
 
 **12-10 夜：カジノ 19b スロットとチップ（ユーザーの指示「Casino 19b」。v0.17.0）**
 - スロット 48 台に座って遊べる：近づいて E で座る、スペースで回す、↑↓ で賭け金（10〜200）、E で立つ。ルールは `CasinoMath.h`（還元率 94.8%、単体テスト `SourceArt/Tools/phase19/tests/test_casino_math.cpp`）、チップは `UCasinoSubsystem`（セーブ `Casino`、最初 1,000、客船の出港と寄港地で ＋500・上限 5,000）、画面は `UCasinoSlotWidget`。席は `UShipWalkComponent::BuildSlotSeats`（カジノの `Fixed` から）。開発用 `Casino.Chips`・`Casino.Seed`・`Casino.Refill`。
