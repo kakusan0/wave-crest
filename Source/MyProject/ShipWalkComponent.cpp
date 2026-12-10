@@ -1073,6 +1073,10 @@ void UShipWalkComponent::SlotClear()
 	{
 		Roulette->ClearBets();
 	}
+	if (AtBlackjack() && Blackjack.IsValid())
+	{
+		Blackjack->Split();
+	}
 }
 
 void UShipWalkComponent::SlotBet(int32 Dir)

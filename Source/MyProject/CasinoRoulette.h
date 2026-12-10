@@ -10,6 +10,7 @@
 
 class ACasinoNpc;
 class UStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UTextBlock;
 class UHorizontalBox;
 class APlayerController;
@@ -71,16 +72,20 @@ public:
 private:
 	enum class EPhase : uint8 { Betting, Spinning, Result };
 	struct FBetPlaced { int32 Target = 0; int32 Amount = 0; };
+	struct FNpcBet { int32 Guest = 0; int32 Target = 0; int32 Amount = 0; float At = 0.f; bool bPlaced = false; };
 	static constexpr int32 NumTargets = 12 + 37;   // 12 outside bets, then the numbers 0..36
 	static CasinoMath::ERouletteBet TargetBet(int32 T) { return T < 12 ? CasinoMath::ERouletteBet(T + 1) : CasinoMath::ERouletteBet::Straight; }
 	static int32 TargetArg(int32 T) { return T < 12 ? 0 : T - 12; }
 	static FString TargetName(int32 T);
 	static int32 TargetReturn(int32 T);   // what a winning chip brings back (2, 3 or 36)
+	static FVector2D SpotXY(int32 Target);
 
 	void StartSpin();
 	void Resolve();
 	void PlaceBall(float Dt);
 	void RefreshUi(bool bAll);
+	void PlanNpcBets();
+	void RebuildChips(bool bWinnersOnly);
 
 	EPhase Phase = EPhase::Betting;
 	float PhaseT = 0.f;
@@ -88,10 +93,13 @@ private:
 	int32 Number = 0;              // this round's (or the last) number
 	TArray<int32> History;
 	TArray<FBetPlaced> Bets;
+	TArray<FNpcBet> NpcBets;
 	int32 Target = 0;
 	int32 ChipIdx = 0;
 	int32 ShownSecond = -1;
 	bool bSeated = false;
 	int64 LastWin = 0;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> ChipMeshes;
+	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> ChipMats;   // 0 = player (gold), 1..4 = NPC guests
 	UPROPERTY(Transient) TObjectPtr<UCasinoRouletteWidget> Ui;
 };

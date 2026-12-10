@@ -28,6 +28,7 @@ namespace
 	constexpr float BallTravel = 2520.f;      // degrees the ball runs against the rotor
 	constexpr float RailR = 43.f, PocketR = 33.f;    // the ball track (Int_Linen ring 40.5..45.5 cm) and the pockets
 	constexpr float RailZ = 8.f, PocketZ = 6.6f;     // ball centre above the rotor's origin
+	constexpr float FeltZ = 90.35f;                  // betting layout top (SM_Casino_Roulette top = 90 cm)
 	constexpr int32 MaxRoundBet = 2000;
 	const FLinearColor Gold(1.f, 0.82f, 0.4f);
 }
@@ -242,6 +243,17 @@ ACasinoRoulette* ACasinoRoulette::Spawn(UWorld* World, USceneComponent* ShipBody
 			M->SetScalarParameterValue(TEXT("Roughness"), 0.35f);
 			R->Rotor->SetMaterial(Acc, M);
 		}
+		// chip stack materials: 0 = player (gold), 1..4 = NPC guests
+		static const FColor ChipCols[5] = {
+			FColor(215, 175, 55), FColor(205, 55, 55), FColor(55, 115, 205), FColor(235, 232, 220), FColor(55, 165, 95)
+		};
+		for (int32 I = 0; I < 5; ++I)
+		{
+			UMaterialInstanceDynamic* CM = UMaterialInstanceDynamic::Create(Col, R);
+			CM->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(ChipCols[I]));
+			CM->SetScalarParameterValue(TEXT("Roughness"), 0.3f);
+			R->ChipMats.Add(CM);
+		}
 	}
 	if (!R->Rotor->GetStaticMesh())
 	{
@@ -253,6 +265,12 @@ ACasinoRoulette* ACasinoRoulette::Spawn(UWorld* World, USceneComponent* ShipBody
 	}
 	R->Phi = FMath::FRandRange(0.f, 360.f);
 	R->PhaseT = FMath::FRandRange(0.f, BetTime * 0.5f);
+	R->PlanNpcBets();
+	for (FNpcBet& NB : R->NpcBets)
+	{
+		if (NB.At <= R->PhaseT) { NB.bPlaced = true; }
+	}
+	R->RebuildChips(false);
 	R->PlaceBall(0.f);
 	return R;
 }
@@ -284,6 +302,102 @@ FString ACasinoRoulette::TargetName(int32 T)
 int32 ACasinoRoulette::TargetReturn(int32 T)
 {
 	return T < 6 ? 2 : (T < 12 ? 3 : 36);
+}
+
+FVector2D ACasinoRoulette::SpotXY(int32 T)
+{
+	// SM_Casino_Roulette layout (table-local cm; Unreal Y = -Blender y):
+	// numbers 1..36 sit on a 12x3 grid at X = -125 + c*13 + 6.5, Y = +16.7 / 0 / -16.7; 0 sits at left (-133, 0);
+	// columns sit on the right (+37), dozens and even-money bets on the player-side outside strip (Y = +32..+41).
+	if (T >= 12)
+	{
+		const int32 N = T - 12;
+		if (N == 0) { return FVector2D(-133.f, 0.f); }
+		const int32 Col = (N - 1) / 3;
+		const int32 Row = (N - 1) % 3;
+		return FVector2D(-118.5f + 13.f * Col, 16.7f - 16.7f * Row);
+	}
+	// outside bets: 0 Red, 1 Black, 2 Odd, 3 Even, 4 Low, 5 High, 6..8 Dozens, 9..11 Columns
+	switch (T)
+	{
+	case 4: return FVector2D(-112.f, 41.f);   // 1..18
+	case 3: return FVector2D(-86.f, 41.f);    // Even
+	case 0: return FVector2D(-60.f, 41.f);    // Red
+	case 1: return FVector2D(-34.f, 41.f);    // Black
+	case 2: return FVector2D(-8.f, 41.f);     // Odd
+	case 5: return FVector2D(18.f, 41.f);     // 19..36
+	case 6: return FVector2D(-99.f, 32.f);    // 1..12
+	case 7: return FVector2D(-47.f, 32.f);    // 13..24
+	case 8: return FVector2D(5.f, 32.f);      // 25..36
+	case 9: return FVector2D(37.f, 16.7f);    // Col 1
+	case 10: return FVector2D(37.f, 0.f);     // Col 2
+	default: return FVector2D(37.f, -16.7f);  // Col 3
+	}
+}
+
+void ACasinoRoulette::PlanNpcBets()
+{
+	NpcBets.Reset();
+	const int32 Guests = FMath::RandRange(2, 4);
+	for (int32 G = 0; G < Guests; ++G)
+	{
+		const int32 Count = FMath::RandRange(1, 2);
+		for (int32 K = 0; K < Count; ++K)
+		{
+			FNpcBet NB;
+			NB.Guest = G + 1;
+			// mix of outside bets (65%) and straight numbers (35%)
+			NB.Target = FMath::FRand() < 0.65f ? FMath::RandRange(0, 11) : FMath::RandRange(12, NumTargets - 1);
+			NB.Amount = CasinoMath::BetSteps[FMath::RandRange(0, 3)];
+			NB.At = FMath::FRandRange(1.f, BetTime - 2.5f);
+			NpcBets.Add(NB);
+		}
+	}
+}
+
+void ACasinoRoulette::RebuildChips(bool bWinnersOnly)
+{
+	for (UStaticMeshComponent* M : ChipMeshes)
+	{
+		if (M) { M->DestroyComponent(); }
+	}
+	ChipMeshes.Reset();
+	UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	if (!Cyl || ChipMats.Num() == 0)
+	{
+		return;
+	}
+	TMap<int32, int32> PerSpot;
+	auto AddStack = [&](int32 InTarget, int32 Amount, int32 MatIdx)
+	{
+		if (bWinnersOnly && CasinoMath::RoulettePay(TargetBet(InTarget), TargetArg(InTarget), Number) < 0)
+		{
+			return;
+		}
+		int32& Seen = PerSpot.FindOrAdd(InTarget);
+		const int32 Slot = Seen++;
+		const FVector2D Base = SpotXY(InTarget);
+		// spread multiple stacks on the same spot slightly so each guest's stack shows
+		const float OffX = Slot == 0 ? 0.f : ((Slot % 2 == 1 ? 1.f : -1.f) * 2.4f);
+		const float OffY = Slot < 2 ? 0.f : ((Slot / 2 % 2 == 1 ? 1.f : -1.f) * 2.4f);
+		const float H = FMath::Clamp(Amount / 10.f, 1.f, 16.f) * 0.35f;
+		UStaticMeshComponent* M = NewObject<UStaticMeshComponent>(this);
+		M->SetupAttachment(Root);
+		M->SetStaticMesh(Cyl);
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCastShadow(false);
+		M->SetMaterial(0, ChipMats[FMath::Clamp(MatIdx, 0, ChipMats.Num() - 1)]);
+		M->SetRelativeLocation(FVector(Base.X + OffX, Base.Y + OffY, FeltZ + H * 0.5f));
+		M->SetRelativeScale3D(FVector(0.036f, 0.036f, H / 100.f));
+		M->RegisterComponent();
+		M->SetComponentTickEnabled(false);
+		ChipMeshes.Add(M);
+	};
+	for (const FBetPlaced& B : Bets) { AddStack(B.Target, B.Amount, 0); }
+	for (const FNpcBet& NB : NpcBets)
+	{
+		if (NB.bPlaced) { AddStack(NB.Target, NB.Amount, NB.Guest); }
+	}
 }
 
 void ACasinoRoulette::StartSpin()
@@ -330,6 +444,7 @@ void ACasinoRoulette::Resolve()
 		C->SetChips(C->GetChips() + Back);
 	}
 	UE_LOG(LogTemp, Log, TEXT("Casino: roulette %d, staked %lld back %lld chips %lld"), Number, Staked, Back, C ? C->GetChips() : 0);
+	RebuildChips(true);   // clear losing stacks, keep winning stacks on the felt during the result phase
 	if (Dealer.IsValid() && Staked > 0 && Back > 0)
 	{
 		Dealer->Gesture(TEXT("Bow"));
@@ -384,6 +499,18 @@ void ACasinoRoulette::Tick(float Dt)
 	switch (Phase)
 	{
 	case EPhase::Betting:
+		{
+			bool bNpcPlaced = false;
+			for (FNpcBet& NB : NpcBets)
+			{
+				if (!NB.bPlaced && PhaseT >= NB.At)
+				{
+					NB.bPlaced = true;
+					bNpcPlaced = true;
+				}
+			}
+			if (bNpcPlaced) { RebuildChips(false); }
+		}
 		if (PhaseT >= BetTime) { StartSpin(); }
 		break;
 	case EPhase::Spinning:
@@ -394,6 +521,8 @@ void ACasinoRoulette::Tick(float Dt)
 		{
 			Phase = EPhase::Betting;
 			PhaseT = 0.f;
+			PlanNpcBets();
+			RebuildChips(false);
 			if (Ui) { Ui->SetResult(FText::GetEmpty(), FLinearColor::White); }
 			RefreshUi(true);
 		}
@@ -503,6 +632,7 @@ void ACasinoRoulette::PlaceChip()
 	C->SetChips(C->GetChips() - Amount);
 	FBetPlaced* Same = Bets.FindByPredicate([this](const FBetPlaced& B) { return B.Target == Target; });
 	if (Same) { Same->Amount += Amount; } else { Bets.Add({ Target, Amount }); }
+	RebuildChips(false);
 	UE_LOG(LogTemp, Log, TEXT("Casino: roulette bet %s %d, chips %lld"), *TargetName(Target), Amount, C->GetChips());
 	Ui->SetResult(FText::GetEmpty(), FLinearColor::White);
 	RefreshUi(true);
@@ -531,5 +661,6 @@ void ACasinoRoulette::ClearBets()
 	for (const FBetPlaced& B : Bets) { Back += B.Amount; }
 	C->SetChips(C->GetChips() + Back);
 	Bets.Reset();
+	RebuildChips(false);
 	RefreshUi(true);
 }

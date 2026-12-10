@@ -53,41 +53,64 @@ public:
 	void Stand();
 	void Space();               // deal / hit
 	void Side(int32 Dir);       // -1 double, +1 stand
+	void Split();               // BackSpace: split a pair once
 	void ChangeBet(int32 Dir);
 
 	UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> Root;
 
 private:
 	enum class EPhase : uint8 { Idle, Dealing, Player, DealerTurn, Done };
+	struct FCardAnim
+	{
+		TWeakObjectPtr<USceneComponent> Card;
+		TWeakObjectPtr<USceneComponent> Label;
+		TWeakObjectPtr<USceneComponent> Badge;
+		TWeakObjectPtr<USceneComponent> Frame;
+		FVector Start = FVector::ZeroVector;
+		FVector Goal = FVector::ZeroVector;
+		FVector BadgeOff = FVector::ZeroVector;
+		float T = 0.f;
+		float Dur = 0.25f;
+	};
 	int32 Draw();
 	void Deal();
 	void Hit();
 	void StandHand();
+	void AdvanceHand();
 	void Finish();
-	void PlaceCard(bool bDealer, int32 Index, int32 Card, bool bFaceDown);
+	void PlaceCard(bool bDealer, int32 HandIdx, int32 Index, int32 Card, bool bFaceDown, bool bAnimate = true);
+	void RebuildPlayerCards();
 	void ClearTable();
 	void Refresh();
-	FVector ChairCardSpot(int32 I) const;
+	FVector ChairCardSpot(int32 HandIdx, int32 I) const;
+	FVector ChairChipSpot(int32 HandIdx) const;
+	bool CanSplitNow() const;
 
 	EPhase Phase = EPhase::Idle;
 	float T = 0.f;
 	TArray<int32> Shoe;
 	int32 ShoePos = 0;
-	TArray<int32> PlayerCards, DealerCards;
-	int32 Bet = 0;
-	bool bDoubled = false;
+	TArray<int32> Hands[2];
+	TArray<int32> DealerCards;
+	int32 HandBet[2] = { 0, 0 };
+	bool bHandDoubled[2] = { false, false };
+	int32 NumHands = 1;
+	int32 ActiveHand = 0;
 	bool bHoleShown = false;
 	int32 BetIdx = 1;
 	int32 Chair = 2;
 	int32 DealStep = 0;
 	bool bSeated = false;
+	TArray<FCardAnim> CardAnims;
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Cards;
 	UPROPERTY(Transient) TArray<TObjectPtr<class UTextRenderComponent>> Labels;   // the rank printed on each card
 	void ShowHole();
-	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Chips;
+	UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Chips[2];
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> FaceMat;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> BackMat;
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ChipMat;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SuitRedMat;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> SuitBlackMat;
 	UPROPERTY(Transient) TObjectPtr<UCasinoBlackjackWidget> Ui;
 	FText ResultLine;
 	FLinearColor ResultColor = FLinearColor::White;

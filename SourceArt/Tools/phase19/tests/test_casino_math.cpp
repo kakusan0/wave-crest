@@ -67,6 +67,9 @@ int main()
 		CHECK(BjSettle(AK, 2, T7, 2) == 3 && BjSettle(AK, 2, AK, 2) == 0 && BjSettle(AA9, 3, AK, 2) == -2);
 		CHECK(BjSettle(T6K, 3, T6K, 3) == -2);      // the player busts first
 		CHECK(BjSettle(T7, 2, T6K, 3) == 2 && BjSettle(T6, 2, T7, 2) == -2 && BjSettle(T7, 2, T7, 2) == 0);
+		// split: equal point values can split, and 21 on a split hand pays 1:1 (not 3:2)
+		CHECK(CanSplit(7, 20) && CanSplit(9, 12) && CanSplit(0, 13) && !CanSplit(0, 12) && !CanSplit(6, 7));
+		CHECK(BjSettle(AK, 2, T7, 2, false) == 2 && BjSettle(AK, 2, AK, 2, false) == -2);
 		// simulate: hit below 12, 12..16 stand against 2..6 else hit, soft 17 or less hit, double 10/11 against 2..9
 		std::mt19937 G(42);
 		std::vector<int> Shoe;

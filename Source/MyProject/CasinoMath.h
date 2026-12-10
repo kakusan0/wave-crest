@@ -134,14 +134,18 @@ namespace CasinoMath
 
 	inline bool IsBlackjack(const int* Cards, int N) { return N == 2 && HandValue(Cards, N).Total == 21; }
 
+	/** two initial cards of equal point value can be split once */
+	inline bool CanSplit(int C0, int C1) { return CardPoints(C0) == CardPoints(C1); }
+
 	/** the dealer draws below 17 and stands on every 17 (soft ones too) */
 	inline bool DealerHits(const int* Cards, int N) { return HandValue(Cards, N).Total < 17; }
 
-	/** the player's result in half bets: +3 blackjack (3:2), +2 win, 0 push, -2 lose (a doubled hand: times two) */
-	inline int BjSettle(const int* P, int PN, const int* D, int DN)
+	/** the player's result in half bets: +3 blackjack (3:2), +2 win, 0 push, -2 lose (a doubled hand: times two).
+	 *  bAllowPlayerBj is false on a split hand (a 21 after splitting pays 1:1). */
+	inline int BjSettle(const int* P, int PN, const int* D, int DN, bool bAllowPlayerBj = true)
 	{
 		const int Pt = HandValue(P, PN).Total, Dt = HandValue(D, DN).Total;
-		const bool PB = IsBlackjack(P, PN), DB = IsBlackjack(D, DN);
+		const bool PB = bAllowPlayerBj && IsBlackjack(P, PN), DB = IsBlackjack(D, DN);
 		if (PB || DB) { return PB && DB ? 0 : (PB ? 3 : -2); }
 		if (Pt > 21) { return -2; }
 		if (Dt > 21 || Pt > Dt) { return 2; }
