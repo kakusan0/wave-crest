@@ -1,13 +1,16 @@
-﻿// Installer stage I-b (2026-12-06): where the AI crew pack lives.
+﻿// Installer stage I-b (2026-12-06) + portable app support (2026-12-10): where the AI crew pack lives.
 // Paths in [CrewAI] / [CrewVoice] (DefaultGame.ini) may use %CREWAI% (the pack folder) and %INSTALLDIR% (the install folder,
 // FPaths::RootDir() in a packaged build). The pack folder is, in order:
 //   1. -CrewAIDir=<dir> on the command line
-//   2. the first line of <Game>/CrewAIDir.txt (the installer writes it when the pack goes somewhere else)
-//   3. editor builds only: [CrewAI] PackDir in DefaultEditor.ini (a developer's own copy; not shipped)
-//   4. <Game>/CrewAI
+//   2. the first line of <Game>/CrewAIDir.txt
+//   3. the first line of %LOCALAPPDATA%/WaveCrest/CrewAIDir.txt (persists across itch.io app updates)
+//   4. %LOCALAPPDATA%/WaveCrest/CrewAI if that directory exists (default target of Install_CrewAI.bat)
+//   5. editor builds only: [CrewAI] PackDir in DefaultEditor.ini (a developer's own copy; not shipped)
+//   6. <Game>/CrewAI
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/PlatformMisc.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
@@ -20,17 +23,36 @@ namespace CrewPaths
 		return FPaths::ConvertRelativePathToFull(FPaths::RootDir());
 	}
 
+	inline FString ReadFirstLine(const FString& FilePath)
+	{
+		FString Text;
+		if (FFileHelper::LoadFileToString(Text, *FilePath))
+		{
+			TArray<FString> Lines;
+			Text.ParseIntoArrayLines(Lines, true);
+			return Lines.Num() > 0 ? Lines[0].TrimStartAndEnd() : FString();
+		}
+		return FString();
+	}
+
 	inline FString PackDir()
 	{
 		FString Dir;
 		if (!FParse::Value(FCommandLine::Get(), TEXT("-CrewAIDir="), Dir) || Dir.IsEmpty())
 		{
-			FString Text;
-			if (FFileHelper::LoadFileToString(Text, *(GameDir() / TEXT("CrewAIDir.txt"))))
+			Dir = ReadFirstLine(GameDir() / TEXT("CrewAIDir.txt"));
+		}
+		const FString LocalApp = FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
+		if (Dir.IsEmpty() && !LocalApp.IsEmpty())
+		{
+			Dir = ReadFirstLine(LocalApp / TEXT("WaveCrest/CrewAIDir.txt"));
+		}
+		if (Dir.IsEmpty() && !LocalApp.IsEmpty())
+		{
+			const FString UserPack = LocalApp / TEXT("WaveCrest/CrewAI");
+			if (FPaths::DirectoryExists(UserPack))
 			{
-				TArray<FString> Lines;
-				Text.ParseIntoArrayLines(Lines, true);
-				Dir = Lines.Num() > 0 ? Lines[0].TrimStartAndEnd() : FString();
+				Dir = UserPack;
 			}
 		}
 #if WITH_EDITOR
@@ -66,6 +88,6 @@ namespace CrewPaths
 
 	inline const TCHAR* NoPackText()
 	{
-		return TEXT("AI 乗員パックなし（インストーラで追加できます）");
+		return TEXT("AI 乗員パックなし（同梱の Install_CrewAI.bat で追加できます）");
 	}
 }

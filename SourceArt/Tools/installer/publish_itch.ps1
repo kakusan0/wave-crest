@@ -1,4 +1,4 @@
-# Upload WAVE CREST builds to itch.io with butler.
+﻿# Upload WAVE CREST builds to itch.io with butler.
 #   powershell -File SourceArt/Tools/installer/publish_itch.ps1 -Target <user>/wave-crest [-Channel portable|installer|all] [-DryRun]
 # Default channel: windows (portable Packaged/Windows folder with .itch.toml; supports automatic delta updates in the itch.io app).
 # Standalone installer (WAVE_CREST_Setup_<ver>.exe) is distributed via GitHub Releases (publish_release.ps1).
@@ -39,7 +39,12 @@ if ($Channel -eq "all" -or $Channel -eq "portable") {
 	$pkg = "$Root\Packaged\Windows"
 	if (-not (Test-Path "$pkg\WaveCrest.exe")) { throw "no portable build at $pkg (build_installer.ps1 -Package)" }
 
-	# Write .itch.toml so the itch.io desktop app launches WaveCrest.exe directly and exposes the manual
+	# Copy manual and portable AI crew pack installer into Packaged/Windows
+	Copy-Item "$Root\Docs\WAVE_CREST_取扱説明書.md" "$pkg\取扱説明書.md" -Force
+	Copy-Item "$PSScriptRoot\Install_CrewAI.bat" "$pkg\Install_CrewAI.bat" -Force
+	Copy-Item "$PSScriptRoot\install_crew_pack.ps1" "$pkg\install_crew_pack.ps1" -Force
+
+	# Write .itch.toml so the itch.io desktop app launches WaveCrest.exe directly
 	$manifest = @"
 [[actions]]
 name = "play"

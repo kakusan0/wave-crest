@@ -19,8 +19,10 @@ if ($Package) {
 }
 if (-not (Test-Path "$Pkg\WaveCrest.exe")) { throw "no Packaged\Windows\WaveCrest.exe (run with -Package)" }
 
-# the manual next to the game is the repository's copy
+# the manual and portable AI crew pack installer next to the game
 Copy-Item "$Root\Docs\WAVE_CREST_取扱説明書.md" "$Pkg\取扱説明書.md" -Force
+Copy-Item "$PSScriptRoot\Install_CrewAI.bat" "$Pkg\Install_CrewAI.bat" -Force
+Copy-Item "$PSScriptRoot\install_crew_pack.ps1" "$Pkg\install_crew_pack.ps1" -Force
 
 $ver = (Select-String -Path "$Root\Config\DefaultGame.ini" -Pattern '^ProjectVersion=(.+)$').Matches[0].Groups[1].Value.Trim()
 $extra = @()
