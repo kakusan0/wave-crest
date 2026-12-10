@@ -108,6 +108,46 @@ namespace CasinoMath
 		return S / 37.0;
 	}
 
+	// ------------------------------------------------------------------ blackjack (6 decks, dealer stands on all 17s, blackjack pays 3:2,
+	// double on the first two cards, no split or insurance). Cards 0..51: rank = c % 13 (0 = A, 9 = 10, 10..12 = J Q K), suit = c / 13
+	constexpr int BjDecks = 6;
+
+	inline int CardPoints(int C)
+	{
+		const int R = C % 13;
+		return R == 0 ? 11 : (R >= 9 ? 10 : R + 1);
+	}
+
+	struct FBjValue { int Total = 0; bool bSoft = false; };
+
+	inline FBjValue HandValue(const int* Cards, int N)
+	{
+		int T = 0, Aces = 0;
+		for (int I = 0; I < N; ++I)
+		{
+			T += CardPoints(Cards[I]);
+			Aces += Cards[I] % 13 == 0;
+		}
+		while (T > 21 && Aces > 0) { T -= 10; --Aces; }
+		return { T, Aces > 0 };
+	}
+
+	inline bool IsBlackjack(const int* Cards, int N) { return N == 2 && HandValue(Cards, N).Total == 21; }
+
+	/** the dealer draws below 17 and stands on every 17 (soft ones too) */
+	inline bool DealerHits(const int* Cards, int N) { return HandValue(Cards, N).Total < 17; }
+
+	/** the player's result in half bets: +3 blackjack (3:2), +2 win, 0 push, -2 lose (a doubled hand: times two) */
+	inline int BjSettle(const int* P, int PN, const int* D, int DN)
+	{
+		const int Pt = HandValue(P, PN).Total, Dt = HandValue(D, DN).Total;
+		const bool PB = IsBlackjack(P, PN), DB = IsBlackjack(D, DN);
+		if (PB || DB) { return PB && DB ? 0 : (PB ? 3 : -2); }
+		if (Pt > 21) { return -2; }
+		if (Dt > 21 || Pt > Dt) { return 2; }
+		return Pt == Dt ? 0 : -2;
+	}
+
 	// ------------------------------------------------------------------ chips
 	constexpr int StartChips = 1000;
 	constexpr int RefillChips = 500;

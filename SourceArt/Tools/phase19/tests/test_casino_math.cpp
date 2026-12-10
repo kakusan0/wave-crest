@@ -3,6 +3,9 @@
 #include "CasinoMath.h"
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
+#include <random>
+#include <vector>
 
 using namespace CasinoMath;
 static int Fails = 0;
@@ -51,6 +54,62 @@ int main()
 		CHECK(RoulettePay(ERouletteBet::Dozen2, 0, 13) == 2 && RoulettePay(ERouletteBet::Dozen2, 0, 25) == -1);
 		CHECK(RoulettePay(ERouletteBet::Column1, 0, 34) == 2 && RoulettePay(ERouletteBet::Column3, 0, 36) == 2);
 		CHECK(RoulettePay(ERouletteBet::High, 0, 19) == 1 && RoulettePay(ERouletteBet::Low, 0, 19) == -1);
+	}
+
+	// blackjack: hand values, soft aces, settlement, and a simple strategy keeps close to even
+	{
+		const int AK[2] = { 0, 12 }, A7[2] = { 0, 6 }, AA9[3] = { 0, 13, 8 }, T6[2] = { 9, 5 }, T6K[3] = { 9, 5, 12 }, T7[2] = { 22, 6 };
+		CHECK(HandValue(AK, 2).Total == 21 && IsBlackjack(AK, 2));
+		CHECK(HandValue(A7, 2).Total == 18 && HandValue(A7, 2).bSoft);
+		CHECK(HandValue(AA9, 3).Total == 21 && !IsBlackjack(AA9, 3));
+		CHECK(HandValue(T6K, 3).Total == 26);
+		CHECK(DealerHits(T6, 2) && !DealerHits(T7, 2) && !DealerHits(A7, 2));
+		CHECK(BjSettle(AK, 2, T7, 2) == 3 && BjSettle(AK, 2, AK, 2) == 0 && BjSettle(AA9, 3, AK, 2) == -2);
+		CHECK(BjSettle(T6K, 3, T6K, 3) == -2);      // the player busts first
+		CHECK(BjSettle(T7, 2, T6K, 3) == 2 && BjSettle(T6, 2, T7, 2) == -2 && BjSettle(T7, 2, T7, 2) == 0);
+		// simulate: hit below 12, 12..16 stand against 2..6 else hit, soft 17 or less hit, double 10/11 against 2..9
+		std::mt19937 G(42);
+		std::vector<int> Shoe;
+		size_t Pos = 0;
+		double Net = 0.0;
+		const int Hands = 400000;
+		for (int H = 0; H < Hands; ++H)
+		{
+			if (Pos + 20 > Shoe.size())
+			{
+				Shoe.clear();
+				for (int D = 0; D < BjDecks * 52; ++D) { Shoe.push_back(D % 52); }
+				std::shuffle(Shoe.begin(), Shoe.end(), G);
+				Pos = 0;
+			}
+			int P[12], D[12], PN = 0, DN = 0;
+			P[PN++] = Shoe[Pos++]; D[DN++] = Shoe[Pos++]; P[PN++] = Shoe[Pos++]; D[DN++] = Shoe[Pos++];
+			const int Up = CardPoints(D[0]);
+			int Mul = 1;
+			if (!IsBlackjack(P, PN) && !IsBlackjack(D, DN))
+			{
+				const FBjValue V0 = HandValue(P, PN);
+				if (!V0.bSoft && (V0.Total == 10 || V0.Total == 11) && Up <= 9) { Mul = 2; P[PN++] = Shoe[Pos++]; }
+				else
+				{
+					for (;;)
+					{
+						const FBjValue V = HandValue(P, PN);
+						const bool Hit = V.bSoft ? V.Total <= 17 : (V.Total < 12 || (V.Total <= 16 && Up >= 7));
+						if (!Hit || V.Total >= 21) { break; }
+						P[PN++] = Shoe[Pos++];
+					}
+				}
+				if (HandValue(P, PN).Total <= 21)
+				{
+					while (DealerHits(D, DN)) { D[DN++] = Shoe[Pos++]; }
+				}
+			}
+			Net += 0.5 * Mul * BjSettle(P, PN, D, DN);
+		}
+		const double Rtp = 1.0 + Net / Hands;
+		std::printf("blackjack RTP (simple strategy) = %.4f\n", Rtp);
+		CHECK(Rtp > 0.97 && Rtp < 1.0);
 	}
 
 	// refill: +500, capped at 5,000, never takes chips away

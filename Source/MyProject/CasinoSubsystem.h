@@ -44,6 +44,8 @@ public:
 	void SetSeed(int32 Seed) { Rng.Initialize(Seed); }
 	/** the roulette's next number, 0..36 (Phase 19d) */
 	int32 RollRoulette() { return Rng.RandRange(0, 36); }
+	/** the casino's random numbers (the blackjack shoe) */
+	int32 RandRange(int32 A, int32 B) { return Rng.RandRange(A, B); }
 	const UCasinoSaveGame* Stats() const { return Save; }
 
 private:
