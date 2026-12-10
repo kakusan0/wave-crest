@@ -178,6 +178,66 @@ int main()
 		CHECK(RtpT > 0.840 && RtpT < 0.875);
 	}
 
+	// caribbean stud poker: 5-card hand ranking, dealer qualification, payouts, NPC strategy and RTP
+	{
+		// cards: rank 0=A, 1=2..12=K; suit = c/13 (0..3)
+		auto C = [](int Suit, int Rank) { return Suit * 13 + Rank; };
+		const int Royal[5] = { C(0, 0), C(0, 12), C(0, 11), C(0, 10), C(0, 9) };
+		const int StFl[5] = { C(1, 8), C(1, 7), C(1, 6), C(1, 5), C(1, 4) };
+		const int WheelSF[5] = { C(2, 0), C(2, 1), C(2, 2), C(2, 3), C(2, 4) };
+		const int Quads[5] = { C(0, 6), C(1, 6), C(2, 6), C(3, 6), C(0, 12) };
+		const int FullH[5] = { C(0, 9), C(1, 9), C(2, 9), C(0, 3), C(1, 3) };
+		const int Fl[5] = { C(3, 0), C(3, 10), C(3, 7), C(3, 4), C(3, 1) };
+		const int Str[5] = { C(0, 5), C(1, 4), C(2, 3), C(3, 2), C(0, 1) };
+		const int Trips[5] = { C(0, 7), C(1, 7), C(2, 7), C(0, 12), C(1, 2) };
+		const int TwoP[5] = { C(0, 11), C(1, 11), C(2, 4), C(3, 4), C(0, 0) };
+		const int PairA[5] = { C(0, 0), C(1, 0), C(2, 5), C(3, 3), C(0, 1) };
+		const int Pair2[5] = { C(0, 1), C(1, 1), C(2, 12), C(3, 10), C(0, 8) };
+		const int AKHi[5] = { C(0, 0), C(1, 12), C(2, 7), C(3, 4), C(0, 1) };
+		const int AQHi[5] = { C(0, 0), C(1, 11), C(2, 7), C(3, 4), C(0, 1) };
+		CHECK(EvaluateStud(Royal).Hand == EStudHand::RoyalFlush);
+		CHECK(EvaluateStud(StFl).Hand == EStudHand::StraightFlush);
+		CHECK(EvaluateStud(WheelSF).Hand == EStudHand::StraightFlush);
+		CHECK(EvaluateStud(StFl).Score > EvaluateStud(WheelSF).Score);
+		CHECK(EvaluateStud(Quads).Hand == EStudHand::FourOfAKind);
+		CHECK(EvaluateStud(FullH).Hand == EStudHand::FullHouse);
+		CHECK(EvaluateStud(Fl).Hand == EStudHand::Flush);
+		CHECK(EvaluateStud(Str).Hand == EStudHand::Straight);
+		CHECK(EvaluateStud(Trips).Hand == EStudHand::ThreeOfAKind);
+		CHECK(EvaluateStud(TwoP).Hand == EStudHand::TwoPair);
+		CHECK(EvaluateStud(PairA).Hand == EStudHand::OnePair && EvaluateStud(PairA).Score > EvaluateStud(Pair2).Score);
+		CHECK(EvaluateStud(AKHi).Hand == EStudHand::HighCard);
+		// qualification
+		CHECK(StudDealerQualifies(AKHi) && StudDealerQualifies(Pair2) && !StudDealerQualifies(AQHi));
+		// payouts (Ante = 10, Raise = 20, total staked = 30)
+		CHECK(StudReturn(PairA, AKHi, 10, false) == 0);                      // fold
+		CHECK(StudReturn(PairA, AQHi, 10, true) == 40);                      // dealer does not qualify: ante 20 + raise 20
+		CHECK(StudReturn(PairA, AKHi, 10, true) == 60);                      // pair beats AK: ante 20 + raise 40
+		CHECK(StudReturn(FullH, PairA, 10, true) == 180);                    // full house (7:1): ante 20 + raise 20*8
+		CHECK(StudReturn(Royal, PairA, 10, true) == 2040);                   // royal (100:1): ante 20 + raise 20*101
+		CHECK(StudReturn(Pair2, PairA, 10, true) == 0);                      // player loses
+		CHECK(StudReturn(AKHi, AKHi, 10, true) == 30);                       // exact tie: push
+		// NPC decisions
+		CHECK(StudNpcRaises(Pair2, C(0, 12), 0) && !StudNpcRaises(Pair2, C(0, 12), 1));
+		CHECK(StudNpcRaises(AKHi, C(3, 7), 0) && !StudNpcRaises(AKHi, C(3, 9), 0));
+		CHECK(StudNpcRaises(AQHi, C(3, 9), 2) && !StudNpcRaises(AQHi, C(3, 9), 0));
+		// 200,000-hand simulation with basic strategy: Caribbean Stud RTP is ~94.7% of Ante (~97.4% of total wagered)
+		std::mt19937 G(1907);
+		int Deck[52];
+		for (int I = 0; I < 52; ++I) { Deck[I] = I; }
+		double Staked = 0.0, Returned = 0.0;
+		for (int H = 0; H < 200000; ++H)
+		{
+			for (int I = 0; I < 10; ++I) { std::swap(Deck[I], Deck[I + int(G() % (52 - I))]); }
+			const bool bR = StudNpcRaises(Deck, Deck[5], 0);
+			Staked += bR ? 30.0 : 10.0;
+			Returned += double(StudReturn(Deck, Deck + 5, 10, bR));
+		}
+		const double Rtp = Returned / Staked;
+		std::printf("stud poker RTP (total wagered) = %.4f\n", Rtp);
+		CHECK(Rtp > 0.955 && Rtp < 0.985);
+	}
+
 	// refill: +500, capped at 5,000, never takes chips away
 	CHECK(Refill(0) == 500);
 	CHECK(Refill(4800) == 5000);

@@ -218,6 +218,162 @@ namespace CasinoMath
 		return Bet == EBaccaratBet::Banker ? Stake + (Stake * 19) / 20 : 0;
 	}
 
+	// ------------------------------------------------------------------ caribbean stud poker (5-card vs dealer)
+	enum class EStudHand : int
+	{
+		HighCard, OnePair, TwoPair, ThreeOfAKind, Straight, Flush, FullHouse, FourOfAKind, StraightFlush, RoyalFlush
+	};
+
+	struct FStudEval
+	{
+		EStudHand Hand = EStudHand::HighCard;
+		uint32_t Score = 0;   // comparable across any two 5-card hands
+	};
+
+	/** poker rank strength: 2..K -> 2..13, A -> 14 */
+	inline int StudRank(int C)
+	{
+		const int R = C % 13;
+		return R == 0 ? 14 : R + 1;
+	}
+
+	inline FStudEval EvaluateStud(const int Cards[5])
+	{
+		int Counts[15] = {};
+		int Suit0 = (Cards[0] / 13) % 4;
+		bool bFlush = true;
+		for (int I = 0; I < 5; ++I)
+		{
+			++Counts[StudRank(Cards[I])];
+			if (((Cards[I] / 13) % 4) != Suit0) { bFlush = false; }
+		}
+		// group ranks sorted by (count desc, rank desc)
+		int GroupR[5] = {}, GroupC[5] = {}, NumG = 0;
+		for (int Cnt = 4; Cnt >= 1; --Cnt)
+		{
+			for (int R = 14; R >= 2; --R)
+			{
+				if (Counts[R] == Cnt)
+				{
+					GroupR[NumG] = R;
+					GroupC[NumG] = Cnt;
+					++NumG;
+				}
+			}
+		}
+		bool bStraight = false;
+		int StraightHigh = 0;
+		if (NumG == 5)
+		{
+			if (GroupR[0] - GroupR[4] == 4)
+			{
+				bStraight = true;
+				StraightHigh = GroupR[0];
+			}
+			else if (GroupR[0] == 14 && GroupR[1] == 5 && GroupR[4] == 2)
+			{
+				// wheel straight A-2-3-4-5
+				bStraight = true;
+				StraightHigh = 5;
+			}
+		}
+		EStudHand Hand = EStudHand::HighCard;
+		if (bStraight && bFlush) { Hand = StraightHigh == 14 ? EStudHand::RoyalFlush : EStudHand::StraightFlush; }
+		else if (GroupC[0] == 4) { Hand = EStudHand::FourOfAKind; }
+		else if (GroupC[0] == 3 && GroupC[1] == 2) { Hand = EStudHand::FullHouse; }
+		else if (bFlush) { Hand = EStudHand::Flush; }
+		else if (bStraight) { Hand = EStudHand::Straight; }
+		else if (GroupC[0] == 3) { Hand = EStudHand::ThreeOfAKind; }
+		else if (GroupC[0] == 2 && GroupC[1] == 2) { Hand = EStudHand::TwoPair; }
+		else if (GroupC[0] == 2) { Hand = EStudHand::OnePair; }
+
+		uint32_t Score = uint32_t(Hand) << 20;
+		if (bStraight)
+		{
+			Score |= uint32_t(StraightHigh) << 16;
+		}
+		else
+		{
+			int Shift = 16;
+			for (int G = 0; G < NumG && Shift >= 0; ++G)
+			{
+				for (int K = 0; K < GroupC[G] && Shift >= 0; ++K)
+				{
+					Score |= uint32_t(GroupR[G]) << Shift;
+					Shift -= 4;
+				}
+			}
+		}
+		return { Hand, Score };
+	}
+
+	/** dealer qualifies with A-K high or better */
+	inline bool StudDealerQualifies(const int Cards[5])
+	{
+		const FStudEval E = EvaluateStud(Cards);
+		if (E.Hand >= EStudHand::OnePair) { return true; }
+		const int R0 = int((E.Score >> 16) & 0xF);
+		const int R1 = int((E.Score >> 12) & 0xF);
+		return R0 == 14 && R1 == 13;
+	}
+
+	/** raise profit multiplier (on top of stake) when player beats a qualifying dealer */
+	inline int StudRaisePay(EStudHand H)
+	{
+		static const int Pay[10] = { 1, 1, 2, 3, 4, 5, 7, 20, 50, 100 };
+		return Pay[int(H)];
+	}
+
+	/** total chips returned (including Ante + Raise; Raise = 2 * Ante when bRaised) */
+	inline int64_t StudReturn(const int P[5], const int D[5], int64_t Ante, bool bRaised)
+	{
+		if (!bRaised) { return 0; }
+		const int64_t Raise = Ante * 2;
+		if (!StudDealerQualifies(D))
+		{
+			return Ante * 2 + Raise;   // ante pays 1:1, raise pushes
+		}
+		const FStudEval PE = EvaluateStud(P);
+		const FStudEval DE = EvaluateStud(D);
+		if (PE.Score > DE.Score)
+		{
+			return Ante * 2 + Raise * (1 + StudRaisePay(PE.Hand));
+		}
+		if (PE.Score == DE.Score)
+		{
+			return Ante + Raise;       // push
+		}
+		return 0;
+	}
+
+	/** NPC raise/fold decision: Personality 0 = basic strategy, 1 = cautious, 2 = bold */
+	inline bool StudNpcRaises(const int Cards[5], int DealerUpCard, int Personality)
+	{
+		const FStudEval E = EvaluateStud(Cards);
+		if (Personality == 1)
+		{
+			// cautious: folds weak pairs (2..5) and all high cards
+			if (E.Hand >= EStudHand::TwoPair) { return true; }
+			if (E.Hand == EStudHand::OnePair) { return int((E.Score >> 16) & 0xF) >= 6; }
+			return false;
+		}
+		if (E.Hand >= EStudHand::OnePair) { return true; }
+		const int R0 = int((E.Score >> 16) & 0xF);
+		const int R1 = int((E.Score >> 12) & 0xF);
+		if (Personality == 2)
+		{
+			return R0 == 14 && R1 >= 12;   // bold: raises A-Q high or better
+		}
+		// basic strategy: A-K high raises when matching dealer's up card or holding A-K-Q
+		if (R0 == 14 && R1 == 13)
+		{
+			const int Up = StudRank(DealerUpCard);
+			for (int I = 0; I < 5; ++I) { if (StudRank(Cards[I]) == Up) { return true; } }
+			return int((E.Score >> 8) & 0xF) >= 12;
+		}
+		return false;
+	}
+
 	// ------------------------------------------------------------------ chips
 	constexpr int StartChips = 1000;
 	constexpr int RefillChips = 500;
