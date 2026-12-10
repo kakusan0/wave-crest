@@ -13,6 +13,7 @@ class UInteriorKitData;
 class UInputAction;
 class UInputMappingContext;
 class UTextBlock;
+class UCasinoSlotWidget;
 
 /** One room of the ship's interior deck, in the ship's local space (cm). Origin = the room's corner (see ARoomBuilder). */
 USTRUCT(BlueprintType)
@@ -73,6 +74,11 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Walk") void ToggleWalk();
 	void UseNearestLink(AShipWalker* Walker);
+
+	/** Phase 19b: seated at a slot machine (E sits at the nearest of the 48 stools, E again stands up) */
+	bool IsSeated() const { return Seat != INDEX_NONE; }
+	void SlotSpin();
+	void SlotBet(int32 Dir);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FName AttachTo = TEXT("ShipBody");
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") TSoftObjectPtr<UInteriorKitData> Kit;
@@ -139,4 +145,23 @@ private:
 	FTransform PrevShipXf = FTransform::Identity;
 	bool bHasPrevShipXf = false;
 	bool bWasFalling = false;
+
+	// ---- slot machines (Phase 19b)
+	void BuildSlotSeats();
+	int32 NearestSeat(const FVector& Local) const;
+	void SitAt(int32 Index);
+	void StandUp();
+	void UpdateSlot(float Dt);
+	TArray<FVector> SlotSeats;      // ship-local stand point in front of each machine
+	TArray<float> SlotSeatYaw;      // facing the machine
+	bool bSeatsBuilt = false;
+	int32 Seat = INDEX_NONE;
+	int32 BetIdx = 0;
+	float SpinT = -1.f;
+	float ReelPos[3] = { 0.f, 0.f, 0.f };
+	int32 SpinStops[3] = { 0, 0, 0 };
+	int32 SpinBet = 0;
+	int32 SpinWin = 0;
+	int64 ChipsShown = 0;
+	UPROPERTY(Transient) TObjectPtr<UCasinoSlotWidget> SlotUi;
 };

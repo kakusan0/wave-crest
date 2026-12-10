@@ -45,6 +45,9 @@ private:
 	void RunOn(const FInputActionValue& V);
 	void RunOff(const FInputActionValue& V);
 	void Use(const FInputActionValue& V);
+	void JumpOrSpin(const FInputActionValue& V);
+	void BetUp(const FInputActionValue& V);
+	void BetDown(const FInputActionValue& V);
 	void BuildInput();
 
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
@@ -52,4 +55,6 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> RunAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> UseAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> BetUpAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> BetDownAction;
 };

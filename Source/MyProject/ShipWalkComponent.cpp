@@ -5,6 +5,10 @@
 #include "ShipAutopilotComponent.h"
 #include "ShipWaveMotionComponent.h"
 #include "ShipHarbourComponent.h"
+#include "CasinoMath.h"
+#include "CasinoSlotWidget.h"
+#include "CasinoSubsystem.h"
+#include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
 #include "InteriorTypes.h"
 #include "Blueprint/WidgetTree.h"
@@ -502,6 +506,7 @@ void UShipWalkComponent::ToggleWalk()
 		}
 		if (Walker)
 		{
+			StandUp();
 			Walker->Destroy();
 			Walker = nullptr;
 		}
@@ -601,13 +606,28 @@ void UShipWalkComponent::UseNearestLink(AShipWalker* W)
 	{
 		return;
 	}
+	if (IsSeated())
+	{
+		StandUp();
+		return;
+	}
+	const FVector WLocal = BodyXf().InverseTransformPosition(W->GetActorLocation());
+	if (const int32 S = NearestSeat(WLocal); S != INDEX_NONE)
+	{
+		SitAt(S);
+		return;
+	}
 	bool bAtA = false;
-	const int32 L = NearestLinkEnd(BodyXf().InverseTransformPosition(W->GetActorLocation()), bAtA);
+	const int32 L = NearestLinkEnd(WLocal, bAtA);
 	if (L == INDEX_NONE)
 	{
 		return;
 	}
 	const FShipWalkLink& K = Links[L];
+	if (IsSeated())
+	{
+		return;
+	}
 	// the rooms at the far end must stand (with collision) before the passenger arrives: streaming builds only two a tick,
 	// and the passenger fell through the unbuilt casino floor to the lifeboat deck below
 	WalkerLocal = bAtA ? K.B : K.A;
@@ -689,9 +709,19 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	{
 		PlaceWalker(Walker, SpawnPoint, SpawnYaw);
 	}
+	UpdateSlot(DeltaTime);
 	bool bAtA = false;
 	const int32 L = NearestLinkEnd(WalkerLocal, bAtA);
 	FText Line = L == INDEX_NONE ? FText::GetEmpty() : (bAtA ? Links[L].ToB : Links[L].ToA);
+	if (IsSeated())
+	{
+		Line = FText::GetEmpty();
+	}
+	else if (NearestSeat(WalkerLocal) != INDEX_NONE)
+	{
+		Line = FText::FromString(FString::Printf(TEXT("E：スロットに座る（1 回 %d〜%d チップ）"), CasinoMath::BetSteps[0],
+			CasinoMath::BetSteps[CasinoMath::NumBetSteps - 1]));
+	}
 	if (NoticeTimer > 0.f)
 	{
 		NoticeTimer -= DeltaTime;
@@ -713,9 +743,16 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		FpsFrames = 0;
 		bFpsDue = bShowFps;
 	}
+	static bool bWasSeated = false;
+	if (bWasSeated != IsSeated())
+	{
+		bWasSeated = IsSeated();
+		bHintSet = false;
+	}
 	if (Hint && (NewPrompt != Prompt || !bHintSet || bFpsDue))
 	{
-		FString Help = TEXT("徒歩モード　WASD：歩く　Shift：走る　マウス：見回す　スペース：ジャンプ　E：ドア　V：操船に戻る");
+		FString Help = IsSeated() ? TEXT("スロットの席　V：操船に戻る")
+			: TEXT("徒歩モード　WASD：歩く　Shift：走る　マウス：見回す　スペース：ジャンプ　E：ドア　V：操船に戻る");
 		if (bShowFps)
 		{
 			Help += FString::Printf(TEXT("　｜ %.0f fps"), WalkFps);
@@ -725,4 +762,208 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 	Prompt = NewPrompt;
 	LastTickMs = float((FPlatformTime::Seconds() - T0) * 1000.0);
+}
+
+// ---------------------------------------------------------------------------------------------- slot machines (Phase 19b)
+
+void UShipWalkComponent::BuildSlotSeats()
+{
+	bSeatsBuilt = true;
+	SlotSeats.Reset();
+	SlotSeatYaw.Reset();
+	for (const FShipRoomSpec& R : Rooms)
+	{
+		const URoomTypeData* T = R.Type.LoadSynchronous();
+		if (!T || !R.Type.ToString().Contains(TEXT("ShipCasino")))
+		{
+			continue;
+		}
+		const FTransform RoomXf(FRotator(0.f, R.Yaw, 0.f), R.Origin);
+		for (const FRoomFixedFurniture& F : T->Fixed)
+		{
+			if (!F.Mesh || !F.Mesh->GetName().Contains(TEXT("SlotBank")))
+			{
+				continue;
+			}
+			// SM_Casino_SlotBank: three machines at mesh x -80, 0, +80 cm, screens and stools toward mesh +Y
+			const FTransform PieceXf = FTransform(FRotator(0.f, F.Yaw, 0.f), FVector(F.Location.X, F.Location.Y, 0.f)) * RoomXf;
+			for (const float X : { -80.f, 0.f, 80.f })
+			{
+				FVector P = PieceXf.TransformPosition(FVector(X, 100.f, 0.f));
+				P.Z = R.Origin.Z + 100.f;
+				SlotSeats.Add(P);
+				SlotSeatYaw.Add(FRotator::NormalizeAxis(F.Yaw + R.Yaw - 90.f));
+			}
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("Casino: %d slot seats"), SlotSeats.Num());
+}
+
+int32 UShipWalkComponent::NearestSeat(const FVector& Local) const
+{
+	int32 Best = INDEX_NONE;
+	float BestD = 70.f;
+	for (int32 I = 0; I < SlotSeats.Num(); ++I)
+	{
+		const float D = FVector::Dist2D(Local, SlotSeats[I]);
+		if (D < BestD && FMath::Abs(Local.Z - SlotSeats[I].Z) < 150.f)
+		{
+			BestD = D;
+			Best = I;
+		}
+	}
+	return Best;
+}
+
+void UShipWalkComponent::SitAt(int32 Index)
+{
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
+	if (!Walker || !PC || !Casino || !SlotSeats.IsValidIndex(Index))
+	{
+		return;
+	}
+	Seat = Index;
+	SpinT = -1.f;
+	PlaceWalker(Walker, SlotSeats[Index], SlotSeatYaw[Index]);
+	if (AController* C = Walker->GetController())
+	{
+		C->SetControlRotation(C->GetControlRotation() + FRotator(-4.f, 0.f, 0.f));   // eyes on the reels
+	}
+	if (Walker->Camera)
+	{
+		Walker->Camera->SetRelativeLocation(FVector(0.f, 0.f, 30.f));   // seated: eyes ~1.2 m, level with the reel screen
+	}
+	if (!SlotUi)
+	{
+		SlotUi = CreateWidget<UCasinoSlotWidget>(PC, UCasinoSlotWidget::StaticClass());
+	}
+	if (SlotUi && !SlotUi->IsInViewport())
+	{
+		SlotUi->AddToViewport(60);
+	}
+	ChipsShown = Casino->GetChips();
+	for (int32 R = 0; R < 3; ++R)
+	{
+		ReelPos[R] = float(FMath::RandRange(0, CasinoMath::StopsPerReel - 1));
+		SlotUi->SetReel(R, int32(ReelPos[R]), false);
+	}
+	SlotUi->SetInfo(CasinoMath::BetSteps[BetIdx], ChipsShown);
+	SlotUi->SetResult(FText::FromString(TEXT("スペースで回す")), FLinearColor(0.9f, 0.9f, 0.9f));
+	UE_LOG(LogTemp, Log, TEXT("Casino: sit at slot %d, chips %lld"), Index, ChipsShown);
+}
+
+void UShipWalkComponent::StandUp()
+{
+	if (Seat == INDEX_NONE)
+	{
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("Casino: stand up from slot %d"), Seat);
+	Seat = INDEX_NONE;
+	if (Walker && Walker->Camera)
+	{
+		Walker->Camera->SetRelativeLocation(FVector(0.f, 0.f, 70.f));
+	}
+	SpinT = -1.f;   // the spin was already paid when it started (UCasinoSubsystem::SpinSlot)
+	if (SlotUi)
+	{
+		SlotUi->RemoveFromParent();
+	}
+}
+
+void UShipWalkComponent::SlotSpin()
+{
+	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
+	if (!IsSeated() || SpinT >= 0.f || !Casino || !SlotUi)
+	{
+		return;
+	}
+	const FSlotSpin S = Casino->SpinSlot(CasinoMath::BetSteps[BetIdx]);
+	if (!S.bOk)
+	{
+		SlotUi->SetResult(FText::FromString(TEXT("チップが足りません（出港と寄港地で 500 補充）")), FLinearColor(1.f, 0.45f, 0.35f));
+		return;
+	}
+	SpinT = 0.f;
+	SpinBet = S.Bet;
+	SpinWin = S.Win;
+	for (int32 R = 0; R < 3; ++R)
+	{
+		SpinStops[R] = S.Stops[R];
+	}
+	ChipsShown -= S.Bet;
+	SlotUi->SetInfo(SpinBet, ChipsShown);
+	SlotUi->SetResult(FText::GetEmpty(), FLinearColor::White);
+}
+
+void UShipWalkComponent::SlotBet(int32 Dir)
+{
+	if (!IsSeated() || SpinT >= 0.f || !SlotUi)
+	{
+		return;
+	}
+	BetIdx = FMath::Clamp(BetIdx + Dir, 0, CasinoMath::NumBetSteps - 1);
+	SlotUi->SetInfo(CasinoMath::BetSteps[BetIdx], ChipsShown);
+}
+
+void UShipWalkComponent::UpdateSlot(float Dt)
+{
+	if (!bSeatsBuilt)
+	{
+		BuildSlotSeats();
+	}
+	if (!IsSeated() || !Walker)
+	{
+		return;
+	}
+	// stay on the stool (the walker still rides the ship; only the input is taken away)
+	const FVector Want = BodyXf().TransformPosition(SlotSeats[Seat]);
+	if (FVector::Dist2D(Walker->GetActorLocation(), Want) > 25.f)
+	{
+		Walker->SetActorLocation(FVector(Want.X, Want.Y, Walker->GetActorLocation().Z));
+	}
+	if (SpinT < 0.f || !SlotUi)
+	{
+		return;
+	}
+	SpinT += Dt;
+	bool bAllStopped = true;
+	for (int32 R = 0; R < 3; ++R)
+	{
+		const float StopAt = 0.9f + 0.45f * R;
+		if (SpinT < StopAt)
+		{
+			ReelPos[R] += Dt * 16.f;
+			SlotUi->SetReel(R, int32(ReelPos[R]), true);
+			bAllStopped = false;
+		}
+		else
+		{
+			ReelPos[R] = float(SpinStops[R]);
+			SlotUi->SetReel(R, SpinStops[R], false);
+		}
+	}
+	if (bAllStopped && SpinT >= 2.0f)
+	{
+		SpinT = -1.f;
+		if (UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this))
+		{
+			ChipsShown = Casino->GetChips();
+		}
+		SlotUi->SetInfo(CasinoMath::BetSteps[BetIdx], ChipsShown);
+		if (SpinWin > 0)
+		{
+			const int32 Sym = CasinoMath::StripSymbol(SpinStops[0]);
+			const bool bTriple = Sym == CasinoMath::StripSymbol(SpinStops[1]) && Sym == CasinoMath::StripSymbol(SpinStops[2]);
+			const FString What = bTriple ? FString::Printf(TEXT("%s×3"), *UCasinoSlotWidget::SymbolName(Sym).ToString())
+				: FString(TEXT("カモメ×2"));
+			SlotUi->SetResult(FText::FromString(FString::Printf(TEXT("当たり！ %s　＋%d チップ"), *What, SpinWin)),
+				bTriple ? UCasinoSlotWidget::SymbolColor(Sym) : FLinearColor(1.f, 0.85f, 0.4f));
+		}
+		else
+		{
+			SlotUi->SetResult(FText::FromString(TEXT("はずれ")), FLinearColor(0.7f, 0.7f, 0.7f));
+		}
+	}
 }

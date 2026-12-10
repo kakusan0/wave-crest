@@ -6,6 +6,7 @@
 #include "VoyageSubsystem.h"
 #include "VoyageWeatherSubsystem.h"
 #include "SeaStateDirector.h"
+#include "CasinoSubsystem.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -596,6 +597,10 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			bEmptyFuelWarned = FuelAtSea <= 0.f;
 			bWasSkipping = false;
 			Stage = EVoyageStage::OpenSea;
+			if (UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this); Casino && !Vessel.IsValid())
+			{
+				Casino->Refill(TEXT("departure"));   // the casino's chips: +500 on leaving port (Phase 19b)
+			}
 			const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
 			if (V->Legs.Num() > 1)
 			{
@@ -718,6 +723,10 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 					V->SaveVoyage();
 				}
 				bPortCallAdvanced = true;
+				if (UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this); Casino && !Vessel.IsValid())
+				{
+					Casino->Refill(TEXT("port call"));
+				}
 				const FString NextTo = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
 				Notice = FString::Printf(TEXT("寄港地 %s：小計報酬を受領・燃料を満タン補給しました。次は %s へ出港します（F で機関室）"),
 					*PortCallPortName, *NextTo);

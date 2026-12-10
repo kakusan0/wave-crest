@@ -54,6 +54,8 @@ void AShipWalker::BuildInput()
 	RunAction = MakeAction(TEXT("IA_WalkRun"), EInputActionValueType::Boolean);
 	JumpAction = MakeAction(TEXT("IA_WalkJump"), EInputActionValueType::Boolean);
 	UseAction = MakeAction(TEXT("IA_WalkUse"), EInputActionValueType::Boolean);
+	BetUpAction = MakeAction(TEXT("IA_WalkBetUp"), EInputActionValueType::Boolean);
+	BetDownAction = MakeAction(TEXT("IA_WalkBetDown"), EInputActionValueType::Boolean);
 
 	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Walk"));
 	auto Map = [this](UInputAction* A, const FKey& Key, bool bSwizzle, bool bNegate)
@@ -81,6 +83,9 @@ void AShipWalker::BuildInput()
 	Map(RunAction, EKeys::LeftShift, false, false);
 	Map(JumpAction, EKeys::SpaceBar, false, false);
 	Map(UseAction, EKeys::E, false, false);
+	// seated at a slot machine (Phase 19b): the arrows change the bet (walking, they still walk)
+	Map(BetUpAction, EKeys::Up, false, false);
+	Map(BetDownAction, EKeys::Down, false, false);
 }
 
 void AShipWalker::PawnClientRestart()
@@ -106,14 +111,20 @@ void AShipWalker::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 		EI->BindAction(LookAction, ETriggerEvent::Triggered, this, &AShipWalker::Look);
 		EI->BindAction(RunAction, ETriggerEvent::Started, this, &AShipWalker::RunOn);
 		EI->BindAction(RunAction, ETriggerEvent::Completed, this, &AShipWalker::RunOff);
-		EI->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+		EI->BindAction(JumpAction, ETriggerEvent::Started, this, &AShipWalker::JumpOrSpin);
 		EI->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
 		EI->BindAction(UseAction, ETriggerEvent::Started, this, &AShipWalker::Use);
+		EI->BindAction(BetUpAction, ETriggerEvent::Started, this, &AShipWalker::BetUp);
+		EI->BindAction(BetDownAction, ETriggerEvent::Started, this, &AShipWalker::BetDown);
 	}
 }
 
 void AShipWalker::Move(const FInputActionValue& V)
 {
+	if (WalkOwner.IsValid() && WalkOwner->IsSeated())
+	{
+		return;   // seated at a slot machine
+	}
 	const FVector2D In = V.Get<FVector2D>();
 	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
 	AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), In.Y);
@@ -143,6 +154,26 @@ void AShipWalker::Use(const FInputActionValue&)
 	{
 		C->UseNearestLink(this);
 	}
+}
+
+void AShipWalker::JumpOrSpin(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid() && WalkOwner->IsSeated())
+	{
+		WalkOwner->SlotSpin();
+		return;
+	}
+	Jump();
+}
+
+void AShipWalker::BetUp(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid()) { WalkOwner->SlotBet(+1); }
+}
+
+void AShipWalker::BetDown(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid()) { WalkOwner->SlotBet(-1); }
 }
 
 void AShipWalker::Tick(float DeltaSeconds)

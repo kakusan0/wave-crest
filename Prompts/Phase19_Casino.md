@@ -48,6 +48,15 @@
   - 台の位置は上の座標で決まっている。座る位置は、家具のメッシュの中の椅子の位置から計算する。
   - ルーレットのローターは別のメッシュになっている（回すときは、HISM のインスタンスではなく、別のコンポーネントにする）。
 
+### 0.3 19b の結果（2026-12-10）
+
+- できたこと（NPC なし）：
+  - ルール `Source/MyProject/CasinoMath.h`：3 リール × 1 ライン、1 リール 22 コマ（紋章 1・船 2・錨 3・羅針盤 4・カモメ 5・波 7）、3 つそろい 300・80・40・20・12・8 倍、カモメ 2 つで 2 倍、還元率 94.8%。チップの補充（＋500、上限 5,000。上限より多いときは減らさない）。単体テスト `SourceArt/Tools/phase19/tests/test_casino_math.cpp`（VS の cl。全部通る）。
+  - チップ `UCasinoSubsystem`（GameInstance のサブシステム、セーブスロット `Casino`）：最初 1,000、回すたびに保存（回し始めに賭けと配当を決めて保存するので、途中で席を立っても損も重複もない）。客船の世界の航海で出港（Leaving → OpenSea）と寄港地（PortCall）に ＋500。潜水艦の航海では足さない。開発用 `Casino.Chips <n>`・`Casino.Seed <n>`・`Casino.Refill`。
+  - 座る：`UShipWalkComponent` がカジノの部屋の `Fixed` から 48 台の席（スロットの前 1 m）を作り、70 cm 以内で「E：スロットに座る」。座ると目の高さを 1.2 m に下げ、移動を止める（マウスで見回せる）。スペースで回す・↑↓ で賭け金・E で立つ。画面は `UCasinoSlotWidget`（C++ で作る UMG、リールが 0.9・1.35・1.8 秒で止まる）。ログ `Casino:`。
+- 確かめたこと（エディタ版 -game、`SourceArt/Tools/session_tools/p19_slots.ps1`）：座る → 回す → 賭け金 50 → 立つ、`Casino.Chips 4800`＋`Casino.Refill` で 5,000、10 回回してカモメ×2（＋20）と波×3（＋80）の表示（`Saved/Shots/game/slot19b_sheet.png`・`slot19c_win.png`）。
+- まだ：機械の画面（Cas_Screen）は紫のままで、リールは画面の手前の UI に出る。音なし。本物のキーボードでの操作と exe での確認。
+
 ## 1. 部屋
 
 - 部屋の種類を新しく作る：`DA_RoomType_ShipCasino`（`URoomTypeData`、`Source/MyProject/InteriorTypes.h`）。
