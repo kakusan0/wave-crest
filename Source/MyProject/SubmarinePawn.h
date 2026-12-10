@@ -85,6 +85,13 @@ public:
 	/** the voyage moved the boat (open-sea re-centring or arrival): weapons in flight, wrecks and the weapon camera move too */
 	void ShiftWithBoat(const FVector& Move, bool bTurned);
 
+	// Phase 20i: escort destroyers & enemy ASW torpedo counter-attack
+	bool IsActiveSonarOn() const { return PingTimer > 0.f; }
+	bool FiredRecently() const { return RecentFireTimer > 0.f; }
+	void OnEnemyTorpedoHit(const FVector& At);
+	void SpawnEscorts(int32 Count = 2, float BaseDistM = 4500.f);
+	void ClearEscorts();
+
 	// Phase 21a: the crew's orders (the keys, Crew.Say / Crew.Cmd and later the local AI all come in here)
 	/** Checks one order against the boat's state and carries it out. Returns what the crew says back (the readback, or why
 	 *  it cannot be done); the line is also shown and logged as "Crew:". */
@@ -148,6 +155,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DivePitchDeg = 0.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") bool bEmergencyBlow = false;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float SeabedDepthM = 10000.f;
+	/** 20i: hull integrity (100% -> 0% on enemy torpedo hits; auto emergency blow & field repair at 0%). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float HullIntegrity = 100.f;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") int32 HitsTaken = 0;
+	float RecentFireTimer = 0.f;
 
 	// ---- Phase 20e: weapons and sensors (fictional; see Prompts/Phase20_Submarine.md 1.2)
 	/** Reload torpedoes / mines in the torpedo room (the 4 tubes are loaded on top of this). */

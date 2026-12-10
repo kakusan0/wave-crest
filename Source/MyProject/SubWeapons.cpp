@@ -1,4 +1,7 @@
 ﻿#include "SubWeapons.h"
+#include "SubEscort.h"
+#include "SubmarineMath.h"
+#include "SubmarinePawn.h"
 #include "AIShipActor.h"
 #include "SeaStateDirector.h"
 #include "Components/PointLightComponent.h"
@@ -214,6 +217,13 @@ void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
 			Out.Add(*It);
 		}
 	}
+	for (TActorIterator<ASubEscortActor> It(const_cast<UWorld*>(World)); It; ++It)
+	{
+		if (!It->IsSinking() && !It->IsHidden())
+		{
+			Out.Add(*It);
+		}
+	}
 }
 
 FString SubWeapons::TargetName(const AActor* Target)
@@ -221,6 +231,10 @@ FString SubWeapons::TargetName(const AActor* Target)
 	if (const ASubTargetActor* T = Cast<ASubTargetActor>(Target))
 	{
 		return T->Label;
+	}
+	if (const ASubEscortActor* E = Cast<ASubEscortActor>(Target))
+	{
+		return E->Label;
 	}
 	if (const AAIShipActor* S = Cast<AAIShipActor>(Target))
 	{
@@ -367,6 +381,11 @@ void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 		PlaySoundFar(World, TEXT("SW_Sub_ExplosionAir"), At, 1.f, 1000000.f);
 	}
 	ASubTargetActor* Victim = Cast<ASubTargetActor>(Target);
+	if (ASubEscortActor* E = Cast<ASubEscortActor>(Target))
+	{
+		E->SinkBy(At, By);
+		return;
+	}
 	if (AAIShipActor* S = Cast<AAIShipActor>(Target))
 	{
 		// leave the traffic simulation now, and leave a sinking copy of the ship behind
@@ -633,8 +652,114 @@ AActor* ASubWeaponActor::ShipNearAim(float ReachCm) const
 	return Best;
 }
 
+void ASubWeaponActor::LaunchEnemyTorpedo(AActor* InSub, const FVector& Dir)
+{
+	bEnemy = true;
+	Launch(ESubWeapon::Torpedo, InSub, Dir);
+	SetActorScale3D(FVector(0.75f));
+}
+
+void ASubWeaponActor::TickEnemyTorpedo(float Dt)
+{
+	const float MaxCms = SubmarineMath::EnemyTorpSpeedKn * KnCms;
+	SpeedCms = FMath::Min(SpeedCms + 1100.f * Dt, MaxCms);
+	const FVector P = GetActorLocation();
+	ASubmarinePawn* Sub = Cast<ASubmarinePawn>(Target.Get());
+
+	// check active player decoys: acoustic homing prefers a nearby decoy
+	ASubWeaponActor* BestDecoy = nullptr;
+	float BestDecoyM = 1e9f;
+	for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+	{
+		if (*It != this && It->Kind == ESubWeapon::Decoy && !It->IsEnemy())
+		{
+			const float D = float(FVector::Dist(P, It->GetActorLocation())) / 100.f;
+			if (D < BestDecoyM)
+			{
+				BestDecoyM = D;
+				BestDecoy = *It;
+			}
+		}
+	}
+
+	const float DistSubM = Sub ? float(FVector::Dist(P, Sub->GetActorLocation())) / 100.f : 1e9f;
+	const float SubKn = Sub ? FMath::Abs(Sub->SpeedKn()) : 0.f;
+	const bool bChasingDecoy = BestDecoy && SubmarineMath::EnemyTorpPrefersDecoy(DistSubM, BestDecoyM, SubKn);
+	const FVector Goal = bChasingDecoy ? BestDecoy->GetActorLocation() : (Sub ? Sub->GetActorLocation() : P + Heading * 10000.f);
+
+	// deep water (> 350 m) degrades lightweight torpedo turning, giving the player a chance to evade
+	const float TurnRate = (Sub && Sub->DepthM > 350.f && !bChasingDecoy) ? (TorpedoTurnDegS * 0.45f) : (TorpedoTurnDegS * 1.1f);
+	if (Run > 8000.f)
+	{
+		const FVector To = FVector(Goal - P).GetSafeNormal2D();
+		if (!To.IsNearlyZero())
+		{
+			const float Want = FMath::RadiansToDegrees(FMath::Atan2(To.Y, To.X));
+			const float Have = FMath::RadiansToDegrees(FMath::Atan2(Heading.Y, Heading.X));
+			const float Turn = FMath::Clamp(FMath::FindDeltaAngleDegrees(Have, Want), -TurnRate * Dt, TurnRate * Dt);
+			Heading = FRotator(0.f, Have + Turn, 0.f).Vector();
+		}
+	}
+	FVector N = P + Heading * SpeedCms * Dt;
+	const float Sea = SubWeapons::WaterZAt(this, N);
+	const float TargetZ = FMath::Clamp(float(Goal.Z), Sea - 45000.f, Sea - 400.f);
+	const float ClimbCms = FMath::Max(SpeedCms, 300.f) * FMath::Sin(FMath::DegreesToRadians(18.f));
+	N.Z = ApproachZ(P.Z, TargetZ, Dt, 1.8f, ClimbCms);
+	Run += SpeedCms * Dt;
+
+	FRotator R = Heading.Rotation();
+	R.Pitch = FMath::RadiansToDegrees(FMath::Atan2((N.Z - P.Z) / FMath::Max(Dt, 1e-3f), FMath::Max(SpeedCms, 100.f)));
+	SetActorLocationAndRotation(N, R);
+
+	if (!Trail)
+	{
+		if (UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/CruiseShip/FX/NS_SubBubbles.NS_SubBubbles")))
+		{
+			Trail = UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Sys, N, GetActorRotation(), FVector(0.8f), true);
+			if (Trail)
+			{
+				Trail->SetVariableFloat(TEXT("User.Intensity"), 1.f);
+				Trail->SetVariableFloat(TEXT("User.Plunge"), 1.f);
+			}
+		}
+	}
+	UpdateTrail();
+
+	// decoy hit: enemy torpedo explodes harmlessly on the decoy
+	if (BestDecoy && FVector::Dist(N, BestDecoy->GetActorLocation()) < 3000.f)
+	{
+		SubWeapons::SpawnWaterColumn(GetWorld(), FVector(N.X, N.Y, Sea), 0.45f);
+		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), N, 0.8f, 600000.f);
+		if (Sub) { Sub->CrewSay(TEXT("ソナー員"), TEXT("デコイが敵魚雷をそらしました！爆発確認！")); }
+		UE_LOG(LogTemp, Log, TEXT("SubEscort: enemy torpedo decoyed at %.0f m from sub"), DistSubM);
+		BestDecoy->Destroy();
+		Destroy();
+		return;
+	}
+	// submarine hit
+	if (Sub && !Sub->IsHidden() && FVector::Dist(N, Sub->GetActorLocation()) < 2400.f)
+	{
+		SubWeapons::SpawnWaterColumn(GetWorld(), FVector(N.X, N.Y, Sea), 0.85f);
+		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), N, 1.f, 800000.f);
+		Sub->OnEnemyTorpedoHit(N);
+		Destroy();
+		return;
+	}
+	// out of fuel
+	if (Run > SubmarineMath::EnemyTorpRangeM * 100.f || Age > 180.f)
+	{
+		UE_LOG(LogTemp, Log, TEXT("SubEscort: enemy torpedo ran out of fuel"));
+		Destroy();
+	}
+}
+
 void ASubWeaponActor::TickTorpedo(float Dt)
 {
+	if (bEnemy)
+	{
+		TickEnemyTorpedo(Dt);
+		return;
+	}
 	SpeedCms = FMath::Min(SpeedCms + 900.f * Dt, TorpedoKn * KnCms);
 	const FVector P = GetActorLocation();
 	if (bAim && !Target.IsValid() && Run > 20000.f)

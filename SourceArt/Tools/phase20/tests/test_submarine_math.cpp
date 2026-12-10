@@ -74,6 +74,17 @@ int main()
 	}
 	CHECK(Depth == 0.f);
 
+	// 20i: escort detection range & enemy torpedo decoy preference
+	CHECK(EscortDetectRangeM(4.f, 0.f, false, false) == 9000.f);
+	CHECK(EscortDetectRangeM(4.f, 200.f, false, false) < EscortDetectRangeM(24.f, 40.f, false, false));
+	CHECK(EscortDetectRangeM(4.f, 350.f, false, false) < 1200.f);
+	CHECK(EscortDetectRangeM(4.f, 200.f, true, false) >= 8500.f);
+	CHECK(EscortDetectRangeM(4.f, 200.f, false, true) >= 7500.f);
+	CHECK(EnemyTorpPrefersDecoy(400.f, 350.f, 20.f));
+	CHECK(EnemyTorpPrefersDecoy(300.f, 800.f, 8.f));
+	CHECK(!EnemyTorpPrefersDecoy(300.f, 800.f, 22.f));
+	CHECK(!EnemyTorpPrefersDecoy(300.f, 1500.f, 6.f));
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

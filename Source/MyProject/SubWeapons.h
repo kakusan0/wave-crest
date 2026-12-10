@@ -89,6 +89,9 @@ class MYPROJECT_API ASubWeaponActor : public AActor
 public:
 	ASubWeaponActor();
 	void Launch(ESubWeapon InKind, AActor* InTarget, const FVector& Dir);
+	/** Phase 20i: enemy ASW lightweight torpedo launched by an escort destroyer against the player's submarine. */
+	void LaunchEnemyTorpedo(AActor* InSub, const FVector& Dir);
+	bool IsEnemy() const { return bEnemy; }
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
@@ -105,6 +108,7 @@ public:
 
 private:
 	void TickTorpedo(float Dt);
+	void TickEnemyTorpedo(float Dt);
 	void TickMissile(float Dt);
 	void TickMine(float Dt);
 	void TickDecoy(float Dt);
@@ -128,6 +132,7 @@ private:
 	FVector Heading = FVector::ForwardVector;
 	FVector AimPoint = FVector::ZeroVector;
 	bool bAim = false;
+	bool bEnemy = false;
 	/** Near the aim point: the nearest ship within ReachCm becomes the target (nullptr if none). */
 	AActor* ShipNearAim(float ReachCm) const;
 	FVector LastFoam = FVector::ZeroVector;

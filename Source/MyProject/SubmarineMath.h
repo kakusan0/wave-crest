@@ -156,6 +156,43 @@ namespace SubmarineMath
 		return DepthM <= 0.f ? 1.f : std::exp(-DepthM / 12.f);
 	}
 
+	// ---- 20i: escort destroyer detection & enemy ASW torpedo decoy logic
+	constexpr float EscortMaxSpeedKn = 26.f;
+	constexpr float EnemyTorpSpeedKn = 42.f;
+	constexpr float EnemyTorpRangeM = 8000.f;
+	constexpr float EnemyTorpDamagePct = 40.f;
+
+	/** Range (m) at which an escort destroyer detects the submarine.
+	 *  Surfaced: radar/visual 9 km. Submerged: quiet & deep is hard to hear; fast, active sonar or recent launch gives it away. */
+	inline float EscortDetectRangeM(float SubSpeedKn, float SubDepthM, bool bSubActiveSonar, bool bSubFiredRecently)
+	{
+		float R = 0.f;
+		if (SubDepthM < SubmergedFromM)
+		{
+			R = 9000.f;
+		}
+		else
+		{
+			const float FastNoise = SubSpeedKn > 6.f ? (SubSpeedKn - 6.f) * 260.f : 0.f;
+			const float DepthShield = SubDepthM > 80.f ? (SubDepthM - 80.f) * 3.f : 0.f;
+			const float ClampedShield = DepthShield > 800.f ? 800.f : DepthShield;
+			R = 1800.f + FastNoise - ClampedShield;
+		}
+		if (bSubActiveSonar && R < 8500.f) { R = 8500.f; }
+		if (bSubFiredRecently && R < 7500.f) { R = 7500.f; }
+		if (R < 600.f) { R = 600.f; }
+		if (R > 12000.f) { R = 12000.f; }
+		return R;
+	}
+
+	/** Whether an enemy ASW torpedo homes on an active acoustic decoy instead of the submarine. */
+	inline bool EnemyTorpPrefersDecoy(float DistToSubM, float DistToDecoyM, float SubSpeedKn)
+	{
+		if (DistToDecoyM < 0.f || DistToDecoyM > 1200.f) { return false; }
+		if (DistToDecoyM < DistToSubM * 1.35f) { return true; }
+		return SubSpeedKn <= 10.f && DistToDecoyM < 900.f;
+	}
+
 	inline const char* OrderNameUtf8(int32_t Order)
 	{
 		static const char* Names[7] = {

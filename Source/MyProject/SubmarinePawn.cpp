@@ -1,4 +1,5 @@
 ﻿#include "SubmarinePawn.h"
+#include "SubEscort.h"
 #include "SubmarineMath.h"
 #include "CrewAISubsystem.h"
 #include "SubWeapons.h"
@@ -579,6 +580,10 @@ void ASubmarinePawn::UpdateHud()
 	{
 		W += FString::Printf(TEXT("  撃沈 %d 隻"), Traffic->NumSunk());
 	}
+	if (HullIntegrity < 99.5f || HitsTaken > 0)
+	{
+		W += FString::Printf(TEXT("  船体 %.0f%%（被弾 %d）"), HullIntegrity, HitsTaken);
+	}
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
 	W += FString::Printf(TEXT("\nソナー：%s %.0f km  %s"), bTowed ? TEXT("曳航ソナー") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
 		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f 秒"), PingTimer) : TEXT("パッシブ（方位だけ）"));
@@ -618,12 +623,35 @@ void ASubmarinePawn::UpdateHud()
 		}
 		Hud->SetModeLine(Mode + TEXT("\nK：モード切り替え"), bCaptainMode);
 	}
+	// 20i: warn on top centre when an enemy ASW torpedo is closing in
+	{
+		float BestDist = 400000.f;
+		float BestBrg = 0.f;
+		for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+		{
+			if (It->IsEnemy())
+			{
+				const FVector D = It->GetActorLocation() - GetActorLocation();
+				const float Dist = float(D.Size());
+				if (Dist < BestDist)
+				{
+					BestDist = Dist;
+					BestBrg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
+				}
+			}
+		}
+		if (BestDist < 400000.f)
+		{
+			Hud->SetWeaponLine(FString::Printf(TEXT("！敵魚雷接近！ 方位 %03.0f°  距離 %.0f m （3：デコイ／深く潜って回避）"), BestBrg, BestDist / 100.f));
+		}
+	}
 	Hud->SetLines(Big, Small + W + TEXT("\n1：魚雷  2：ミサイル  3：デコイ  4：機雷  Tab：目標  P：アクティブ・ソナー  G：武装カメラ  N：ガイドライン  ホイール押し：見回す"));
 }
 
 void ASubmarinePawn::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (RecentFireTimer > 0.f) { RecentFireTimer = FMath::Max(0.f, RecentFireTimer - DeltaSeconds); }
 	const float Dt = FMath::Min(DeltaSeconds, 0.1f);
 	Float(Dt);
 	UpdateCrewReports(Dt);
@@ -1318,6 +1346,11 @@ void ASubmarinePawn::SetHarbourShown(bool bShown)
 	if (!bShown)
 	{
 		SetMooredBoats(false, FVector::ZeroVector, FVector::ZeroVector);
+		SpawnEscorts(2, 4500.f);
+	}
+	else
+	{
+		ClearEscorts();
 	}
 	for (AActor* T : PracticeTargets)
 	{
@@ -1326,6 +1359,60 @@ void ASubmarinePawn::SetHarbourShown(bool bShown)
 			T->SetActorHiddenInGame(!bShown);
 			T->SetActorEnableCollision(bShown);
 		}
+	}
+}
+
+void ASubmarinePawn::SpawnEscorts(int32 Count, float BaseDistM)
+{
+	ClearEscorts();
+	UWorld* W = GetWorld();
+	if (!W) { return; }
+	const FVector Loc = GetActorLocation();
+	const FVector Fwd = FRotator(0.f, HeadingDeg, 0.f).Vector();
+	const FVector Side(-Fwd.Y, Fwd.X, 0.f);
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const float DistCm = (BaseDistM + 3500.f * I) * 100.f;
+		const float LatCm = I == 0 ? 40000.f : -90000.f;
+		FVector At = Loc + Fwd * DistCm + Side * LatCm;
+		At.Z = SubWeapons::WaterZAt(this, At);
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (ASubEscortActor* E = W->SpawnActor<ASubEscortActor>(ASubEscortActor::StaticClass(), At, FRotator(0.f, HeadingDeg + 180.f, 0.f), SP))
+		{
+			E->Setup(FString::Printf(TEXT("護衛艦 DD-%02d"), I + 1), HeadingDeg + 180.f);
+			UE_LOG(LogTemp, Log, TEXT("SubEscort: spawned %s at %.0f m"), *E->Label, DistCm / 100.f);
+		}
+	}
+}
+
+void ASubmarinePawn::ClearEscorts()
+{
+	UWorld* W = GetWorld();
+	if (!W) { return; }
+	TArray<AActor*> ToKill;
+	for (TActorIterator<ASubEscortActor> It(W); It; ++It) { ToKill.Add(*It); }
+	for (TActorIterator<ASubWeaponActor> It(W); It; ++It) { if (It->IsEnemy()) { ToKill.Add(*It); } }
+	for (AActor* A : ToKill) { if (IsValid(A)) { A->Destroy(); } }
+}
+
+void ASubmarinePawn::OnEnemyTorpedoHit(const FVector& At)
+{
+	HullIntegrity = FMath::Max(0.f, HullIntegrity - SubmarineMath::EnemyTorpDamagePct);
+	++HitsTaken;
+	UE_LOG(LogTemp, Log, TEXT("SubHit: submarine hit by enemy torpedo! hull %.0f%% (hits=%d)"), HullIntegrity, HitsTaken);
+	if (HullIntegrity <= 0.f)
+	{
+		CrewSay(TEXT("副長"), TEXT("甚大な損傷！緊急浮上・応急修理で船体を復旧します！"));
+		Say(TEXT("甚大な損傷！緊急浮上・応急修理で船体 100% に復旧"));
+		bEmergencyBlow = true;
+		DepthOrderM = 0.f;
+		HullIntegrity = 100.f;
+	}
+	else
+	{
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("被弾！船体耐久 %.0f%%！デコイ発射または深く潜って回避せよ！"), HullIntegrity));
+		Say(FString::Printf(TEXT("被弾！船体耐久 %.0f%%（3：デコイで回避）"), HullIntegrity));
 	}
 }
 
@@ -1342,6 +1429,10 @@ void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
 		{
 			It->AddActorWorldOffset(Move);
 			It->ShiftAim(Move);
+		}
+		for (TActorIterator<ASubEscortActor> It(GetWorld()); It; ++It)
+		{
+			It->AddActorWorldOffset(Move);
 		}
 		for (TActorIterator<ASubTargetActor> It(GetWorld()); It; ++It)
 		{
@@ -1367,6 +1458,21 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarSubWet(TEXT("Sub.Wet"), -1.f,
 		TEXT("Hull wetness 0..1 held for filming/tests; -1 = automatic (wet after a dive, dries in 2 min, rain)"));
+	FAutoConsoleCommandWithWorldAndArgs CmdSubSpawnEscort(TEXT("Sub.SpawnEscort"),
+		TEXT("Spawn an escort destroyer ahead of the submarine at [DistM] (default 2200 m) for Phase 20i tests"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World) { return; }
+			const float DistM = Args.Num() > 0 ? FMath::Clamp(FCString::Atof(*Args[0]), 400.f, 15000.f) : 2200.f;
+			for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
+			{
+				if (!It->IsHidden())
+				{
+					It->SpawnEscorts(1, DistM);
+					return;
+				}
+			}
+		}));
 }
 
 void ASubmarinePawn::UpdateDeckWash(float Dt, const FVector& P, const FVector& Fwd, const FVector& Right)
@@ -2004,6 +2110,7 @@ void ASubmarinePawn::FireFromTube(ESubWeapon Kind, const FVector* Aim)
 		CrewSay(TEXT("水雷員"), TEXT("前の発射管の発射を待っています"));
 		return;
 	}
+	RecentFireTimer = 25.f;
 	const FTransform HullXf = Hull->GetComponentTransform();
 	const FVector DoorW = TubeDoorWorld(Tube);
 	const bool bCam = Kind == ESubWeapon::Torpedo && (bWeaponCam || WatchMeters() > 0.f);
@@ -2372,6 +2479,7 @@ void ASubmarinePawn::FireMissile(const FVector* Aim)
 	}
 	const int32 K = bUnlimitedAmmo ? MissileShots % 12 : 12 - MissilesLeft;
 	++MissileShots;
+	RecentFireTimer = 25.f;
 	if (!bUnlimitedAmmo)
 	{
 		--MissilesLeft;
