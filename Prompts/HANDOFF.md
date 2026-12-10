@@ -36,6 +36,7 @@
 - **濡れた艦体の絵**：`Sub.Wet <0〜1>`（-1 で自動）で乾いた艦と濡れた艦を並べて撮った。濡れるとつやが出てタイルの模様が見える（`wash20a_crop.png`）。
 - 試験：`SourceArt/Tools/session_tools/p20_deckwash.ps1 -Tag <名前>`（港で 40 m へ潜る → 浮上・前進微速 → `Sub.Wet 0`・`1`）。
 - 気づいたこと：浮上の後の追従カメラが艦からかなり離れている（150 m ほど後ろ・上）。
+- **公開**：main `19d0c1b` をプッシュ、GitHub の Releases に `v0.16.2`（プレリリース）、itch.io にビルド #2658157。exe は 12-10 13 時台の版（40 秒起動を確認）、`check_pack.ps1` は全部 OK。
 
 **12-10：映画向けの見た目の残り（別のセッションから「続き」。v0.16.1）**
 - **魚雷の泡が水中で見えない**：原因は 2 つ。水中のポストプロセスが不透明の深さで霧をかけるので半透明の泡が消える → `M_BubbleParticle` を Masked にした（`SourceArt/Tools/phase20/p20_bubble_masked.py`）。Masked では DepthFade が使えずコンパイルに失敗して既定のマテリアルになっていた → DepthFade を外して元の不透明度を Opacity Mask に。
