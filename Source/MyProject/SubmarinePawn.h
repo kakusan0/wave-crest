@@ -348,6 +348,12 @@ private:
 	TWeakObjectPtr<UWaterBodyComponent> Water;
 	/** Phase 20 look: bow spray (NS_BowSpray) and the wake drawn into the sea's foam map. */
 	UPROPERTY(Transient) TObjectPtr<class UNiagaraComponent> BowSpray;
+	/** film look: water running off the deck and the sail as the boat comes up (NS_BowSpray along the hull edges) */
+	UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraComponent>> DeckWash;
+	float DeckDrainT = 0.f;
+	bool bWasUnder = false;
+	float WashFoamT = 0.f;
+	void UpdateDeckWash(float Dt, const FVector& P, const FVector& Fwd, const FVector& Right);
 	FVector LastStern = FVector::ZeroVector;
 	bool bHaveWake = false;
 	float WakeTimer = 0.f;

@@ -264,6 +264,24 @@ void ASubmarinePawn::BeginPlay()
 			BowSpray->SetVariableFloat(TEXT("Intensity"), 0.f);
 			BowSpray->SetVariableFloat(TEXT("Plunge"), 0.f);
 		}
+		// deck wash: four points down each side of the casing and two at the sail's foot
+		static const FVector WashAt[] = {
+			FVector(3200.f, -430.f, 520.f), FVector(1000.f, -460.f, 520.f), FVector(-1200.f, -450.f, 520.f), FVector(-3400.f, -400.f, 500.f),
+			FVector(3200.f, 430.f, 520.f), FVector(1000.f, 460.f, 520.f), FVector(-1200.f, 450.f, 520.f), FVector(-3400.f, 400.f, 500.f),
+			FVector(2000.f, -260.f, 700.f), FVector(2000.f, 260.f, 700.f) };
+		for (const FVector& At : WashAt)
+		{
+			UNiagaraComponent* W = UNiagaraFunctionLibrary::SpawnSystemAttached(Sys, Hull, NAME_None, At,
+				FRotator(0.f, At.Y > 0.f ? 90.f : -90.f, 0.f), EAttachLocation::KeepRelativeOffset, false);
+			if (W)
+			{
+				W->SetUsingAbsoluteScale(true);
+				W->SetWorldScale3D(FVector(0.18f));
+				W->SetVariableFloat(TEXT("Intensity"), 0.f);
+				W->SetVariableFloat(TEXT("Plunge"), 0.f);
+				DeckWash.Add(W);
+			}
+		}
 	}
 }
 
@@ -419,6 +437,7 @@ void ASubmarinePawn::Float(float Dt)
 	{
 		BowSpray->SetVariableFloat(TEXT("Intensity"), bSurfaced ? K * K * 0.6f : 0.f);
 	}
+	UpdateDeckWash(Dt, P, Fwd, Right);
 	WakeTimer -= Dt;
 	if (WakeTimer <= 0.f)
 	{
@@ -1344,6 +1363,55 @@ void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
 	}
 }
 
+namespace
+{
+	TAutoConsoleVariable<float> CVarSubWet(TEXT("Sub.Wet"), -1.f,
+		TEXT("Hull wetness 0..1 held for filming/tests; -1 = automatic (wet after a dive, dries in 2 min, rain)"));
+}
+
+void ASubmarinePawn::UpdateDeckWash(float Dt, const FVector& P, const FVector& Fwd, const FVector& Right)
+{
+	// coming up from below the deck (~6 m): the casing breaks the surface streaming with water for about 10 s
+	if (DepthM > 6.f)
+	{
+		bWasUnder = true;
+	}
+	else if (bWasUnder && DepthM < 1.f)
+	{
+		bWasUnder = false;
+		DeckDrainT = 10.f;
+		UE_LOG(LogTemp, Log, TEXT("SubDeckWash: surfaced, water runs off the deck"));
+	}
+	DeckDrainT = FMath::Max(0.f, DeckDrainT - Dt);
+	const float Drain = DeckDrainT / 10.f;
+	const float Spd = FMath::Clamp(FMath::Abs(SpeedMs) / (12.f * 0.514444f), 0.f, 1.f);
+	// awash: the deck just under the surface while moving (the sail cuts a white furrow, the casing a hump of water)
+	const float Awash = (DepthM > 0.5f && DepthM < 8.f) ? Spd * (1.f - DepthM / 8.f) : 0.f;
+	for (UNiagaraComponent* W : DeckWash)
+	{
+		if (W)
+		{
+			W->SetVariableFloat(TEXT("Intensity"), Drain * 0.35f + Awash * 0.25f);
+			W->SetVariableFloat(TEXT("Plunge"), 0.25f * Drain * Drain);
+		}
+	}
+	if ((WashFoamT -= Dt) > 0.f || (Drain <= 0.01f && Awash <= 0.01f))
+	{
+		return;
+	}
+	WashFoamT = 0.15f;
+	const FVector Bow = P + Fwd * 4500.f, Stern = P - Fwd * 4500.f;
+	for (const float Side : { -1.f, 1.f })
+	{
+		// the sheet of water falling off each side spreads as white water along the hull
+		ASeaStateDirector::AddFoam(this, Bow + Right * (Side * 650.f), Stern + Right * (Side * 650.f), 350.f + 400.f * Drain, 0.7f * Drain + 0.4f * Awash);
+	}
+	if (Awash > 0.01f)
+	{
+		ASeaStateDirector::AddFoam(this, P + Fwd * 2700.f, P - Fwd * 1500.f, 300.f + 300.f * Spd, 0.6f * Awash);
+	}
+}
+
 void ASubmarinePawn::UpdateHullWetness(float Dt)
 {
 	// a boat that has just come up streams with water and dries over a couple of minutes; rain keeps it wet
@@ -1373,6 +1441,10 @@ void ASubmarinePawn::UpdateHullWetness(float Dt)
 	const float WetTarget = DepthM > 6.f ? 1.f : 0.f;   // the deck goes under at about 6 m
 	HullWetness = FMath::Max(WetTarget, HullWetness - Dt / 120.f);
 	HullWetness = FMath::Max(HullWetness, 0.65f * ASeaStateDirector::CurrentRain(this));
+	if (CVarSubWet.GetValueOnGameThread() >= 0.f)
+	{
+		HullWetness = FMath::Clamp(CVarSubWet.GetValueOnGameThread(), 0.f, 1.f);   // filming / tests: hold a wetness
+	}
 	if ((HullWetT -= Dt) > 0.f)
 	{
 		return;
