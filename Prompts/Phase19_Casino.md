@@ -57,6 +57,15 @@
 - 確かめたこと（エディタ版 -game、`SourceArt/Tools/session_tools/p19_slots.ps1`）：座る → 回す → 賭け金 50 → 立つ、`Casino.Chips 4800`＋`Casino.Refill` で 5,000、10 回回してカモメ×2（＋20）と波×3（＋80）の表示（`Saved/Shots/game/slot19b_sheet.png`・`slot19c_win.png`）。
 - まだ：機械の画面（Cas_Screen）は紫のままで、リールは画面の手前の UI に出る。音なし。本物のキーボードでの操作と exe での確認。
 
+### 0.4 19c の結果（2026-12-10）
+
+- 人（架空・簡略、Blender で一から）：`SourceArt/Tools/build_casino_npc.py` → `SourceArt/CasinoNpc/`（FBX 18 個・`CasinoNpc.blend`）。骨 19 本を全員で使う（関節の位置は同じ。体の太さと服だけ変える）。体 3 種類 × 服 6 種類：`SK_Npc_DealerM`・`DealerF`（白いシャツに黒いベストと蝶ネクタイ）・`SuitM`・`ResortM`（太め、半袖と半ズボン）・`DressF`・`ResortF`。部品ごとに 1 本の骨へ固く付け（関節の球で継ぎ目を隠す）、スカートだけ骨盤から太ももへ混ぜる。顔は鼻・目・耳だけ。
+- 動き 12（手付け、30 fps）：StandIdle・Walk・SitStool・SitStoolPlay・SitChair・SitChairCheer・SitChairSad・StandDrink・DealerIdle・DealerDeal・DealerSpin・Bow。画像 `SourceArt/Previews/npc_lineup.png`・`npc_poses.png`。
+- 取り込み `SourceArt/Tools/phase19/p19_import_npc.py` → `/Game/CruiseShip/Interior/Casino/Npc/`（骨格 `SK_Npc_DealerM_Skeleton`、色 1 つの `M_NpcColor`）。注意：Blender 5 の動きは「スロット」付きなので、別の骨格に付けるときは `action_slot` を指す。スケルタルメッシュのマテリアルの配列は Python ではコピーで返るので、新しい配列を作って入れ直す。
+- ゲーム：`ACasinoNpc`（`Source/MyProject/CasinoNpc.*`）。アニメーションブループリントなしで、1 つの動きを回す（`PlayAnimation`）。肌・髪・服の色は人ごとに動的マテリアル。歩いていてカジノの部屋が作られている間だけ 37 人：ディーラー 4（時々配る・玉を投げる・お辞儀）、台の客 2〜3 人ずつ（必ず 1 席空ける、時々喜ぶ・がっかりする）、ルーレットの後ろで見る人 2、スロット 12 台に客（その台にはプレイヤーは座れない）、バー 4、通路を歩く 5。船に付いて揺れる。画面に映っていないと動きを止め、遠いと更新を減らす。
+- 確かめたこと（エディタ版 -game、`SourceArt/Tools/session_tools/p19_crowd.ps1`）：全体（`npc19c_2.png`、33〜34 fps）、ブラックジャックの台（`npc19d_2.png`、45 fps）。19a のときの歩くモードは 26〜37 fps なので、人による低下はほとんど見えない。スロットの試験も通る（`slot19d_*`）。
+- まだ：顔はのっぺり、歩く人どうしや家具とのぶつかりはない（通路の中だけ歩く）、exe での見た目。
+
 ## 1. 部屋
 
 - 部屋の種類を新しく作る：`DA_RoomType_ShipCasino`（`URoomTypeData`、`Source/MyProject/InteriorTypes.h`）。

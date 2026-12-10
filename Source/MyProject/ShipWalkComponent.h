@@ -14,6 +14,7 @@ class UInputAction;
 class UInputMappingContext;
 class UTextBlock;
 class UCasinoSlotWidget;
+class ACasinoNpc;
 
 /** One room of the ship's interior deck, in the ship's local space (cm). Origin = the room's corner (see ARoomBuilder). */
 USTRUCT(BlueprintType)
@@ -164,4 +165,10 @@ private:
 	int32 SpinWin = 0;
 	int64 ChipsShown = 0;
 	UPROPERTY(Transient) TObjectPtr<UCasinoSlotWidget> SlotUi;
+	// ---- the casino's people (Phase 19c): only while the casino room stands
+	void UpdateCrowd();
+	void DespawnCrowd();
+	TArray<TWeakObjectPtr<ACasinoNpc>> Crowd;
+	TSet<int32> SlotTaken;
+	int32 CasinoRoom = INDEX_NONE;
 };

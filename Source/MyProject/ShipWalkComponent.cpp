@@ -8,6 +8,7 @@
 #include "CasinoMath.h"
 #include "CasinoSlotWidget.h"
 #include "CasinoSubsystem.h"
+#include "CasinoNpc.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
 #include "InteriorTypes.h"
@@ -189,6 +190,7 @@ void UShipWalkComponent::EndPlay(const EEndPlayReason::Type Reason)
 
 void UShipWalkComponent::ClearRooms()
 {
+	DespawnCrowd();
 	for (ARoomBuilder* R : Built)
 	{
 		if (IsValid(R))
@@ -778,6 +780,7 @@ void UShipWalkComponent::BuildSlotSeats()
 		{
 			continue;
 		}
+		CasinoRoom = Rooms.IndexOfByPredicate([&R](const FShipRoomSpec& X) { return &X == &R; });
 		const FTransform RoomXf(FRotator(0.f, R.Yaw, 0.f), R.Origin);
 		for (const FRoomFixedFurniture& F : T->Fixed)
 		{
@@ -806,7 +809,7 @@ int32 UShipWalkComponent::NearestSeat(const FVector& Local) const
 	for (int32 I = 0; I < SlotSeats.Num(); ++I)
 	{
 		const float D = FVector::Dist2D(Local, SlotSeats[I]);
-		if (D < BestD && FMath::Abs(Local.Z - SlotSeats[I].Z) < 150.f)
+		if (D < BestD && FMath::Abs(Local.Z - SlotSeats[I].Z) < 150.f && !SlotTaken.Contains(I))
 		{
 			BestD = D;
 			Best = I;
@@ -913,6 +916,7 @@ void UShipWalkComponent::UpdateSlot(float Dt)
 	{
 		BuildSlotSeats();
 	}
+	UpdateCrowd();
 	if (!IsSeated() || !Walker)
 	{
 		return;
@@ -966,4 +970,38 @@ void UShipWalkComponent::UpdateSlot(float Dt)
 			SlotUi->SetResult(FText::FromString(TEXT("はずれ")), FLinearColor(0.7f, 0.7f, 0.7f));
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------------------------- the casino's people (Phase 19c)
+
+void UShipWalkComponent::UpdateCrowd()
+{
+	const bool bRoom = Built.IsValidIndex(CasinoRoom) && IsValid(Built[CasinoRoom]);
+	if (bRoom && Crowd.Num() == 0)
+	{
+		TArray<ACasinoNpc*> Out;
+		SlotTaken.Reset();
+		ACasinoNpc::SpawnCrowd(GetWorld(), Body(), Rooms[CasinoRoom], Rooms[CasinoRoom].Type.LoadSynchronous(), 1903, Out, SlotTaken);
+		for (ACasinoNpc* N : Out)
+		{
+			Crowd.Add(N);
+		}
+	}
+	else if (!bRoom && Crowd.Num() > 0)
+	{
+		DespawnCrowd();
+	}
+}
+
+void UShipWalkComponent::DespawnCrowd()
+{
+	for (const TWeakObjectPtr<ACasinoNpc>& N : Crowd)
+	{
+		if (N.IsValid())
+		{
+			N->Destroy();
+		}
+	}
+	Crowd.Reset();
+	SlotTaken.Reset();
 }
