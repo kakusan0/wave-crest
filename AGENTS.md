@@ -12,7 +12,7 @@
    - 1 章：次にやること
    - 2 章：いまの状態
 3. `Prompts/AI_TIPS.md`：ビルド・コマンドレット・MCP・試験のはまり所。
-4. 取りかかるフェーズの設計書。いまは潜水艦の `Prompts/Phase20_Submarine.md`（カジノは `Prompts/Phase19_Casino.md`）。
+4. 取りかかるフェーズの設計書。いまはカジノの `Prompts/Phase19_Casino.md`（次は 19f バカラ）。潜水艦は `Prompts/Phase20_Submarine.md`、AI の乗員は `Prompts/Phase21_SubAICrew.md`。
 5. `README.md`：遊び方とフォルダ構成。
 
 ## ユーザーとの約束（必ず守る）
@@ -34,3 +34,17 @@
 - Blender 5.3：`D:\software\steamapps\common\Blender\blender.exe`。
 - C++ のモジュールは `Source/MyProject`。日本語を含むファイルは UTF-8（BOM 付き）で保存する。
 - Unreal のパス（`/Game/...`）をコマンドに渡すときは、Git Bash ではなく PowerShell を使う。
+- ルールの単体テスト（カジノ・潜水艦・乗員）：`SourceArt\Tools\run_unit_tests.bat`（最後に `ALL UNIT TESTS PASSED`）。ルールは `CasinoMath.h`・`SubmarineMath.h`・`CrewMath.h` に、ゲームの部分と分けて書く。
+
+## 公開の手順（ゲームを変えてプッシュするとき。ユーザーに言われたら）
+
+1. `Config/DefaultGame.ini` の `ProjectVersion` を上げる。
+2. `powershell -File SourceArt\Tools\installer\build_installer.ps1 -Package`（パッケージとインストーラ、30 分ほど）。
+3. `Packaged\Windows\WaveCrest.exe` を起動して 40 秒動くことを確かめる。`SourceArt\Tools\installer\check_pack.ps1` が `all downloads OK`。
+4. 自分が変えたファイルだけコミットしてプッシュする。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない。
+5. `SourceArt\Tools\installer\publish_release.ps1 -NotesFile <ノート> -Prerelease`（GitHub の Releases。作業ツリーが汚れていると断られる）→ `publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io）。
+6. `Prompts/HANDOFF.md` に公開の記録（コミット・ビルドの番号）を書いて、コミット・プッシュ。
+
+## Claude 以外の AI ができないこと
+
+- 共有版の取扱説明書（https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA ）は Claude Docs のコネクタでしか書き換えられない。ローカル版（`Docs/WAVE_CREST_取扱説明書.md`・`Packaged/Windows/取扱説明書.md`）だけを直し、HANDOFF に「共有版はまだ」と書いて、ユーザーに頼む。
