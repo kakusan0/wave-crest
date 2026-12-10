@@ -3,6 +3,7 @@
 #include "SubmarinePawn.h"
 #include "SubmarineMath.h"
 #include "SubWeapons.h"
+#include "SubEscort.h"
 #include "AIShipActor.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
@@ -797,8 +798,10 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 void ASubmarinePawn::UpdateCaptain(float Dt)
 {
 	using namespace CrewMath;
+	CaptainDecoyCooldown = FMath::Max(0.f, CaptainDecoyCooldown - Dt);
 	if (!bCaptainMode)
 	{
+		bCaptainTorpEvading = false;
 		return;
 	}
 	if (CaptainPauseT > 0.f)
@@ -811,23 +814,101 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 		}
 		return;
 	}
+	if (bEmergencyBlow || CrewQuiet())
+	{
+		return;
+	}
+
+	// 20i + 21f: immediate reaction to an incoming enemy ASW torpedo (do not wait for the 10 s think timer)
+	float TorpM = 1e9f;
+	float TorpBrg = 0.f;
+	const FVector Me = GetActorLocation();
+	for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+	{
+		if (It->IsEnemy())
+		{
+			const FVector D = It->GetActorLocation() - Me;
+			const float M = float(D.Size()) / 100.f;
+			if (M < TorpM)
+			{
+				TorpM = M;
+				TorpBrg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
+			}
+		}
+	}
+	if (TorpM < 4000.f)
+	{
+		const FBoatState S = CrewState();
+		const bool bFirst = !bCaptainTorpEvading;
+		bCaptainTorpEvading = true;
+		Order = 3;
+		DepthOrderM = TaskDepth(TorpEvadeDepthM, S.ReachM, DepthOrderM);
+		bHeadingHold = true;
+		HoldHeadingDeg = CaptainTorpEvadeHeadingDeg(TorpBrg);
+		HoldTurn = 0;
+		bHoldReported = true;
+		if (CaptainShouldDropDecoy(TorpM, CaptainDecoyCooldown))
+		{
+			CaptainDecoyCooldown = 18.f;
+			CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("敵魚雷接近（%.0f m）！デコイ発射、針路 %03.0f へ全速回避、深く潜れ！"), TorpM, HoldHeadingDeg));
+			UE_LOG(LogTemp, Log, TEXT("Crew: AI captain auto-decoy & beam evasion (torp %.0f m, hdg %.0f)"), TorpM, HoldHeadingDeg);
+			FCmd DecoyCmd;
+			DecoyCmd.Type = ECmd::Decoy;
+			ExecuteCrewCommand(DecoyCmd);
+		}
+		else if (bFirst)
+		{
+			CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("敵魚雷接近（%.0f m）！針路 %03.0f へ全速回避、深く潜れ！"), TorpM, HoldHeadingDeg));
+		}
+		return;
+	}
+	else if (bCaptainTorpEvading)
+	{
+		bCaptainTorpEvading = false;
+		CrewSay(TEXT("艦長（AI）"), TEXT("敵魚雷の脅威なし。通常指揮に戻る"));
+		CaptainThinkT = 0.f;
+	}
+
+	// check if an escort destroyer is alert or within EscortEvadeKm
+	ASubEscortActor* ThreatEscort = nullptr;
+	float EscortKm = 1e9f;
+	for (const FCrewContact& E : CrewContacts)
+	{
+		if (ASubEscortActor* Esc = Cast<ASubEscortActor>(E.Actor.Get()))
+		{
+			if (!Esc->IsSinking())
+			{
+				const float DKm = FVector::Dist2D(Esc->GetActorLocation(), Me) / 100000.f;
+				if ((Esc->IsAlert() || DKm < EscortEvadeKm) && DKm < EscortKm)
+				{
+					EscortKm = DKm;
+					ThreatEscort = Esc;
+				}
+			}
+		}
+	}
+	// an alert escort interrupts the 10 s wait if we are not already evading it
+	if (ThreatEscort && (CrewTask != ETask::Evade || TaskTarget.Get() != ThreatEscort))
+	{
+		CaptainThinkT = 0.f;
+	}
+
 	if ((CaptainThinkT -= Dt) > 0.f)
 	{
 		return;
 	}
 	CaptainThinkT = 10.f;   // a look round every 10 s
-	if (bEmergencyBlow || CrewQuiet())
-	{
-		return;
-	}
 	float Km = 0.f;
 	bool bClosing = false;
 	AActor* Near = NearestContact(&Km, &bClosing);
 	int32 Seen = 0;
 	for (const FCrewContact& E : CrewContacts) { Seen += E.bSeen && E.Actor.IsValid() ? 1 : 0; }
-	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing);
+	const bool bEscortThreat = ThreatEscort != nullptr;
+	AActor* Chosen = bEscortThreat ? static_cast<AActor*>(ThreatEscort) : Near;
+	const float ChosenKm = bEscortThreat ? EscortKm : Km;
+	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing, bEscortThreat, false);
 	// keep a task that is going well: the same kind (follow keeps its contact unless another one is closing in)
-	if (Want == CrewTask && (Want == ETask::Patrol || TaskTarget.IsValid()))
+	if (Want == CrewTask && (Want == ETask::Patrol || TaskTarget.Get() == Chosen))
 	{
 		return;
 	}
@@ -835,17 +916,19 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 	{
 		return;   // evade runs until it is clear (8 km)
 	}
-	StartCrewTask(Want, Want == ETask::Patrol ? nullptr : Near, true);
+	StartCrewTask(Want, Want == ETask::Patrol ? nullptr : Chosen, true);
 	switch (Want)
 	{
 	case ETask::Patrol:
 		CrewSay(TEXT("艦長（AI）"), TEXT("探知なし。哨戒にかかれ、半速、深さ 100"));
 		break;
 	case ETask::Follow:
-		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s を追尾する。後方 3 km、深さ 100"), *ContactLabel(Near)));
+		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s を追尾する。後方 3 km、深さ 100"), *ContactLabel(Chosen)));
 		break;
 	case ETask::Evade:
-		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s が近い（%.1f km）。回避、全速、深く"), *ContactLabel(Near), Km));
+		CrewSay(TEXT("艦長（AI）"), bEscortThreat
+			? FString::Printf(TEXT("%s を警戒（%.1f km）。回避、全速、深く"), *ContactLabel(Chosen), ChosenKm)
+			: FString::Printf(TEXT("%s が近い（%.1f km）。回避、全速、深く"), *ContactLabel(Chosen), ChosenKm));
 		break;
 	default:
 		break;

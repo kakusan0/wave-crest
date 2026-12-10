@@ -291,6 +291,11 @@ int main()
 		CHECK(TaskDepth(100.f, 20.f, 0.f) == 0.f && TaskDepth(100.f, 500.f, 0.f) == 100.f && TaskDepth(100.f, 60.f, 0.f) == 50.f);
 		CHECK(CaptainChoice(0, 1e9f, false) == ETask::Patrol && CaptainChoice(2, 1.5f, true) == ETask::Evade
 			&& CaptainChoice(2, 1.5f, false) == ETask::Follow && CaptainChoice(1, 9.f, true) == ETask::Follow);
+		// 20i + 21f: AI captain evades escort threat / enemy torpedo and drops decoy with beam evasion
+		CHECK(CaptainChoice(1, 5.f, false, true, false) == ETask::Evade);
+		CHECK(CaptainChoice(0, 1e9f, false, false, true) == ETask::Evade);
+		CHECK(CaptainShouldDropDecoy(1800.f, 0.f) && !CaptainShouldDropDecoy(3000.f, 0.f) && !CaptainShouldDropDecoy(1200.f, 5.f));
+		CHECK(CaptainTorpEvadeHeadingDeg(350.f) == 80.f && CaptainTorpEvadeHeadingDeg(90.f) == 180.f);
 	}
 
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);

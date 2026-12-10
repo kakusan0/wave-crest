@@ -353,6 +353,29 @@ void SubWeapons::SpawnFireball(UWorld* World, const FVector& At, float Scale)
 	}
 }
 
+void SubWeapons::ApplyUnderwaterBlast(UWorld* World, const FVector& At, float MaxRadiusM, float MaxDamagePct, const TCHAR* Reason)
+{
+	if (!World || MaxRadiusM <= 0.f || MaxDamagePct <= 0.f)
+	{
+		return;
+	}
+	for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
+	{
+		ASubmarinePawn* Sub = *It;
+		if (!Sub || Sub->IsHidden())
+		{
+			continue;
+		}
+		const float DistM = float(FVector::Dist(At, Sub->GetActorLocation())) / 100.f;
+		const float Dmg = SubmarineMath::BlastDamagePct(DistM, MaxRadiusM, MaxDamagePct, Sub->DepthM);
+		if (Dmg >= 1.f)
+		{
+			UE_LOG(LogTemp, Log, TEXT("SubHit: underwater blast (%s) at %.0f m -> %.1f%% damage"), Reason, DistM, Dmg);
+			Sub->ApplyHullDamage(Dmg, Reason, false, true);
+		}
+	}
+}
+
 void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 {
 	if (!Target)
@@ -374,6 +397,8 @@ void SubWeapons::HitTarget(AActor* Target, const FVector& At, ESubWeapon By)
 		P.Z = WaterZAt(World, P);
 		SpawnWaterColumn(World, P, By == ESubWeapon::Mine ? 1.2f : 1.f);
 		PlaySoundFar(World, TEXT("SW_Sub_ExplosionWater"), P + FVector(0.f, 0.f, 100.f), 1.f, 900000.f);
+		ApplyUnderwaterBlast(World, P, 160.f, By == ESubWeapon::Mine ? 35.f : 30.f,
+			By == ESubWeapon::Mine ? TEXT("至近機雷爆発") : TEXT("至近魚雷爆発"));
 	}
 	else
 	{
@@ -630,6 +655,7 @@ void ASubWeaponActor::Detonate(AActor* Victim)
 		const FVector S(P.X, P.Y, SubWeapons::WaterZAt(this, P));
 		SubWeapons::SpawnWaterColumn(GetWorld(), S, 0.6f);
 		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), S + FVector(0.f, 0.f, 100.f), 0.6f, 600000.f);
+		SubWeapons::ApplyUnderwaterBlast(GetWorld(), P, 140.f, 25.f, TEXT("至近水中爆発"));
 	}
 	Destroy();
 }
@@ -725,13 +751,14 @@ void ASubWeaponActor::TickEnemyTorpedo(float Dt)
 	}
 	UpdateTrail();
 
-	// decoy hit: enemy torpedo explodes harmlessly on the decoy
+	// decoy hit: enemy torpedo explodes on the decoy; if too close (< 120 m) the shockwave still damages the hull
 	if (BestDecoy && FVector::Dist(N, BestDecoy->GetActorLocation()) < 3000.f)
 	{
 		SubWeapons::SpawnWaterColumn(GetWorld(), FVector(N.X, N.Y, Sea), 0.45f);
 		SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), N, 0.8f, 600000.f);
 		if (Sub) { Sub->CrewSay(TEXT("ソナー員"), TEXT("デコイが敵魚雷をそらしました！爆発確認！")); }
 		UE_LOG(LogTemp, Log, TEXT("SubEscort: enemy torpedo decoyed at %.0f m from sub"), DistSubM);
+		SubWeapons::ApplyUnderwaterBlast(GetWorld(), N, 120.f, 22.f, TEXT("至近デコイ誘爆"));
 		BestDecoy->Destroy();
 		Destroy();
 		return;
@@ -969,6 +996,20 @@ void ASubWeaponActor::TickMine(float Dt)
 		if (Touches(A, MineReachCm))
 		{
 			Detonate(A);
+			return;
+		}
+	}
+	// Armed mines do not distinguish friend from foe: approaching within 50 m triggers detonation against own sub.
+	for (TActorIterator<ASubmarinePawn> It(GetWorld()); It; ++It)
+	{
+		ASubmarinePawn* Sub = *It;
+		if (Sub && !Sub->IsHidden() && FVector::Dist(P, Sub->GetActorLocation()) < 5000.f)
+		{
+			const FVector S(P.X, P.Y, Sea);
+			SubWeapons::SpawnWaterColumn(GetWorld(), S, 1.1f);
+			SubWeapons::PlaySoundFar(GetWorld(), TEXT("SW_Sub_ExplosionWater"), S + FVector(0.f, 0.f, 100.f), 1.f, 800000.f);
+			SubWeapons::ApplyUnderwaterBlast(GetWorld(), P, 160.f, 35.f, TEXT("自艦機雷への触雷"));
+			Destroy();
 			return;
 		}
 	}

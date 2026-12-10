@@ -85,6 +85,22 @@ int main()
 	CHECK(!EnemyTorpPrefersDecoy(300.f, 800.f, 22.f));
 	CHECK(!EnemyTorpPrefersDecoy(300.f, 1500.f, 6.f));
 
+	// hull damage patterns: underwater blast (with depth amplification), deep pressure, collisions, grounding, speed loss
+	CHECK(BlastDamagePct(150.f, 120.f, 22.f) == 0.f);
+	CHECK(BlastDamagePct(0.f, 120.f, 22.f) == 22.f);
+	CHECK(BlastDamagePct(60.f, 120.f, 22.f) > 5.f && BlastDamagePct(60.f, 120.f, 22.f) < 12.f);
+	CHECK(BlastDamagePct(60.f, 120.f, 22.f, 490.f) > BlastDamagePct(60.f, 120.f, 22.f, 0.f) * 1.49f);
+	CHECK(PressureDamageRatePctS(490.f) == 0.f);
+	CHECK(PressureDamageRatePctS(610.f) > 1.f && PressureDamageRatePctS(730.f) == 5.f);
+	CHECK(CollisionDamagePct(3.5f) == 0.f);
+	CHECK(CollisionDamagePct(16.f) > 10.f && CollisionDamagePct(28.f) == 25.f);
+	CHECK(GroundingDamagePct(1.5f) == 0.f);
+	CHECK(GroundingDamagePct(5.0f) > 10.f && GroundingDamagePct(8.0f) == 25.f);
+	CHECK(ShipCollisionDamagePct(0.f) == 5.f);
+	CHECK(ShipCollisionDamagePct(25.f) == 30.f);
+	CHECK(DamageSpeedScale(100.f) == 1.f && DamageSpeedScale(50.f) == 1.f);
+	CHECK(DamageSpeedScale(25.f) > 0.85f && DamageSpeedScale(0.f) == 0.75f);
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

@@ -89,6 +89,8 @@ public:
 	bool IsActiveSonarOn() const { return PingTimer > 0.f; }
 	bool FiredRecently() const { return RecentFireTimer > 0.f; }
 	void OnEnemyTorpedoHit(const FVector& At);
+	/** Apply hull damage from any source (torpedo hit, nearby underwater blast, deep water pressure, high-speed collision). */
+	void ApplyHullDamage(float Pct, const TCHAR* Reason, bool bQuiet = false, bool bCountHit = true);
 	void SpawnEscorts(int32 Count = 2, float BaseDistM = 4500.f);
 	void ClearEscorts();
 
@@ -216,6 +218,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> BlowAction;
 	float FloorWarnCooldown = 0.f;
 	float DepthWarnCooldown = 0.f;
+	float PressureWarnCooldown = 0.f;
+	float GroundingCooldown = 0.f;
+	float ShipCollisionCooldown = 0.f;
 	/** hull probes against quays, land, the sea floor and ships: how far (0..1) each probe line gets from the centreline
 	 *  to the hull's outline, for the boat placed at Loc with heading HeadingDeg (1 = free) */
 	void HullClearance(const FVector& Loc, float Heading, TArray<float>& Out) const;
@@ -440,6 +445,9 @@ private:
 	float CaptainThinkT = 0.f;
 	/** after the player's own key or order the AI captain leaves the boat to them for a while */
 	float CaptainPauseT = 0.f;
+	/** 20i + 21f: AI captain automatic decoy cooldown and torpedo-evasion state */
+	float CaptainDecoyCooldown = 0.f;
+	bool bCaptainTorpEvading = false;
 	float AutoFireCooldown = 0.f;
 	TWeakObjectPtr<AActor> AskedFireAt;
 	void StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bByCaptain);

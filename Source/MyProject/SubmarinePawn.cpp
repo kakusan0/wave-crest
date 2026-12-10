@@ -336,7 +336,7 @@ void ASubmarinePawn::Float(float Dt)
 {
 	using namespace SubmarineMath;
 	const bool bSurfaced = DepthM < 8.f;
-	SpeedMs = StepSpeed(SpeedMs, TargetSpeedMs(Order, bSurfaced), Dt);
+	SpeedMs = StepSpeed(SpeedMs, TargetSpeedMs(Order, bSurfaced) * DamageSpeedScale(HullIntegrity), Dt);
 	SteerToHeld();
 	RudderDeg = StepRudder(RudderDeg, RudderOrderDeg, Dt);
 	const float PrevHeading = HeadingDeg;
@@ -354,7 +354,13 @@ void ASubmarinePawn::Float(float Dt)
 		if (Rate > 0.f && NewDepth > MaxDepth)
 		{
 			NewDepth = FMath::Max(DepthM, FMath::Max(MaxDepth, 0.f));
-			if (FloorWarnCooldown <= 0.f && DepthOrderM > NewDepth + 1.f)
+			const float GroundDmg = GroundingDamagePct(Rate);
+			if (GroundDmg > 0.f && GroundingCooldown <= 0.f)
+			{
+				ApplyHullDamage(GroundDmg, TEXT("海底への急降下衝突"), false, true);
+				GroundingCooldown = 4.f;
+			}
+			else if (FloorWarnCooldown <= 0.f && DepthOrderM > NewDepth + 1.f)
 			{
 				CrewSay(TEXT("潜舵員"), FString::Printf(TEXT("海底が近い：ここの水深は %.0f m。これより深くは潜れない（外洋へ出る）"), SeabedDepthM));
 				FloorWarnCooldown = 8.f;
@@ -380,6 +386,21 @@ void ASubmarinePawn::Float(float Dt)
 		DepthM = NewDepth;
 		FloorWarnCooldown = FMath::Max(0.f, FloorWarnCooldown - Dt);
 		DepthWarnCooldown = FMath::Max(0.f, DepthWarnCooldown - Dt);
+		PressureWarnCooldown = FMath::Max(0.f, PressureWarnCooldown - Dt);
+		GroundingCooldown = FMath::Max(0.f, GroundingCooldown - Dt);
+		ShipCollisionCooldown = FMath::Max(0.f, ShipCollisionCooldown - Dt);
+		const float PressRate = PressureDamageRatePctS(DepthM);
+		if (PressRate > 0.f)
+		{
+			ApplyHullDamage(PressRate * Dt, TEXT("水圧損傷"), true, false);
+			if (PressureWarnCooldown <= 0.f && HullIntegrity < 99.5f)
+			{
+				CrewSay(TEXT("潜舵員"), FString::Printf(TEXT("水圧で船体が軋んでいます！試験深度超過（深度 %.0f m、船体 %.0f%%）"), DepthM, HullIntegrity));
+				Say(FString::Printf(TEXT("水圧損傷！深度 %.0f m（船体 %.0f%%、F：浅く）"), DepthM, HullIntegrity));
+				UE_LOG(LogTemp, Log, TEXT("SubHit: pressure damage at %.0f m (rate %.2f%%/s) -> hull %.0f%%"), DepthM, PressRate, HullIntegrity);
+				PressureWarnCooldown = 5.f;
+			}
+		}
 	}
 
 	const FRotator YawOnly(0.f, HeadingDeg, 0.f);
@@ -404,14 +425,47 @@ void ASubmarinePawn::Float(float Dt)
 		{
 			P = GetActorLocation();
 			HeadingDeg = PrevHeading;
+			const float ImpactKn = FMath::Abs(SpeedMs) / KnToMs;
 			if (FMath::Abs(SpeedMs) > 0.5f && ContactCooldown <= 0.f)
 			{
-				CrewSay(TEXT("副長"), FString::Printf(TEXT("接触！　%.1f kn で岸壁・陸・船に当たって止まった（号令を逆にして離れる）"), FMath::Abs(SpeedMs) / KnToMs));
+				const float CollDmg = CollisionDamagePct(ImpactKn);
+				if (CollDmg > 0.f)
+				{
+					ApplyHullDamage(CollDmg, TEXT("障害物との高速衝突"), false, true);
+				}
+				else
+				{
+					CrewSay(TEXT("副長"), FString::Printf(TEXT("接触！　%.1f kn で岸壁・陸・船に当たって止まった（号令を逆にして離れる）"), ImpactKn));
+				}
 				ContactCooldown = 3.f;
 			}
 			SpeedMs = 0.f;
 		}
 		ContactCooldown = FMath::Max(0.f, ContactCooldown - Dt);
+	}
+	// shallow-depth collision with surface ships (draft / screws at periscope or surface depth, < 22 m)
+	if (DepthM < 22.f && ShipCollisionCooldown <= 0.f)
+	{
+		TArray<AActor*> Ships;
+		SubWeapons::GatherTargets(GetWorld(), Ships);
+		for (AActor* Ship : Ships)
+		{
+			if (!Ship || Ship->IsHidden())
+			{
+				continue;
+			}
+			FVector Origin, Extent;
+			Ship->GetActorBounds(false, Origin, Extent);
+			const float HitR = FMath::Clamp(FMath::Min(Extent.X, Extent.Y) + 2000.f, 2200.f, 5500.f);
+			if (FVector::Dist2D(P, Origin) < HitR)
+			{
+				const float RelKn = FMath::Abs(SpeedMs / KnToMs) + 6.f;
+				ApplyHullDamage(ShipCollisionDamagePct(RelKn), TEXT("水上艦との衝突"), false, true);
+				SpeedMs *= 0.3f;
+				ShipCollisionCooldown = 4.f;
+				break;
+			}
+		}
 	}
 	// float on the waves: heave from the middle, pitch / roll from the ends and sides (smoothed, a heavy hull)
 	const float Mid = WaterZAt(P);
@@ -582,7 +636,13 @@ void ASubmarinePawn::UpdateHud()
 	}
 	if (HullIntegrity < 99.5f || HitsTaken > 0)
 	{
-		W += FString::Printf(TEXT("  船体 %.0f%%（被弾 %d）"), HullIntegrity, HitsTaken);
+		W += HitsTaken > 0
+			? FString::Printf(TEXT("  船体 %.0f%%（損傷 %d）"), HullIntegrity, HitsTaken)
+			: FString::Printf(TEXT("  船体 %.0f%%"), HullIntegrity);
+		if (HullIntegrity < 50.f)
+		{
+			W += TEXT("（浸水・速力低下）");
+		}
 	}
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
 	W += FString::Printf(TEXT("\nソナー：%s %.0f km  %s"), bTowed ? TEXT("曳航ソナー") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
@@ -1396,24 +1456,39 @@ void ASubmarinePawn::ClearEscorts()
 	for (AActor* A : ToKill) { if (IsValid(A)) { A->Destroy(); } }
 }
 
-void ASubmarinePawn::OnEnemyTorpedoHit(const FVector& At)
+void ASubmarinePawn::ApplyHullDamage(float Pct, const TCHAR* Reason, bool bQuiet, bool bCountHit)
 {
-	HullIntegrity = FMath::Max(0.f, HullIntegrity - SubmarineMath::EnemyTorpDamagePct);
-	++HitsTaken;
-	UE_LOG(LogTemp, Log, TEXT("SubHit: submarine hit by enemy torpedo! hull %.0f%% (hits=%d)"), HullIntegrity, HitsTaken);
+	if (Pct <= 0.f)
+	{
+		return;
+	}
+	HullIntegrity = FMath::Max(0.f, HullIntegrity - Pct);
+	if (bCountHit)
+	{
+		++HitsTaken;
+	}
+	if (!bQuiet || HullIntegrity <= 0.f)
+	{
+		UE_LOG(LogTemp, Log, TEXT("SubHit: %s -%.1f%% -> hull %.0f%% (hits=%d)"), Reason, Pct, HullIntegrity, HitsTaken);
+	}
 	if (HullIntegrity <= 0.f)
 	{
-		CrewSay(TEXT("副長"), TEXT("甚大な損傷！緊急浮上・応急修理で船体を復旧します！"));
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("%sにより甚大な損傷！緊急浮上・応急修理で船体を復旧します！"), Reason));
 		Say(TEXT("甚大な損傷！緊急浮上・応急修理で船体 100% に復旧"));
 		bEmergencyBlow = true;
 		DepthOrderM = 0.f;
 		HullIntegrity = 100.f;
 	}
-	else
+	else if (!bQuiet)
 	{
-		CrewSay(TEXT("副長"), FString::Printf(TEXT("被弾！船体耐久 %.0f%%！デコイ発射または深く潜って回避せよ！"), HullIntegrity));
-		Say(FString::Printf(TEXT("被弾！船体耐久 %.0f%%（3：デコイで回避）"), HullIntegrity));
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("%s！損傷 %.0f%%、船体耐久 %.0f%%！"), Reason, Pct, HullIntegrity));
+		Say(FString::Printf(TEXT("%s！船体耐久 %.0f%%"), Reason, HullIntegrity));
 	}
+}
+
+void ASubmarinePawn::OnEnemyTorpedoHit(const FVector& At)
+{
+	ApplyHullDamage(SubmarineMath::EnemyTorpDamagePct, TEXT("敵魚雷直撃"), false, true);
 }
 
 void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
@@ -1930,6 +2005,8 @@ void ASubmarinePawn::Replenish()
 	TorpedoStock = 16;
 	MissilesLeft = 12;
 	DecoysLeft = 8;
+	HullIntegrity = 100.f;
+	HitsTaken = 0;
 	for (float& R : TubeReload) { R = 0.f; }
 	for (float& O : HatchOpen) { O = 0.f; }
 }

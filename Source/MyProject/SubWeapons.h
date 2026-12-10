@@ -32,6 +32,8 @@ namespace SubWeapons
 	 * a water column, and the ship breaks in two. A missile hits above the water: a fireball, and the ship burns.
 	 */
 	void HitTarget(AActor* Target, const FVector& At, ESubWeapon By);
+	/** Apply underwater shockwave blast damage to the player's submarine if within MaxRadiusM of At. */
+	void ApplyUnderwaterBlast(UWorld* World, const FVector& At, float MaxRadiusM, float MaxDamagePct, const TCHAR* Reason);
 	FString TargetName(const AActor* Target);
 
 	/** Phase 20 look. A Niagara system from /Game/CruiseShip/FX by name (falls back to NS_BowSpray), stopped after StopAfterS. */

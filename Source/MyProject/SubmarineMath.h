@@ -193,6 +193,63 @@ namespace SubmarineMath
 		return SubSpeedKn <= 10.f && DistToDecoyM < 900.f;
 	}
 
+	/** Shockwave damage (%) from a nearby underwater explosion (e.g. enemy torpedo detonating on a decoy, or own weapon).
+	 *  Decays smoothly to 0 at MaxRadiusM. Deeper water amplifies shock damage (pre-stressed hull: up to 1.5x at TestDepthM). */
+	inline float BlastDamagePct(float DistM, float MaxRadiusM, float MaxDamagePct, float DepthM = 0.f)
+	{
+		if (DistM < 0.f || MaxRadiusM <= 0.f || DistM >= MaxRadiusM || MaxDamagePct <= 0.f) { return 0.f; }
+		const float U = 1.f - DistM / MaxRadiusM;
+		const float DepthRatio = DepthM > 0.f ? (DepthM / TestDepthM > 1.f ? 1.f : DepthM / TestDepthM) : 0.f;
+		const float DepthMul = 1.f + 0.5f * DepthRatio;
+		return MaxDamagePct * U * std::sqrt(U) * DepthMul;
+	}
+
+	/** Hull pressure damage rate (%/s) when diving past TestDepthM (490 m) toward CrushDepthM (730 m). */
+	inline float PressureDamageRatePctS(float DepthM)
+	{
+		if (DepthM <= TestDepthM) { return 0.f; }
+		const float Span = CrushDepthM - TestDepthM;
+		const float U = (DepthM - TestDepthM) / (Span > 1.f ? Span : 1.f);
+		const float Clamped = U > 1.f ? 1.f : U;
+		return 5.f * Clamped * Clamped;
+	}
+
+	/** Impact damage (%) when striking a quay or land at speed (> 4 kn; gentle low-speed bumps cause no damage). */
+	inline float CollisionDamagePct(float ImpactSpeedKn)
+	{
+		const float Spd = std::fabs(ImpactSpeedKn);
+		if (Spd <= 4.f) { return 0.f; }
+		const float U = (Spd - 4.f) / 24.f;
+		const float Clamped = U > 1.f ? 1.f : U;
+		return 3.f + 22.f * Clamped;
+	}
+
+	/** Seabed hard-grounding damage (%) when descending into the seabed faster than 2.0 m/s (gentle bottoming is safe). */
+	inline float GroundingDamagePct(float SinkRateMs)
+	{
+		if (SinkRateMs <= 2.f) { return 0.f; }
+		const float U = (SinkRateMs - 2.f) / 6.f;
+		const float Clamped = U > 1.f ? 1.f : U;
+		return 4.f + 21.f * Clamped;
+	}
+
+	/** Shallow-depth collision damage (%) when colliding with a surface ship's hull or screws (depth < 22 m). */
+	inline float ShipCollisionDamagePct(float RelSpeedKn)
+	{
+		const float Spd = std::fabs(RelSpeedKn);
+		const float U = Spd / 25.f;
+		const float Clamped = U > 1.f ? 1.f : U;
+		return 5.f + 25.f * Clamped;
+	}
+
+	/** Maximum speed multiplier due to flooding/hull damage (1.0 above 50% hull, down to 0.75 at 0%). */
+	inline float DamageSpeedScale(float HullIntegrityPct)
+	{
+		if (HullIntegrityPct >= 50.f) { return 1.f; }
+		const float U = HullIntegrityPct <= 0.f ? 0.f : HullIntegrityPct / 50.f;
+		return 0.75f + 0.25f * U;
+	}
+
 	inline const char* OrderNameUtf8(int32_t Order)
 	{
 		static const char* Names[7] = {

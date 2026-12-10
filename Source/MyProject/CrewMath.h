@@ -198,6 +198,9 @@ namespace CrewMath
 	constexpr float EvadeDepthM = 250.f;
 	constexpr float EvadeDoneKm = 8.f;
 	constexpr float CloseKm = 2.f;       // a contact this close and closing: the AI captain evades
+	constexpr float EscortEvadeKm = 6.5f;   // an escort destroyer this close (or alert): the AI captain evades
+	constexpr float TorpDecoyTriggerM = 2400.f;
+	constexpr float TorpEvadeDepthM = 380.f;
 	constexpr float FireRangeKm = 5.f;   // following inside this: torpedo range
 
 	/** engine order to keep FollowKm astern: run up from far off, ease off near, stop when too close */
@@ -223,14 +226,30 @@ namespace CrewMath
 		return WantM < D ? WantM : D;
 	}
 
-	/** the AI captain's choice: evade a close, closing contact; follow one if any; else patrol */
-	inline ETask CaptainChoice(int32_t NumContacts, float NearestKm, bool bClosing)
+	/** the AI captain's choice: evade an enemy torpedo, an escort threat, or a close closing contact; follow one if any; else patrol */
+	inline ETask CaptainChoice(int32_t NumContacts, float NearestKm, bool bClosing, bool bEscortThreat = false, bool bEnemyTorp = false)
 	{
+		if (bEnemyTorp || bEscortThreat)
+		{
+			return ETask::Evade;
+		}
 		if (NumContacts <= 0)
 		{
 			return ETask::Patrol;
 		}
 		return (NearestKm < CloseKm && bClosing) ? ETask::Evade : ETask::Follow;
+	}
+
+	/** whether the AI captain should launch an acoustic decoy against an incoming enemy torpedo */
+	inline bool CaptainShouldDropDecoy(float NearestEnemyTorpM, float DecoyCooldownS)
+	{
+		return NearestEnemyTorpM >= 0.f && NearestEnemyTorpM <= TorpDecoyTriggerM && DecoyCooldownS <= 0.f;
+	}
+
+	/** beam-evasion heading (90 deg off the incoming torpedo bearing) so the decoy draws the seeker away */
+	inline float CaptainTorpEvadeHeadingDeg(float TorpBearingDeg)
+	{
+		return std::fmod(std::fmod(TorpBearingDeg + 90.f, 360.f) + 360.f, 360.f);
 	}
 
 	// ------------------------------------------------------------------------------------------ quick parser
