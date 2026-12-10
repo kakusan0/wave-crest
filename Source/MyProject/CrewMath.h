@@ -15,7 +15,7 @@
  */
 namespace CrewMath
 {
-	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task };
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage };
 	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
 	/** 21f: work handed to the crew (Phase21_SubAICrew.md 8). patrol: a box of 4 km legs; follow: keep 3 km astern of a
 	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port. */
@@ -40,6 +40,8 @@ namespace CrewMath
 		float AimKm = -1.f;
 		/** Task: what to do (Index: the contact for follow / evade, -1 = the selected or nearest one) */
 		ETask Task = ETask::None;
+		/** Voyage: destination port name (English port name from ports.csv, resolved from Japanese/English speech). */
+		std::wstring PortName;
 	};
 
 	/** How far each weapon may be sent to a point (km): the torpedo's run, the missile's fuel, the mine's own motor. */
@@ -162,6 +164,8 @@ namespace CrewMath
 				return EVerdict::NoContact;
 			}
 			return S.bEmergencyBlow ? EVerdict::Blowing : EVerdict::Ok;
+		case ECmd::Voyage:
+			return C.PortName.empty() ? EVerdict::Unknown : EVerdict::Ok;
 		default:
 			return EVerdict::Unknown;
 		}
@@ -353,6 +357,107 @@ namespace CrewMath
 			}
 			return 0;
 		}
+	}
+
+	/** Map Japanese (kanji / kana) place names to English port names in Content/CruiseShip/World/Data/ports.csv. */
+	inline std::wstring ResolvePortAlias(const wchar_t* Raw)
+	{
+		if (!Raw || !*Raw)
+		{
+			return std::wstring();
+		}
+		const std::wstring S(Raw);
+		struct FAlias { const wchar_t* Jp; const wchar_t* En; };
+		static const FAlias Table[] = {
+			// Japan (civilian & naval)
+			{ L"横須賀", L"Yokosuka" }, { L"よこすか", L"Yokosuka" }, { L"ヨコスカ", L"Yokosuka" },
+			{ L"横浜", L"Yokohama" }, { L"よこはま", L"Yokohama" }, { L"ヨコハマ", L"Yokohama" },
+			{ L"東京", L"Tokyo" }, { L"とうきょう", L"Tokyo" }, { L"トウキョウ", L"Tokyo" },
+			{ L"大阪", L"Osaka" }, { L"おおさか", L"Osaka" }, { L"オオサカ", L"Osaka" },
+			{ L"神戸", L"Kobe" }, { L"こうべ", L"Kobe" }, { L"コウベ", L"Kobe" },
+			{ L"呉", L"Kure" }, { L"くれ", L"Kure" },
+			{ L"舞鶴", L"Maizuru" }, { L"まいづる", L"Maizuru" },
+			{ L"福岡", L"Fukuoka" }, { L"博多", L"Fukuoka" }, { L"ふくおか", L"Fukuoka" }, { L"はかた", L"Fukuoka" },
+			{ L"函館", L"Hakodate" }, { L"はこだて", L"Hakodate" },
+			{ L"鹿児島", L"Kagoshima" }, { L"かごしま", L"Kagoshima" },
+			{ L"那覇", L"Naha" }, { L"沖縄", L"Naha" }, { L"なは", L"Naha" }, { L"おきなわ", L"Naha" },
+			// East Asia / Pacific / Indian Ocean
+			{ L"釜山", L"Busan" }, { L"プサン", L"Busan" }, { L"ぷさん", L"Busan" },
+			{ L"鎮海", L"Jinhae" }, { L"チンヘ", L"Jinhae" },
+			{ L"上海", L"Shanghai" }, { L"シャンハイ", L"Shanghai" },
+			{ L"香港", L"Hong Kong" }, { L"ホンコン", L"Hong Kong" },
+			{ L"基隆", L"Keelung" }, { L"台北", L"Keelung" }, { L"台湾", L"Keelung" },
+			{ L"寧波", L"Ningbo" }, { L"廈門", L"Xiamen" }, { L"アモイ", L"Xiamen" },
+			{ L"シンガポール", L"Singapore" }, { L"チャンギ", L"Changi" },
+			{ L"グアム", L"Apra Harbor" }, { L"アプラ", L"Apra Harbor" },
+			{ L"シドニー", L"Sydney" }, { L"ケアンズ", L"Cairns" },
+			{ L"ウラジオストク", L"Vladivostok" },
+			{ L"バンコク", L"Laem Chabang" }, { L"レムチャバン", L"Laem Chabang" },
+			{ L"ムンバイ", L"Bombay" }, { L"ボンベイ", L"Bombay" },
+			{ L"ドバイ", L"Dubai" }, { L"アブダビ", L"Abu Dhabi" },
+			{ L"ディエゴガルシア", L"Diego Garcia" },
+			// Americas
+			{ L"真珠湾", L"Pearl Harbor" }, { L"パールハーバー", L"Pearl Harbor" },
+			{ L"ホノルル", L"Honolulu" }, { L"ハワイ", L"Honolulu" },
+			{ L"サンディエゴ", L"San Diego" }, { L"ポイントロマ", L"Point Loma" },
+			{ L"ロサンゼルス", L"Los Angeles" }, { L"シアトル", L"Seattle" },
+			{ L"ニューヨーク", L"New York" }, { L"ノーフォーク", L"Norfolk" },
+			{ L"ハリファックス", L"Halifax" }, { L"サントス", L"Santos" },
+			{ L"グロトン", L"Groton" }, { L"キングスベイ", L"Kings Bay" },
+			// Europe / Africa
+			{ L"ロンドン", L"London" }, { L"ドーバー", L"Dover" }, { L"ベルファスト", L"Belfast" },
+			{ L"ロッテルダム", L"Rotterdam" }, { L"ハンブルク", L"Hamburg" }, { L"ブレーメン", L"Bremen" },
+			{ L"アントワープ", L"Antwerpen" },
+			{ L"マルセイユ", L"Marseille" }, { L"トゥーロン", L"Toulon" }, { L"カレー", L"Calais" }, { L"ボルドー", L"Bordeaux" },
+			{ L"バルセロナ", L"Barcelona" }, { L"バレンシア", L"Valencia" }, { L"ビルバオ", L"Bilbao" }, { L"ロタ", L"Rota" },
+			{ L"ピレウス", L"Piraeus" }, { L"アテネ", L"Piraeus" }, { L"タラント", L"Taranto" }, { L"ラスペツィア", L"La Spezia" },
+			{ L"ケープタウン", L"Cape Town" }, { L"ジブチ", L"Djibouti" },
+			{ L"ファスレーン", L"Faslane" }, { L"デボンポート", L"Devonport" }, { L"セヴェロモルスク", L"Severomorsk" },
+		};
+		for (const FAlias& A : Table)
+		{
+			if (S.find(A.Jp) != std::wstring::npos)
+			{
+				return std::wstring(A.En);
+			}
+		}
+		return std::wstring();
+	}
+
+	/** Extract a destination port name from a spoken/typed utterance (e.g. 「横浜に向かえ」「シンガポールへ航海」「Yokohama」).
+	 *  Checks Japanese aliases first, then falls back to ASCII port names (length >= 3, excluding units like km/kn). */
+	inline std::wstring ExtractVoyagePort(const wchar_t* Raw)
+	{
+		if (!Raw || !*Raw)
+		{
+			return std::wstring();
+		}
+		if (std::wstring Alias = ResolvePortAlias(Raw); !Alias.empty())
+		{
+			return Alias;
+		}
+		std::wstring Run, Best;
+		auto Flush = [&]()
+		{
+			while (!Run.empty() && Run.back() == L' ') { Run.pop_back(); }
+			bool bHasLower = false;
+			for (wchar_t C : Run) { if (C >= L'a' && C <= L'z') { bHasLower = true; break; } }
+			if (Run.size() >= 4 && bHasLower)
+			{
+				if (Run.size() > Best.size()) { Best = Run; }
+			}
+			Run.clear();
+		};
+		for (const wchar_t* P = Raw; *P; ++P)
+		{
+			const wchar_t Ch = *P;
+			const bool bAlpha = (Ch >= L'A' && Ch <= L'Z') || (Ch >= L'a' && Ch <= L'z') || Ch == L'-';
+			if (bAlpha) { Run.push_back(Ch); }
+			else if (Ch == L' ' && !Run.empty()) { Run.push_back(L' '); }
+			else { Flush(); }
+		}
+		Flush();
+		return Best;
 	}
 
 	/** Understands the common bridge orders without the LLM. Returns how many orders were written to Out (0 = not
@@ -667,6 +772,18 @@ namespace CrewMath
 			if (!bLater && Count < MaxOut)
 			{
 				Out[Count++] = Merged[K];
+			}
+		}
+		if ((Count == 0 || (Count == 1 && Out[0].Type == ECmd::Task && Out[0].Task == ETask::GoToPort)) && MaxOut > 0)
+		{
+			if (const std::wstring Port = ExtractVoyagePort(Text); !Port.empty())
+			{
+				FCmd V;
+				V.Type = ECmd::Voyage;
+				V.PortName = Port;
+				Out[0] = V;
+				if (bWhole) { *bWhole = true; }
+				return 1;
 			}
 		}
 		return Count;

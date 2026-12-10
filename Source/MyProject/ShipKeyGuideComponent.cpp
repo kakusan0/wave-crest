@@ -4,6 +4,10 @@
 #include "SubmarinePawn.h"
 #include "ShipHarbourComponent.h"
 #include "WorldMapWidget.h"
+#include "VoyageSubsystem.h"
+#include "CrewVoiceSubsystem.h"
+#include "CrewMath.h"
+#include "HAL/IConsoleManager.h"
 #include "ShipVoyageComponent.h"
 #include "ShipTrafficComponent.h"
 #include "HarbourVarietyComponent.h"
@@ -349,6 +353,10 @@ void UShipKeyGuideComponent::SetupInput()
 	RadarAction->ValueType = EInputActionValueType::Boolean;
 	RadarAction->bConsumeInput = false;
 	Mapping->MapKey(RadarAction, EKeys::Tab);
+	VoicePortAction = NewObject<UInputAction>(this, TEXT("IA_ShipVoicePort"));
+	VoicePortAction->ValueType = EInputActionValueType::Boolean;
+	VoicePortAction->bConsumeInput = false;
+	Mapping->MapKey(VoicePortAction, EKeys::Q);
 	Sub->AddMappingContext(Mapping, 210);
 	Sub->AddMappingContext(VesselMapping, 220);
 	EI->BindAction(VesselAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleVessel);
@@ -369,6 +377,8 @@ void UShipKeyGuideComponent::SetupInput()
 	EI->BindAction(WeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::CycleWeatherAtSea);
 	EI->BindAction(WorldMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleWorldMap);
 	EI->BindAction(RadarAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleRadar);
+	EI->BindAction(VoicePortAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::OnVoicePortTalk);
+	EI->BindAction(VoicePortAction, ETriggerEvent::Completed, this, &UShipKeyGuideComponent::OnVoicePortTalk);
 	GetWorld()->GetTimerManager().ClearTimer(InputTimer);
 
 	Radar = CreateWidget<URadarWidget>(PC, URadarWidget::StaticClass());
@@ -618,6 +628,7 @@ void UShipKeyGuideComponent::Refresh()
 		K({TEXT("N")}, TEXT("航路ガイドの表示")),
 		K({TEXT("M")}, TEXT("電子海図（航路計画）")),
 		K({TEXT("O")}, TEXT("世界の航海（世界地図）")),
+		K({TEXT("Q")}, TEXT("マイクで地名を伝える（世界地図を開かずに航路設定。例：釜山へ・ホノルルに向かえ）")),
 		K({TEXT("Tab")}, TEXT("PPI レーダー表示の切替")),
 		K({TEXT("V")}, TEXT("船内を歩く")),
 	};
@@ -658,7 +669,7 @@ void UShipKeyGuideComponent::Refresh()
 			K({TEXT("N")}, TEXT("ガイドライン・目標の印・距離の表示（撮影のときは消す）")),
 		});
 		AddG(TEXT("乗員（AI）"), {
-			K({TEXT("Q")}, TEXT("押している間、マイクで号令（離すと乗員に伝わる。例：面舵、針路 090、前進全速、S3 に魚雷、方位 090 距離 5 キロに魚雷）")),
+			K({TEXT("Q")}, TEXT("押している間、マイクで号令（離すと乗員に伝わる。例：面舵、針路 090、前進全速、S3 に魚雷、横浜に向かえ）")),
 			K({TEXT("K")}, TEXT("艦長モード（AI の艦長が指揮：哨戒・追尾・回避）⇔ 副長モード。号令で「哨戒」「S3 を追尾」「回避」「帰港」も任せられる")),
 		});
 	}
@@ -960,4 +971,127 @@ void UShipKeyGuideComponent::SetShipShown(bool bShown)
 	{
 		Harbour->SetTugsAway(!bShown);   // the tugs lay ahead of the berth, right across the submarine's bow
 	}
+}
+
+void UShipKeyGuideComponent::OnVoicePortTalk(const FInputActionValue& V)
+{
+	UCrewVoiceSubsystem* Voice = UCrewVoiceSubsystem::Get(this);
+	if (!Voice)
+	{
+		return;
+	}
+	if (V.Get<bool>())
+	{
+		Voice->EnsureStarted();
+		if (!Voice->CanHear())
+		{
+			UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: voice not ready (%s)"), *Voice->StateText());
+			return;
+		}
+		bShipVoiceTalking = Voice->StartListening();
+		return;
+	}
+	if (!bShipVoiceTalking)
+	{
+		return;
+	}
+	bShipVoiceTalking = false;
+	TWeakObjectPtr<UShipKeyGuideComponent> Weak(this);
+	Voice->StopListening([Weak](bool bOk, const FString& Heard, const FString& Fixed, double)
+	{
+		if (UShipKeyGuideComponent* Self = Weak.Get())
+		{
+			if (!bOk)
+			{
+				UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: heard nothing (%s)"), *Heard);
+				return;
+			}
+			const FString Msg = Self->ApplyShipVoiceDestination(Fixed.IsEmpty() ? Heard : Fixed);
+			if (UCrewVoiceSubsystem* Vc = UCrewVoiceSubsystem::Get(Self))
+			{
+				Vc->Speak(TEXT("副長"), Msg, Self);
+			}
+		}
+	});
+}
+
+FString UShipKeyGuideComponent::ApplyShipVoiceDestination(const FString& RawText)
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V)
+	{
+		return TEXT("航海システムが利用できません");
+	}
+	const std::wstring Extracted = CrewMath::ExtractVoyagePort(*RawText);
+	const FString Query = Extracted.empty() ? RawText.TrimStartAndEnd() : FString(Extracted.c_str());
+	int32 ToPort = -1;
+	const TArray<FVoyagePort>& All = V->GetPorts();
+	const int32 Exact = V->FindPort(Query);
+	if (Exact >= 0 && All.IsValidIndex(Exact) && All[Exact].bCivil)
+	{
+		ToPort = Exact;
+	}
+	else
+	{
+		for (int32 I = 0; I < All.Num(); ++I)
+		{
+			if (All[I].bCivil && All[I].Name.Contains(Query, ESearchCase::IgnoreCase))
+			{
+				ToPort = I;
+				break;
+			}
+		}
+	}
+	if (ToPort < 0)
+	{
+		const FString Msg = FString::Printf(TEXT("「%s」という民間港は海図に見つかりません"), *Query);
+		UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: %s (raw=%s)"), *Msg, *RawText);
+		return Msg;
+	}
+	const FString DestName = All[ToPort].Name;
+	if (V->State == EVoyageState::AtSea)
+	{
+		if (V->SetItineraryFromSea({ ToPort }))
+		{
+			const FString Msg = FString::Printf(TEXT("現在位置から %s への航路を設定しました（残り %.0f km）"), *DestName, V->Route.TotalKm);
+			UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: %s"), *Msg);
+			return Msg;
+		}
+		return FString::Printf(TEXT("%s への海路が見つかりません"), *DestName);
+	}
+	int32 FromPort = V->Route.ToPort >= 0 && All.IsValidIndex(V->Route.ToPort) && All[V->Route.ToPort].bCivil
+		? V->Route.ToPort : V->FindPort(TEXT("Yokohama"));
+	if (FromPort < 0) { FromPort = 0; }
+	if (FromPort == ToPort)
+	{
+		const FString Msg = FString::Printf(TEXT("すでに %s に停泊しています"), *DestName);
+		UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: %s"), *Msg);
+		return Msg;
+	}
+	if (V->SetVoyage(FromPort, ToPort))
+	{
+		const FString Msg = FString::Printf(TEXT("%s への航路を設定しました（距離 %.0f km）"), *DestName, V->Route.TotalKm);
+		UE_LOG(LogTemp, Log, TEXT("ShipVoicePort: %s"), *Msg);
+		return Msg;
+	}
+	return FString::Printf(TEXT("%s への海路が見つかりません"), *DestName);
+}
+
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs GVoyageVoiceCmd(TEXT("Voyage.Voice"),
+		TEXT("Set a voyage destination by spoken/typed place name without opening the world map (cruise ship or submarine). Example: Voyage.Voice 釜山に向かえ"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World || Args.Num() == 0) { return; }
+			const FString Text = FString::Join(Args, TEXT(" "));
+			for (TActorIterator<AActor> It(World); It; ++It)
+			{
+				if (UShipKeyGuideComponent* KG = It->FindComponentByClass<UShipKeyGuideComponent>())
+				{
+					KG->ApplyShipVoiceDestination(Text);
+					return;
+				}
+			}
+		}));
 }

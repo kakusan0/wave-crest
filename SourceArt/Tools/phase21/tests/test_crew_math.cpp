@@ -296,6 +296,19 @@ int main()
 		CHECK(CaptainChoice(0, 1e9f, false, false, true) == ETask::Evade);
 		CHECK(CaptainShouldDropDecoy(1800.f, 0.f) && !CaptainShouldDropDecoy(3000.f, 0.f) && !CaptainShouldDropDecoy(1200.f, 5.f));
 		CHECK(CaptainTorpEvadeHeadingDeg(350.f) == 80.f && CaptainTorpEvadeHeadingDeg(90.f) == 180.f);
+
+		// voice destination without opening world map (Japanese aliases & ASCII port names)
+		N = ParseQuick(L"横浜に向かえ", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Yokohama");
+		N = ParseQuick(L"シンガポールへ航海", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Singapore");
+		N = ParseQuick(L"真珠湾に帰港", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Pearl Harbor");
+		N = ParseQuick(L"ホノルル", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Honolulu");
+		N = ParseQuick(L"Busan へ行け", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Busan");
+		CHECK(Validate(C[0], S) == EVerdict::Ok);
 	}
 
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);

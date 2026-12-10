@@ -543,6 +543,71 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		default: break;
 		}
 		break;
+	case ECmd::Voyage:
+	{
+		UVoyageSubsystem* VS = UVoyageSubsystem::Get(this);
+		const FString Query(C.PortName.c_str());
+		if (!VS)
+		{
+			Line = TEXT("航海システムが利用できません");
+			break;
+		}
+		int32 ToPort = VS->FindPort(Query);
+		if (ToPort < 0)
+		{
+			const TArray<FVoyagePort>& All = VS->GetPorts();
+			for (int32 I = 0; I < All.Num(); ++I)
+			{
+				if (All[I].Name.Contains(Query, ESearchCase::IgnoreCase))
+				{
+					ToPort = I;
+					break;
+				}
+			}
+		}
+		if (ToPort < 0)
+		{
+			Line = FString::Printf(TEXT("「%s」という港は海図に見つかりません"), *Query);
+			break;
+		}
+		const FString DestName = VS->GetPorts()[ToPort].Name;
+		if (VS->State == EVoyageState::AtSea)
+		{
+			if (VS->SetItineraryFromSea({ ToPort }))
+			{
+				if (bCaptainMode) { CaptainPauseT = 120.f; }
+				StartCrewTask(ETask::GoToPort, nullptr, false);
+				Line = FString::Printf(TEXT("現在位置から %s へ航路を引きました（残り %.0f km）。前進全速"), *DestName, VS->Route.TotalKm);
+				UE_LOG(LogTemp, Log, TEXT("Crew: voice voyage from sea -> %s (%.0f km)"), *DestName, VS->Route.TotalKm);
+			}
+			else
+			{
+				Line = FString::Printf(TEXT("%s への海路が見つかりません"), *DestName);
+			}
+		}
+		else
+		{
+			int32 FromPort = VS->SubAtPort >= 0 ? VS->SubAtPort : (VS->SubHomePort >= 0 ? VS->SubHomePort : VS->FindPort(TEXT("Yokosuka")));
+			if (FromPort < 0) { FromPort = 0; }
+			if (FromPort == ToPort)
+			{
+				Line = FString::Printf(TEXT("すでに %s に停泊しています"), *DestName);
+				break;
+			}
+			if (VS->SetVoyage(FromPort, ToPort))
+			{
+				if (bCaptainMode) { CaptainPauseT = 120.f; }
+				StartCrewTask(ETask::GoToPort, nullptr, false);
+				Line = FString::Printf(TEXT("%s への航路を設定しました（距離 %.0f km）。出港します"), *DestName, VS->Route.TotalKm);
+				UE_LOG(LogTemp, Log, TEXT("Crew: voice voyage from port -> %s (%.0f km)"), *DestName, VS->Route.TotalKm);
+			}
+			else
+			{
+				Line = FString::Printf(TEXT("%s への海路が見つかりません"), *DestName);
+			}
+		}
+		break;
+	}
 	case ECmd::Cancel:
 		// keep things as they are now
 		bHeadingHold = true;
@@ -780,14 +845,17 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 	case ETask::GoToPort:
 	{
 		const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
-		if (!V || V->State != EVoyageState::AtSea || V->bFreeSail)
+		if (!V || (V->State != EVoyageState::AtSea && V->State != EVoyageState::Planned) || V->bFreeSail)
 		{
-			StopCrewTask(TEXT("行き先の港がありません（O の世界地図で港を決めてください）"));
+			StopCrewTask(TEXT("行き先の港がありません（O の世界地図か Q の音声で港を決めてください）"));
 			return;
 		}
 		Order = 3;
-		DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
-		Steer(float(V->HeadingDeg));
+		if (V->State == EVoyageState::AtSea)
+		{
+			DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+			Steer(float(V->HeadingDeg));
+		}
 		break;
 	}
 	default:
@@ -1052,6 +1120,19 @@ namespace
 				return false;
 			}
 		}
+		else if (Type == TEXT("voyage"))
+		{
+			C.Type = ECmd::Voyage;
+			if (O->TryGetStringField(TEXT("port"), Str) && !Str.IsEmpty())
+			{
+				const std::wstring Alias = CrewMath::ResolvePortAlias(*Str);
+				C.PortName = Alias.empty() ? std::wstring(*Str) : Alias;
+			}
+			if (C.PortName.empty())
+			{
+				return false;
+			}
+		}
 		else { return false; }
 		return true;
 	}
@@ -1205,6 +1286,7 @@ namespace
 		TEXT("地点を方位と距離で言われたら fire に bearing（0〜359。北東 45 など）と km（キロメートル。メートルは 1000 で割る）を付け、target は入れない。距離だけなら km だけ（まっすぐ前）\n")
 		TEXT("- decoy：デコイ　- report：状況報告（報告しろと言われたら report を入れる）　- cancel：いまの命令を取り消して今の針路・深さを保つ\n")
 		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れのときに使う\n")
+		TEXT("- voyage：世界地図を開かずに地名（港）へ航路を引く。port に英語の港名を入れる（例：Yokohama、Yokosuka、Busan、Shanghai、Singapore、Honolulu、Pearl Harbor、Piraeus 等）\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
 		TEXT("- contacts にない番号は使わない（そのときは commands を空にして say で言う）。\n")
@@ -1234,10 +1316,11 @@ namespace
 		TEXT("「この海域を哨戒しろ」→ {\"say\":\"哨戒にかかります\",\"commands\":[{\"type\":\"task\",\"task\":\"patrol\"}]}\n")
 		TEXT("「S3 をつけろ、見失うな」→ {\"say\":\"S3 を追尾します\",\"commands\":[{\"type\":\"task\",\"task\":\"follow\",\"contact\":\"S3\"}]}\n")
 		TEXT("「あいつから逃げろ」→ {\"say\":\"S4 を回避します\",\"commands\":[{\"type\":\"task\",\"task\":\"evade\",\"contact\":\"S4\"}]}（selected が S4 のとき）\n")
-		TEXT("「港へ帰れ」→ {\"say\":\"行き先の港へ向かいます\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n");
+		TEXT("「港へ帰れ」→ {\"say\":\"行き先の港へ向かいます\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n")
+		TEXT("「横浜に向かえ」→ {\"say\":\"横浜への航路を引きます\",\"commands\":[{\"type\":\"voyage\",\"port\":\"Yokohama\"}]}\n");
 
 	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
-		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port"]},)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port"]},"port":{"type":"string"},)")
 		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
 		TEXT(R"("mode":{"type":"string","enum":["active","passive"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
 		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");

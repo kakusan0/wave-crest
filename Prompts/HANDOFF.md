@@ -32,6 +32,12 @@
 7. ~~**気づいている問題**~~（12-10 に整理・修正済み）：~~カジノからプールデッキに出て E で戻ると暗い救命艇の場所に出る~~（12-09 夜）。~~RATING と ★ の評価の食い違い~~（`航海評価 ★` と明記して港の着岸評価と区別）。~~徒歩モード（V）で左下にレーダーが残る件~~（`RadarWidget` で徒歩中は非表示に修正・確認）。~~燃料 14% 試験後の半速後進~~（停止中に V で自動航行「速度保持 0.0 kn」が入った仕様によるものと確認）。~~起動直後に `ShipOrbit: start` が 3 回出た件~~（起動 2 秒未満は中ボタン開始を無視するガード追加）。~~港のタグボートが潜水艦の前をふさぐ~~（12-09 夜）。~~水中ポストプロセスの不安定さ~~（`UpdateBoatUnderwater` で `PostProcessBlendWeight = 1.f` を毎フレーム保証）。
 8. **ユーザーに頼むこと（21f）**：本物の K キーで艦長モード、声で「S3 をつけろ」「この海域を哨戒しろ」など（AI の読み取り）。
 
+**12-10（Antigravity）：世界地図を開かずにマイクで地名を伝達する機能（客船・潜水艦両対応、コミット・プッシュ済み）**
+- `CrewMath.h`：`ECmd::Voyage`・`ResolvePortAlias`（日本語の港名 60 か所以上：横須賀・横浜・東京・大阪・神戸・呉・舞鶴・福岡/博多・函館・鹿児島・那覇/沖縄・釜山・上海・香港・シンガポール・ホノルル・真珠湾・サンディエゴ・ニューヨーク・シドニー・ロンドン・マルセイユ等）・`ExtractVoyagePort` を実装し、`ParseQuick` で即応パース（`test_crew_math.cpp` 追加、`run_unit_tests.bat` 全通過）。
+- 潜水艦（`SubmarineCrew.cpp`）：`Q` キー（マイク）または `Crew.Say` で「シンガポールへ航海」「横浜に向かえ」「真珠湾に帰港」等と言うと、世界地図を開かずに `SetVoyage`（港）または `SetItineraryFromSea`（外洋）で航路を設定し、そのまま出港・変針を開始。辞書にない世界の全 276 港もローカル AI 副長（`voyage` 命令、`port` フィールド）が英語港名へ変換して対応。
+- 客船（`ShipKeyGuideComponent.h/.cpp`）：客船にも `Q` キー長押し（マイク）と `Voyage.Voice <文>` を追加し、民間港（`bCivil`）へ直接航路設定＋音声復唱に対応。
+- 確認：`WaveCrestEditor` ビルド成功、`-game`（`p21_voice_port.ps1 -Tag vport2`）で潜水艦 `Crew.Say シンガポールへ航海`（5567 km 航路設定＆自動出港）および客船 `Voyage.Voice 釜山に向かえ`（4811 km 航路設定）を確認。取扱説明書 `Docs/WAVE_CREST_取扱説明書.md` 反映済み。
+
 **12-10（Antigravity）：ソースコード全体の最適化（コミット・プッシュ済み）**
 - `SubmarinePawn.cpp`：水中カメラ時に毎フレーム走っていた `TObjectIterator<UNiagaraComponent>`（雨雪非表示）と 1 フレーム 3〜4 回の `TObjectIterator<UDirectionalLightComponent>`（水中光量計算）をキャッシュ化。毎フレーム 6 回走っていた `TActorIterator<AWaterBody>` も `AddIgnoredWaterBodies` でキャッシュし、`HullClearance` の毎フレームヒープ確保をメンバー配列再利用へ、浅深度水上艦衝突スキャンを 5 Hz へ最適化。
 - `SeaStateDirector.cpp`：`CurrentRain` と `AddFoam` で共通の `FindDirectorCached` を使い `TActorIterator` を O(1) 化。

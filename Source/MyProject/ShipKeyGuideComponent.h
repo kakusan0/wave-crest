@@ -58,6 +58,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleRadar();
 	/** F2 in port: command the submarine SSN-01 instead of the cruise ship, and back (Phase 20). */
 	UFUNCTION(BlueprintCallable, Category = "KeyGuide") void ToggleVessel();
+	/** Set cruise ship voyage destination from spoken/typed place name without opening the world map. */
+	FString ApplyShipVoiceDestination(const FString& RawText);
 
 	/** Shown when a game starts (F1 hides it). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "KeyGuide") bool bOpenAtStart = true;
@@ -113,6 +115,10 @@ private:
 	void ToggleFilming();
 	bool bFilming = false;
 	UPROPERTY(Transient) TObjectPtr<class UInputAction> FilmAction;
+	/** Q on cruise ship: push-to-talk microphone to set a voyage destination port by voice without opening the world map. */
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> VoicePortAction;
+	bool bShipVoiceTalking = false;
+	void OnVoicePortTalk(const FInputActionValue& V);
 	void CallShipFunction(const TCHAR* Name);
 	void SetShipHudVisible(bool bVisible);
 	void SetShipShown(bool bShown);
