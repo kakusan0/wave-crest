@@ -1,4 +1,4 @@
-#include "ShipWalker.h"
+﻿#include "ShipWalker.h"
 #include "ShipWalkComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -56,6 +56,9 @@ void AShipWalker::BuildInput()
 	UseAction = MakeAction(TEXT("IA_WalkUse"), EInputActionValueType::Boolean);
 	BetUpAction = MakeAction(TEXT("IA_WalkBetUp"), EInputActionValueType::Boolean);
 	BetDownAction = MakeAction(TEXT("IA_WalkBetDown"), EInputActionValueType::Boolean);
+	SideLeftAction = MakeAction(TEXT("IA_WalkSideLeft"), EInputActionValueType::Boolean);
+	SideRightAction = MakeAction(TEXT("IA_WalkSideRight"), EInputActionValueType::Boolean);
+	ClearAction = MakeAction(TEXT("IA_WalkClear"), EInputActionValueType::Boolean);
 
 	Mapping = NewObject<UInputMappingContext>(this, TEXT("IMC_Walk"));
 	auto Map = [this](UInputAction* A, const FKey& Key, bool bSwizzle, bool bNegate)
@@ -86,6 +89,10 @@ void AShipWalker::BuildInput()
 	// seated at a slot machine (Phase 19b): the arrows change the bet (walking, they still walk)
 	Map(BetUpAction, EKeys::Up, false, false);
 	Map(BetDownAction, EKeys::Down, false, false);
+	// at the roulette (Phase 19d): the place of the bet and taking it back
+	Map(SideLeftAction, EKeys::Left, false, false);
+	Map(SideRightAction, EKeys::Right, false, false);
+	Map(ClearAction, EKeys::BackSpace, false, false);
 }
 
 void AShipWalker::PawnClientRestart()
@@ -116,6 +123,9 @@ void AShipWalker::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 		EI->BindAction(UseAction, ETriggerEvent::Started, this, &AShipWalker::Use);
 		EI->BindAction(BetUpAction, ETriggerEvent::Started, this, &AShipWalker::BetUp);
 		EI->BindAction(BetDownAction, ETriggerEvent::Started, this, &AShipWalker::BetDown);
+		EI->BindAction(SideLeftAction, ETriggerEvent::Started, this, &AShipWalker::SideLeft);
+		EI->BindAction(SideRightAction, ETriggerEvent::Started, this, &AShipWalker::SideRight);
+		EI->BindAction(ClearAction, ETriggerEvent::Started, this, &AShipWalker::ClearBets);
 	}
 }
 
@@ -189,4 +199,19 @@ void AShipWalker::Tick(float DeltaSeconds)
 	{
 		Controller->SetControlRotation(GetControlRotation() + FRotator(0.f, TestTurnRate * DeltaSeconds, 0.f));
 	}
+}
+
+void AShipWalker::SideLeft(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid()) { WalkOwner->SlotSide(-1); }
+}
+
+void AShipWalker::SideRight(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid()) { WalkOwner->SlotSide(+1); }
+}
+
+void AShipWalker::ClearBets(const FInputActionValue&)
+{
+	if (WalkOwner.IsValid()) { WalkOwner->SlotClear(); }
 }

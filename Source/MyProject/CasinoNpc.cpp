@@ -20,11 +20,12 @@ namespace
 
 	UAnimSequence* Anim(const TCHAR* Name)
 	{
-		static TMap<FString, TObjectPtr<UAnimSequence>> Cache;
+		// weak: a motion nobody plays can be unloaded, and a strong pointer in a static would then dangle (crash in 0.18.0)
+		static TMap<FString, TWeakObjectPtr<UAnimSequence>> Cache;
 		const FString Key = FString::Printf(TEXT("A_Npc_%s"), Name);
-		if (TObjectPtr<UAnimSequence>* F = Cache.Find(Key))
+		if (const TWeakObjectPtr<UAnimSequence>* F = Cache.Find(Key))
 		{
-			if (IsValid(*F)) { return *F; }
+			if (UAnimSequence* A = F->Get()) { return A; }
 		}
 		UAnimSequence* A = LoadNpc<UAnimSequence>(*Key);
 		Cache.Add(Key, A);
@@ -131,10 +132,12 @@ void ACasinoNpc::Setup(USkeletalMesh* Mesh, ECasinoNpcRole InRole, FRandomStream
 		C.Add(TEXT("Npc_Accent"), Pick(Rng, Bright));
 		C.Add(TEXT("Npc_Trim"), Pick(Rng, Bright));
 	}
-	static TObjectPtr<UMaterialInterface> Base = nullptr;
-	if (!IsValid(Base))
+	static TWeakObjectPtr<UMaterialInterface> BaseRef;
+	UMaterialInterface* Base = BaseRef.Get();
+	if (!Base)
 	{
 		Base = LoadNpc<UMaterialInterface>(TEXT("M_NpcColor"));
+		BaseRef = Base;
 	}
 	const TArray<FName> Slots = Body->GetMaterialSlotNames();
 	for (int32 I = 0; I < Slots.Num(); ++I)
@@ -148,6 +151,12 @@ void ACasinoNpc::Setup(USkeletalMesh* Mesh, ECasinoNpcRole InRole, FRandomStream
 	}
 	Loop(Idle(), true);
 	NextAct = Rng.FRandRange(3.f, 15.f);
+}
+
+void ACasinoNpc::Gesture(const TCHAR* Name)
+{
+	Once(Anim(Name));
+	NextAct = Rng.FRandRange(6.f, 16.f);
 }
 
 void ACasinoNpc::PlaceLocal(const FVector& Local, float InYaw)
@@ -217,8 +226,7 @@ void ACasinoNpc::Tick(float Dt)
 		if (R < 0.75f) { Once(Anim(TEXT("DealerDeal"))); } else { Once(Anim(TEXT("Bow"))); }
 		break;
 	case ECasinoNpcRole::Roulette:
-		if (R < 0.6f) { Once(Anim(TEXT("DealerSpin"))); } else if (R < 0.8f) { Once(Anim(TEXT("Bow"))); }
-		break;
+		break;   // spins with the wheel (ACasinoRoulette)
 	default:
 		break;
 	}
@@ -227,7 +235,7 @@ void ACasinoNpc::Tick(float Dt)
 // ---------------------------------------------------------------------------------------------- the crowd
 
 void ACasinoNpc::SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShipRoomSpec& R, const URoomTypeData* Type, int32 Seed,
-	TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken)
+	TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken)
 {
 	if (!World || !ShipBody || !Type)
 	{
@@ -315,7 +323,7 @@ void ACasinoNpc::SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShi
 			// two people watching behind the stools
 			for (int32 I = 0; I < 2; ++I)
 			{
-				Spawn(Guest(), ECasinoNpcRole::Watcher, At(-90.f + 130.f * I + Rng.FRandRange(-20.f, 20.f), 175.f), PieceYaw - 90.f + Rng.FRandRange(-20.f, 20.f));
+				Spawn(Guest(), ECasinoNpcRole::Watcher, At(-90.f + 130.f * I + Rng.FRandRange(-20.f, 20.f), 215.f), PieceYaw - 90.f + Rng.FRandRange(-20.f, 20.f));
 			}
 		}
 		else if (Name.Contains(TEXT("Blackjack")) || Name.Contains(TEXT("Stud")))
@@ -363,6 +371,10 @@ void ACasinoNpc::SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShi
 		for (int32 I = 0; I < Want; ++I)
 		{
 			const int32 K = Order[I];
+			if (SeatRole == ECasinoNpcRole::StoolGuest)
+			{
+				StoolTaken.Add(K);
+			}
 			Spawn(Guest(), SeatRole, At(Seats[K].X, Seats[K].Y), Faces[K]);
 		}
 	}

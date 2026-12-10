@@ -110,6 +110,21 @@ class Part:
         res = bmesh.ops.create_cone(self.bm, cap_ends=True, segments=seg, radius1=r, radius2=r if r2 is None else r2, depth=h, matrix=M)
         self._tag(res["verts"], m, smooth=seg >= 8)
 
+    def ring(self, c, r_out, r_in, z0, z1, m, seg=40):
+        """A flat ring (tube) round the z axis through c: outer and inner walls, top and bottom."""
+        idx = self._mi(m)
+        M = self.M[-1]
+
+        def circ(r, z):
+            return [self.bm.verts.new(M @ Vector((c[0] + r * math.cos(TAU * i / seg), c[1] + r * math.sin(TAU * i / seg), z)))
+                    for i in range(seg)]
+        ob, ot, ib, it = circ(r_out, z0), circ(r_out, z1), circ(r_in, z0), circ(r_in, z1)
+        for i in range(seg):
+            j = (i + 1) % seg
+            for q in ((ob[i], ob[j], ot[j], ot[i]), (ib[j], ib[i], it[i], it[j]), (ot[i], ot[j], it[j], it[i]), (ob[j], ob[i], ib[i], ib[j])):
+                f = self.bm.faces.new(q)
+                f.material_index = idx
+
     def ball(self, c, r, m, sub=1, sz=1.0):
         M = self.M[-1] @ Matrix.Translation(Vector(c)) @ Matrix.Diagonal((1, 1, sz, 1))
         res = bmesh.ops.create_icosphere(self.bm, subdivisions=sub, radius=r, matrix=M)
@@ -270,8 +285,11 @@ def f_roulette(col):
                 p.cyl((x, y, top + 0.002), 0.03, 0.003, "Int_Accent", seg=10)
     p.boxr(-1.25, 0.31, -0.45, -0.3, top, top + 0.003, "Int_Linen")              # outside bets strip
     # wheel bowl (the rotor is SM_Casino_RouletteRotor, placed at (1.0, 0, top + 0.02))
-    p.cyl((1.0, 0.0, top + 0.06), 0.5, 0.12, "Int_Wood", seg=40)
-    p.cyl((1.0, 0.0, top + 0.115), 0.44, 0.02, "Int_Trim", seg=40)
+    # open bowl: a floor under the rotor, the wall, the ball track inside the wall and a brass rim (19d: the rotor shows)
+    p.cyl((1.0, 0.0, top + 0.02), 0.5, 0.04, "Int_Wood", seg=40)
+    p.ring((1.0, 0.0), 0.5, 0.455, top, top + 0.15, "Int_Wood")
+    p.ring((1.0, 0.0), 0.455, 0.405, top + 0.12, top + 0.13, "Int_Linen")
+    p.ring((1.0, 0.0), 0.505, 0.455, top + 0.15, top + 0.16, "Int_Trim")
     # dealer side: chip tray and marker
     chip_tray(p, -1.0, -0.2, 0.55, top)
     p.cyl((-0.3, 0.0, top + 0.05), 0.02, 0.1, "Int_Trim", seg=10)

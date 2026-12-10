@@ -42,6 +42,8 @@ public:
 	/** takes the bet, picks the stops and pays the line; bOk false when the chips do not cover the bet */
 	FSlotSpin SpinSlot(int32 Bet);
 	void SetSeed(int32 Seed) { Rng.Initialize(Seed); }
+	/** the roulette's next number, 0..36 (Phase 19d) */
+	int32 RollRoulette() { return Rng.RandRange(0, 36); }
 	const UCasinoSaveGame* Stats() const { return Save; }
 
 private:

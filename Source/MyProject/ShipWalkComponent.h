@@ -15,6 +15,7 @@ class UInputMappingContext;
 class UTextBlock;
 class UCasinoSlotWidget;
 class ACasinoNpc;
+class ACasinoRoulette;
 
 /** One room of the ship's interior deck, in the ship's local space (cm). Origin = the room's corner (see ARoomBuilder). */
 USTRUCT(BlueprintType)
@@ -80,6 +81,9 @@ public:
 	bool IsSeated() const { return Seat != INDEX_NONE; }
 	void SlotSpin();
 	void SlotBet(int32 Dir);
+	/** at the roulette (Phase 19d): ←→ the bet's place, BackSpace takes this round's chips back */
+	void SlotSide(int32 Dir);
+	void SlotClear();
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") FName AttachTo = TEXT("ShipBody");
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Walk") TSoftObjectPtr<UInteriorKitData> Kit;
@@ -171,4 +175,13 @@ private:
 	TArray<TWeakObjectPtr<ACasinoNpc>> Crowd;
 	TSet<int32> SlotTaken;
 	int32 CasinoRoom = INDEX_NONE;
+	// ---- the roulette (Phase 19d): seats StoolBase + i are its stools
+	static constexpr int32 StoolBase = 1000;
+	bool AtRoulette() const { return Seat >= StoolBase; }
+	TWeakObjectPtr<ACasinoRoulette> Roulette;
+	TArray<FVector> StoolSeats;
+	TArray<float> StoolSeatYaw;
+	TSet<int32> StoolTaken;
+	FTransform RouletteXf;
+	bool bHasRoulette = false;
 };

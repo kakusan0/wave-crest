@@ -9,6 +9,7 @@
 #include "CasinoSlotWidget.h"
 #include "CasinoSubsystem.h"
 #include "CasinoNpc.h"
+#include "CasinoRoulette.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
 #include "InteriorTypes.h"
@@ -719,6 +720,10 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	{
 		Line = FText::GetEmpty();
 	}
+	else if (NearestSeat(WalkerLocal) >= StoolBase)
+	{
+		Line = FText::FromString(TEXT("E：ルーレットに座る（1 回 2,000 チップまで）"));
+	}
 	else if (NearestSeat(WalkerLocal) != INDEX_NONE)
 	{
 		Line = FText::FromString(FString::Printf(TEXT("E：スロットに座る（1 回 %d〜%d チップ）"), CasinoMath::BetSteps[0],
@@ -753,7 +758,7 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	}
 	if (Hint && (NewPrompt != Prompt || !bHintSet || bFpsDue))
 	{
-		FString Help = IsSeated() ? TEXT("スロットの席　V：操船に戻る")
+		FString Help = IsSeated() ? (AtRoulette() ? TEXT("ルーレットの席　V：操船に戻る") : TEXT("スロットの席　V：操船に戻る"))
 			: TEXT("徒歩モード　WASD：歩く　Shift：走る　マウス：見回す　スペース：ジャンプ　E：ドア　V：操船に戻る");
 		if (bShowFps)
 		{
@@ -773,6 +778,9 @@ void UShipWalkComponent::BuildSlotSeats()
 	bSeatsBuilt = true;
 	SlotSeats.Reset();
 	SlotSeatYaw.Reset();
+	StoolSeats.Reset();
+	StoolSeatYaw.Reset();
+	bHasRoulette = false;
 	for (const FShipRoomSpec& R : Rooms)
 	{
 		const URoomTypeData* T = R.Type.LoadSynchronous();
@@ -784,6 +792,13 @@ void UShipWalkComponent::BuildSlotSeats()
 		const FTransform RoomXf(FRotator(0.f, R.Yaw, 0.f), R.Origin);
 		for (const FRoomFixedFurniture& F : T->Fixed)
 		{
+			if (F.Mesh && F.Mesh->GetName() == TEXT("SM_Casino_Roulette") && !bHasRoulette)
+			{
+				bHasRoulette = true;
+				RouletteXf = FTransform(FRotator(0.f, F.Yaw, 0.f), FVector(F.Location.X, F.Location.Y, 0.f)) * RoomXf;
+				ACasinoRoulette::StoolSeats(RouletteXf, R.Origin.Z, StoolSeats, StoolSeatYaw);
+				continue;
+			}
 			if (!F.Mesh || !F.Mesh->GetName().Contains(TEXT("SlotBank")))
 			{
 				continue;
@@ -815,6 +830,15 @@ int32 UShipWalkComponent::NearestSeat(const FVector& Local) const
 			Best = I;
 		}
 	}
+	for (int32 I = 0; I < StoolSeats.Num(); ++I)
+	{
+		const float D = FVector::Dist2D(Local, StoolSeats[I]);
+		if (D < BestD && FMath::Abs(Local.Z - StoolSeats[I].Z) < 150.f && !StoolTaken.Contains(I) && Roulette.IsValid())
+		{
+			BestD = D;
+			Best = StoolBase + I;
+		}
+	}
 	return Best;
 }
 
@@ -822,6 +846,22 @@ void UShipWalkComponent::SitAt(int32 Index)
 {
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
 	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
+	if (Index >= StoolBase && Walker && PC && Roulette.IsValid() && StoolSeats.IsValidIndex(Index - StoolBase))
+	{
+		Seat = Index;
+		PlaceWalker(Walker, StoolSeats[Index - StoolBase], StoolSeatYaw[Index - StoolBase]);
+		if (AController* C = Walker->GetController())
+		{
+			C->SetControlRotation(C->GetControlRotation() + FRotator(-24.f, 0.f, 0.f));   // eyes on the layout and the wheel
+		}
+		if (Walker->Camera)
+		{
+			Walker->Camera->SetRelativeLocation(FVector(0.f, 0.f, 58.f));   // on a tall stool: eyes ~1.55 m, into the bowl
+		}
+		Roulette->Sit(PC);
+		UE_LOG(LogTemp, Log, TEXT("Casino: sit at roulette stool %d"), Index - StoolBase);
+		return;
+	}
 	if (!Walker || !PC || !Casino || !SlotSeats.IsValidIndex(Index))
 	{
 		return;
@@ -862,7 +902,12 @@ void UShipWalkComponent::StandUp()
 	{
 		return;
 	}
-	UE_LOG(LogTemp, Log, TEXT("Casino: stand up from slot %d"), Seat);
+	UE_LOG(LogTemp, Log, TEXT("Casino: stand up from %s %d"), AtRoulette() ? TEXT("roulette stool") : TEXT("slot"),
+		AtRoulette() ? Seat - StoolBase : Seat);
+	if (AtRoulette() && Roulette.IsValid())
+	{
+		Roulette->Stand();
+	}
 	Seat = INDEX_NONE;
 	if (Walker && Walker->Camera)
 	{
@@ -877,6 +922,11 @@ void UShipWalkComponent::StandUp()
 
 void UShipWalkComponent::SlotSpin()
 {
+	if (AtRoulette())
+	{
+		if (Roulette.IsValid()) { Roulette->PlaceChip(); }
+		return;
+	}
 	UCasinoSubsystem* Casino = UCasinoSubsystem::Get(this);
 	if (!IsSeated() || SpinT >= 0.f || !Casino || !SlotUi)
 	{
@@ -900,8 +950,29 @@ void UShipWalkComponent::SlotSpin()
 	SlotUi->SetResult(FText::GetEmpty(), FLinearColor::White);
 }
 
+void UShipWalkComponent::SlotSide(int32 Dir)
+{
+	if (AtRoulette() && Roulette.IsValid())
+	{
+		Roulette->MoveTarget(Dir);
+	}
+}
+
+void UShipWalkComponent::SlotClear()
+{
+	if (AtRoulette() && Roulette.IsValid())
+	{
+		Roulette->ClearBets();
+	}
+}
+
 void UShipWalkComponent::SlotBet(int32 Dir)
 {
+	if (AtRoulette())
+	{
+		if (Roulette.IsValid()) { Roulette->ChangeChip(Dir); }
+		return;
+	}
 	if (!IsSeated() || SpinT >= 0.f || !SlotUi)
 	{
 		return;
@@ -922,7 +993,7 @@ void UShipWalkComponent::UpdateSlot(float Dt)
 		return;
 	}
 	// stay on the stool (the walker still rides the ship; only the input is taken away)
-	const FVector Want = BodyXf().TransformPosition(SlotSeats[Seat]);
+	const FVector Want = BodyXf().TransformPosition(AtRoulette() ? StoolSeats[Seat - StoolBase] : SlotSeats[Seat]);
 	if (FVector::Dist2D(Walker->GetActorLocation(), Want) > 25.f)
 	{
 		Walker->SetActorLocation(FVector(Want.X, Want.Y, Walker->GetActorLocation().Z));
@@ -981,10 +1052,22 @@ void UShipWalkComponent::UpdateCrowd()
 	{
 		TArray<ACasinoNpc*> Out;
 		SlotTaken.Reset();
-		ACasinoNpc::SpawnCrowd(GetWorld(), Body(), Rooms[CasinoRoom], Rooms[CasinoRoom].Type.LoadSynchronous(), 1903, Out, SlotTaken);
+		StoolTaken.Reset();
+		ACasinoNpc::SpawnCrowd(GetWorld(), Body(), Rooms[CasinoRoom], Rooms[CasinoRoom].Type.LoadSynchronous(), 1903, Out, SlotTaken, StoolTaken);
 		for (ACasinoNpc* N : Out)
 		{
 			Crowd.Add(N);
+		}
+		if (bHasRoulette)
+		{
+			Roulette = ACasinoRoulette::Spawn(GetWorld(), Body(), RouletteXf, Built[CasinoRoom]);
+			for (ACasinoNpc* N : Out)
+			{
+				if (Roulette.IsValid() && N && N->GetRole() == ECasinoNpcRole::Roulette)
+				{
+					Roulette->Dealer = N;
+				}
+			}
 		}
 	}
 	else if (!bRoom && Crowd.Num() > 0)
@@ -995,6 +1078,16 @@ void UShipWalkComponent::UpdateCrowd()
 
 void UShipWalkComponent::DespawnCrowd()
 {
+	if (AtRoulette())
+	{
+		StandUp();
+	}
+	if (Roulette.IsValid())
+	{
+		Roulette->Destroy();
+	}
+	Roulette.Reset();
+	StoolTaken.Reset();
 	for (const TWeakObjectPtr<ACasinoNpc>& N : Crowd)
 	{
 		if (N.IsValid())

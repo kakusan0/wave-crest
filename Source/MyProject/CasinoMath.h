@@ -56,6 +56,58 @@ namespace CasinoMath
 		return Sum / (double(StopsPerReel) * StopsPerReel * StopsPerReel);
 	}
 
+	// ------------------------------------------------------------------ roulette (European: one zero, 37 pockets)
+	/** the numbers in wheel order, clockwise from the zero (pocket i of SM_Casino_RouletteRotor holds WheelOrder[i]) */
+	constexpr int WheelOrder[37] = { 0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14,
+		31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26 };
+
+	inline bool IsRed(int N)
+	{
+		static const int Red[18] = { 1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36 };
+		for (int R : Red) { if (R == N) { return true; } }
+		return false;
+	}
+
+	inline int PocketOf(int Number)
+	{
+		for (int I = 0; I < 37; ++I) { if (WheelOrder[I] == Number) { return I; } }
+		return 0;
+	}
+
+	enum class ERouletteBet : int { Straight, Red, Black, Odd, Even, Low, High, Dozen1, Dozen2, Dozen3, Column1, Column2, Column3, Count };
+
+	/** what a winning bet returns on top of the stake (35, 2 or 1 times); -1 when it loses. Arg = the number of a straight bet */
+	inline int RoulettePay(ERouletteBet Bet, int Arg, int N)
+	{
+		const bool Z = N == 0;
+		bool Win = false;
+		int Pay = 1;
+		switch (Bet)
+		{
+		case ERouletteBet::Straight: Win = N == Arg; Pay = 35; break;
+		case ERouletteBet::Red: Win = !Z && IsRed(N); break;
+		case ERouletteBet::Black: Win = !Z && !IsRed(N); break;
+		case ERouletteBet::Odd: Win = !Z && N % 2 == 1; break;
+		case ERouletteBet::Even: Win = !Z && N % 2 == 0; break;
+		case ERouletteBet::Low: Win = N >= 1 && N <= 18; break;
+		case ERouletteBet::High: Win = N >= 19; break;
+		case ERouletteBet::Dozen1: case ERouletteBet::Dozen2: case ERouletteBet::Dozen3:
+			Win = !Z && (N - 1) / 12 == int(Bet) - int(ERouletteBet::Dozen1); Pay = 2; break;
+		case ERouletteBet::Column1: case ERouletteBet::Column2: case ERouletteBet::Column3:
+			Win = !Z && (N - 1) % 3 == int(Bet) - int(ERouletteBet::Column1); Pay = 2; break;
+		default: break;
+		}
+		return Win ? Pay : -1;
+	}
+
+	/** expected result per chip bet (stake lost = -1), over the 37 numbers: -1/37 for every bet */
+	inline double RouletteExpectation(ERouletteBet Bet, int Arg)
+	{
+		double S = 0.0;
+		for (int N = 0; N <= 36; ++N) { S += RoulettePay(Bet, Arg, N); }
+		return S / 37.0;
+	}
+
 	// ------------------------------------------------------------------ chips
 	constexpr int StartChips = 1000;
 	constexpr int RefillChips = 500;

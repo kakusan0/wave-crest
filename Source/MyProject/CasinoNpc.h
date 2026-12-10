@@ -26,9 +26,13 @@ public:
 	/** builds the crowd of the casino room R (ship-local places from the room's fixed pieces); SlotTaken gets the slot
 	 *  seats (UShipWalkComponent's order: slot banks in list order, three machines each) the slot players sit at */
 	static void SpawnCrowd(UWorld* World, USceneComponent* ShipBody, const FShipRoomSpec& R, const URoomTypeData* Type, int32 Seed,
-		TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken);
+		TArray<ACasinoNpc*>& Out, TSet<int32>& SlotTaken, TSet<int32>& StoolTaken);
 
 	UPROPERTY(VisibleAnywhere) TObjectPtr<USkeletalMeshComponent> Body;
+
+	ECasinoNpcRole GetRole() const { return Role; }
+	/** plays motion A_Npc_<Name> once (then back to the idle) */
+	void Gesture(const TCHAR* Name);
 
 private:
 	void Setup(USkeletalMesh* Mesh, ECasinoNpcRole InRole, FRandomStream& Rng);
