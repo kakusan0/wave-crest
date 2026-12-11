@@ -537,6 +537,14 @@ void UShipAutopilotComponent::CheckShoals()
 
 void UShipAutopilotComponent::UpdateWarp()
 {
+	// the submarine (or anything else) has the controls: its own fast-forward owns the time dilation
+	if (const APawn* P = Cast<APawn>(GetOwner()))
+	{
+		if (!P->IsPlayerControlled())
+		{
+			return;
+		}
+	}
 	ARoutePlanner* R = Route();
 	const bool bAllowed = MissionState() == 1 && DockStage == 0 && WarnText.IsEmpty() && (bHeadingHold || bRouteFollow) && SpeedKn() > 4.f
 		&& !(R && R->bOpen);

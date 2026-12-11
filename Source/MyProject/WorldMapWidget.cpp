@@ -7,6 +7,10 @@
 #include "VoyageWeatherSubsystem.h"
 #include "VoyageTrafficSubsystem.h"
 #include "VoyageMath.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Rendering/SlateRenderer.h"
+#include "GameFramework/Pawn.h"
 
 namespace
 {
@@ -148,7 +152,7 @@ void UWorldMapWidget::NativeConstruct()
 
 void UWorldMapWidget::FocusOn(double Lon, double Lat, float NewZoom)
 {
-	Zoom = FMath::Clamp(NewZoom, 1.f, 40.f);
+	Zoom = FMath::Clamp(NewZoom, 1.f, MaxZoom);
 	Centre = FVector2D((Lon + 180.0) / 360.0, (90.0 - Lat) / 180.0);
 }
 
@@ -187,6 +191,207 @@ void UWorldMapWidget::SetSubMode(bool bSub)
 		const FVoyagePort& P = V->GetPorts()[V->SubAtPort];
 		FocusOn(P.Lon, P.Lat, 3.f);
 	}
+}
+
+// ---- v0.26: the land as vector shapes (SourceArt/Tools/phase16/build_land_vec.py -> land_50m.bin)
+namespace
+{
+	struct FLandPoly
+	{
+		float MinLon = 0, MinLat = 0, MaxLon = 0, MaxLat = 0;
+		int32 FirstV = 0, NumV = 0, FirstT = 0, NumT = 0;
+		TArray<int32> Rings;
+	};
+	struct FLandData
+	{
+		bool bTried = false;
+		TArray<FVector2f> V;
+		TArray<int32> I;
+		TArray<FLandPoly> P;
+	};
+	FLandData& Land()
+	{
+		static FLandData D;
+		if (D.bTried)
+		{
+			return D;
+		}
+		D.bTried = true;
+		TArray<uint8> B;
+		const FString Path = FPaths::ProjectContentDir() / TEXT("CruiseShip/World/Data/land_50m.bin");
+		if (!FFileHelper::LoadFileToArray(B, *Path) || B.Num() < 8 || FMemory::Memcmp(B.GetData(), "LND1", 4) != 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("WorldMap: no land_50m.bin (%s)"), *Path);
+			return D;
+		}
+		int64 O = 4;
+		auto Rd = [&](void* Dst, int64 N) { if (O + N > B.Num()) { return false; } FMemory::Memcpy(Dst, B.GetData() + O, N); O += N; return true; };
+		int32 NP = 0;
+		Rd(&NP, 4);
+		for (int32 k = 0; k < NP; ++k)
+		{
+			FLandPoly Q;
+			float Box[4];
+			int32 H[3];
+			if (!Rd(Box, 16) || !Rd(H, 12)) { break; }
+			Q.MinLon = Box[0]; Q.MinLat = Box[1]; Q.MaxLon = Box[2]; Q.MaxLat = Box[3];
+			Q.Rings.SetNumUninitialized(H[2]);
+			if (!Rd(Q.Rings.GetData(), 4 * int64(H[2]))) { break; }
+			Q.FirstV = D.V.Num(); Q.NumV = H[0];
+			D.V.AddUninitialized(H[0]);
+			if (!Rd(D.V.GetData() + Q.FirstV, 8 * int64(H[0]))) { break; }
+			Q.FirstT = D.I.Num(); Q.NumT = H[1];
+			D.I.AddUninitialized(3 * H[1]);
+			if (!Rd(D.I.GetData() + Q.FirstT, 12 * int64(H[1]))) { break; }
+			D.P.Add(MoveTemp(Q));
+		}
+		UE_LOG(LogTemp, Log, TEXT("WorldMap: land %d polygons, %d vertices"), D.P.Num(), D.V.Num());
+		return D;
+	}
+}
+
+void UWorldMapWidget::DrawLand(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo) const
+{
+	const FLandData& D = Land();
+	if (D.P.Num() == 0)
+	{
+		return;
+	}
+	const FVector2D Size = Geo.GetLocalSize();
+	const double MapW = Size.X * Zoom, MapH = MapW * 0.5;
+	const FVector2D Origin(Size.X * 0.5 - Centre.X * MapW, Size.Y * 0.5 - Centre.Y * MapH);
+	const FSlateBrush* White = FCoreStyle::Get().GetBrush("GenericWhiteBox");
+	const FSlateResourceHandle Handle = FSlateApplication::Get().GetRenderer()->GetResourceHandle(*White);
+	const FSlateRenderTransform& RT = Geo.GetAccumulatedRenderTransform();
+	const FColor Fill(196, 186, 160, 255);
+	const FLinearColor Coast(0.30f, 0.25f, 0.17f, 1.f);
+	const float CoastW = Zoom >= 10.f ? 1.6f : 1.1f;
+	TArray<FSlateVertex> Verts;
+	TArray<SlateIndex> Idx;
+	auto Flush = [&]()
+	{
+		if (Idx.Num())
+		{
+			FSlateDrawElement::MakeCustomVerts(Out, Layer, Handle, Verts, Idx, nullptr, 0, 0);
+		}
+		Verts.Reset();
+		Idx.Reset();
+	};
+	TArray<FVector2D> Line;
+	for (int32 k = -1; k <= 1; ++k)
+	{
+		const double Ox = Origin.X + k * MapW;
+		for (const FLandPoly& Q : D.P)
+		{
+			const double X0 = Ox + (Q.MinLon + 180.0) / 360.0 * MapW, X1 = Ox + (Q.MaxLon + 180.0) / 360.0 * MapW;
+			const double Y0 = Origin.Y + (90.0 - Q.MaxLat) / 180.0 * MapH, Y1 = Origin.Y + (90.0 - Q.MinLat) / 180.0 * MapH;
+			if (X1 < 0.0 || X0 > Size.X || Y1 < 0.0 || Y0 > Size.Y || ((X1 - X0) < 0.6 && (Y1 - Y0) < 0.6))
+			{
+				continue;
+			}
+			if (Verts.Num() + Q.NumV > 60000)
+			{
+				Flush();
+			}
+			const int32 Base = Verts.Num();
+			for (int32 i = 0; i < Q.NumV; ++i)
+			{
+				const FVector2f& LL = D.V[Q.FirstV + i];
+				const FVector2f Local(float(Ox + (LL.X + 180.0) / 360.0 * MapW), float(Origin.Y + (90.0 - LL.Y) / 180.0 * MapH));
+				Verts.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(RT, Local, FVector2f(0.5f, 0.5f), Fill));
+			}
+			for (int32 t = 0; t < 3 * Q.NumT; ++t)
+			{
+				Idx.Add(SlateIndex(Base + D.I[Q.FirstT + t]));
+			}
+			// coastline (each ring closed)
+			int32 R0 = Q.FirstV;
+			for (int32 RN : Q.Rings)
+			{
+				Line.Reset(RN + 1);
+				for (int32 i = 0; i <= RN; ++i)
+				{
+					const FVector2f& LL = D.V[R0 + (i % RN)];
+					Line.Add(FVector2D(Ox + (LL.X + 180.0) / 360.0 * MapW, Origin.Y + (90.0 - LL.Y) / 180.0 * MapH));
+				}
+				FSlateDrawElement::MakeLines(Out, Layer + 1, Geo.ToPaintGeometry(), Line, ESlateDrawEffect::None, Coast, true, CoastW);
+				R0 += RN;
+			}
+		}
+	}
+	Flush();
+}
+
+void UWorldMapWidget::DrawGrid(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo) const
+{
+	const FVector2D Size = Geo.GetLocalSize();
+	const double Step = Zoom < 4.f ? 10.0 : Zoom < 12.f ? 5.0 : Zoom < 30.f ? 1.0 : 0.5;
+	const FVector2D TL = LocalToLonLat(FVector2D(0, 0), Size), BR = LocalToLonLat(Size, Size);
+	const FLinearColor C(0.75f, 0.85f, 1.f, 0.16f), CT(0.80f, 0.88f, 1.f, 0.65f);
+	auto Fmt = [](double Val, const TCHAR* Pos, const TCHAR* Neg)
+	{
+		const double A = FMath::Abs(Val);
+		return A == FMath::RoundToDouble(A) ? FString::Printf(TEXT("%.0f°%s"), A, Val >= 0 ? Pos : Neg) : FString::Printf(TEXT("%.1f°%s"), A, Val >= 0 ? Pos : Neg);
+	};
+	for (double Lon = FMath::FloorToDouble(TL.X / Step) * Step; Lon <= BR.X; Lon += Step)
+	{
+		const double X = Size.X * 0.5 + ((Lon + 180.0) / 360.0 - Centre.X) * Size.X * Zoom;
+		FSlateDrawElement::MakeLines(Out, Layer, Geo.ToPaintGeometry(), TArray<FVector2D>{ FVector2D(X, 0), FVector2D(X, Size.Y) }, ESlateDrawEffect::None, C, true, 1.f);
+		const double Wrapped = FMath::Fmod(Lon + 540.0, 360.0) - 180.0;
+		FSlateDrawElement::MakeText(Out, Layer, Geo.ToPaintGeometry(FVector2f(90, 18), FSlateLayoutTransform(FVector2f(X + 3.0, Size.Y - 22.0))),
+			Fmt(Wrapped, TEXT("E"), TEXT("W")), Font(10), ESlateDrawEffect::None, CT);
+	}
+	for (double Lat = FMath::FloorToDouble(BR.Y / Step) * Step; Lat <= TL.Y; Lat += Step)
+	{
+		if (Lat < -89.9 || Lat > 89.9) { continue; }
+		const double Y = LonLatToLocal(FVector2D(0.0, Lat), Size).Y;
+		FSlateDrawElement::MakeLines(Out, Layer, Geo.ToPaintGeometry(), TArray<FVector2D>{ FVector2D(0, Y), FVector2D(Size.X, Y) }, ESlateDrawEffect::None, C, true, 1.f);
+		FSlateDrawElement::MakeText(Out, Layer, Geo.ToPaintGeometry(FVector2f(90, 18), FSlateLayoutTransform(FVector2f(4.0, Y - 17.0))),
+			Fmt(Lat, TEXT("N"), TEXT("S")), Font(10), ESlateDrawEffect::None, CT);
+	}
+}
+
+bool UWorldMapWidget::OwnPosition(const UVoyageSubsystem* V, double& Lon, double& Lat, double& HeadingDeg) const
+{
+	if (!V)
+	{
+		return false;
+	}
+	bool bKnown = false;
+	if (V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned || V->State == EVoyageState::Arrived)
+	{
+		Lon = V->Lon;
+		Lat = V->Lat;
+		bKnown = true;
+	}
+	else if (bSubMode && V->GetPorts().IsValidIndex(V->SubAtPort))
+	{
+		Lon = V->GetPorts()[V->SubAtPort].Lon;
+		Lat = V->GetPorts()[V->SubAtPort].Lat;
+		bKnown = true;
+	}
+	else if (V->ItineraryPorts.Num() > 0 && V->GetPorts().IsValidIndex(V->ItineraryPorts.Last()))
+	{
+		const FVoyagePort& P = V->GetPorts()[V->ItineraryPorts.Last()];
+		Lon = P.Lon;
+		Lat = P.Lat;
+		bKnown = true;
+	}
+	if (!bKnown)
+	{
+		return false;
+	}
+	// the heading: the boat itself (at sea the voyage takes it from the boat's yaw every frame)
+	HeadingDeg = V->HeadingDeg;
+	if (V->State != EVoyageState::AtSea)
+	{
+		if (const APawn* P = GetOwningPlayerPawn())
+		{
+			HeadingDeg = P->GetActorRotation().Yaw;
+		}
+	}
+	HeadingDeg = FMath::Fmod(HeadingDeg + 720.0, 360.0);
+	return true;
 }
 
 // view mapping: the map is 2:1; at Zoom 1 its width fills the widget
@@ -379,7 +584,7 @@ FReply UWorldMapWidget::NativeOnMouseWheel(const FGeometry& Geo, const FPointerE
 	const FVector2D L = Geo.AbsoluteToLocal(E.GetScreenSpacePosition());
 	const FVector2D Size = Geo.GetLocalSize();
 	const FVector2D Before = LocalToLonLat(L, Size);
-	Zoom = FMath::Clamp(Zoom * (E.GetWheelDelta() > 0 ? 1.25f : 0.8f), 1.f, 40.f);
+	Zoom = FMath::Clamp(Zoom * (E.GetWheelDelta() > 0 ? 1.25f : 0.8f), 1.f, MaxZoom);
 	const FVector2D After = LocalToLonLat(L, Size);
 	Centre.X -= (After.X - Before.X) / 360.0;
 	Centre.Y += (After.Y - Before.Y) / 180.0;
@@ -397,7 +602,7 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 	const bool bOut = K == EKeys::Subtract || K == EKeys::Hyphen || K == EKeys::PageDown;
 	if (bIn || bOut)
 	{
-		Zoom = FMath::Clamp(Zoom * (bIn ? 1.25f : 0.8f), 1.f, 40.f);
+		Zoom = FMath::Clamp(Zoom * (bIn ? 1.25f : 0.8f), 1.f, MaxZoom);
 		return FReply::Handled();
 	}
 	if (K == EKeys::O || K == EKeys::Escape)
@@ -565,7 +770,12 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	FSlateDrawElement::MakeBox(Out, Layer, Geo.ToPaintGeometry(), White, ESlateDrawEffect::None, FLinearColor(0.012f, 0.03f, 0.06f, 1.f));
 	const double MapW = Size.X * Zoom, MapH = MapW * 0.5;
 	const FVector2D Origin(Size.X * 0.5 - Centre.X * MapW, Size.Y * 0.5 - Centre.Y * MapH);
-	if (MapTex)
+	if (Zoom >= 2.f)
+	{
+		// zoomed in: plain sea under the vector land (the 4096 px texture would show blurred port dots and coasts)
+		FSlateDrawElement::MakeBox(Out, Layer + 1, Geo.ToPaintGeometry(), White, ESlateDrawEffect::None, FLinearColor(FColor(17, 48, 80)));
+	}
+	else if (MapTex)
 	{
 		for (int32 k = -1; k <= 1; ++k)
 		{
@@ -577,7 +787,16 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 			FSlateDrawElement::MakeBox(Out, Layer + 1, Geo.ToPaintGeometry(FVector2f(MapW, MapH), FSlateLayoutTransform(FVector2f(O))), &MapBrush);
 		}
 	}
-	const int32 L = Layer + 2;
+	// zoomed in, the 4096 px texture blurs: draw the land as shapes on top (sharp at any zoom) and a lat / lon grid
+	if (Zoom >= 2.f)
+	{
+		DrawLand(Out, Layer + 2, Geo);
+	}
+	if (Zoom >= 1.5f)
+	{
+		DrawGrid(Out, Layer + 4, Geo);
+	}
+	const int32 L = Layer + 5;
 	if (!V || !V->IsLoaded())
 	{
 		FSlateDrawElement::MakeText(Out, L, Geo.ToPaintGeometry(FVector2f(800, 40), FSlateLayoutTransform(FVector2f(40, 40))),
@@ -721,14 +940,34 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		}
 	}
 
-	// the ship
-	if (V->State == EVoyageState::Planned || V->State == EVoyageState::AtSea || V->State == EVoyageState::Arrived)
+	// where we are and which way we are heading (v0.26: in port too, with a heading line and the position)
+	double OwnLon = 0.0, OwnLat = 0.0, OwnHdg = 0.0;
+	if (OwnPosition(V, OwnLon, OwnLat, OwnHdg))
 	{
-		const FVector2D Pt = LonLatToLocal(FVector2D(V->Lon, V->Lat), Size);
-		const FVector2D Dir(FMath::Sin(FMath::DegreesToRadians(V->HeadingDeg)), -FMath::Cos(FMath::DegreesToRadians(V->HeadingDeg)));
+		const FVector2D Pt = LonLatToLocal(FVector2D(OwnLon, OwnLat), Size);
+		const FVector2D Dir(FMath::Sin(FMath::DegreesToRadians(OwnHdg)), -FMath::Cos(FMath::DegreesToRadians(OwnHdg)));
 		const FVector2D Side(-Dir.Y, Dir.X);
+		const FLinearColor ColOwn(0.35f, 1.f, 0.55f, 1.f);
+		// heading line, dashed, ~110 px ahead
+		for (int32 i = 0; i < 6; ++i)
+		{
+			const double A = 20.0 + i * 16.0;
+			FSlateDrawElement::MakeLines(Out, L + 4, Geo.ToPaintGeometry(), TArray<FVector2D>{ Pt + Dir * A, Pt + Dir * (A + 9.0) }, ESlateDrawEffect::None, ColOwn, true, 2.f);
+		}
+		// a ring round the boat and the arrow
+		TArray<FVector2D> Ring;
+		for (int32 i = 0; i <= 24; ++i)
+		{
+			const double R = FMath::DegreesToRadians(i * 15.0);
+			Ring.Add(Pt + FVector2D(FMath::Cos(R), FMath::Sin(R)) * 17.0);
+		}
+		FSlateDrawElement::MakeLines(Out, L + 4, Geo.ToPaintGeometry(), Ring, ESlateDrawEffect::None, FLinearColor(ColOwn.R, ColOwn.G, ColOwn.B, 0.6f), true, 1.5f);
 		const TArray<FVector2D> Tri = { Pt + Dir * 14.0, Pt - Dir * 8.0 + Side * 7.0, Pt - Dir * 4.0, Pt - Dir * 8.0 - Side * 7.0, Pt + Dir * 14.0 };
-		FSlateDrawElement::MakeLines(Out, L + 4, Geo.ToPaintGeometry(), Tri, ESlateDrawEffect::None, FLinearColor::White, true, 3.f);
+		FSlateDrawElement::MakeLines(Out, L + 5, Geo.ToPaintGeometry(), Tri, ESlateDrawEffect::None, FLinearColor::White, true, 3.f);
+		const FString Tag = FString::Printf(TEXT("現在地  %.2f°%s %.2f°%s  針路 %03.0f°"),
+			FMath::Abs(OwnLat), OwnLat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(OwnLon), OwnLon >= 0 ? TEXT("E") : TEXT("W"), OwnHdg);
+		FSlateDrawElement::MakeText(Out, L + 5, Geo.ToPaintGeometry(FVector2f(420, 24), FSlateLayoutTransform(FVector2f(Pt + FVector2D(-40.0, 24.0)))),
+			Tag, Font(12, true), ESlateDrawEffect::None, ColOwn);
 	}
 
 	// info panel

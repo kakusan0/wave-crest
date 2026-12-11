@@ -1,4 +1,5 @@
 ﻿#include "ShipHarbourComponent.h"
+#include "Misc/App.h"
 #include "OceanFFTSubsystem.h"
 #include "ShipWaveMotionComponent.h"
 #include "ShipWalkComponent.h"
@@ -629,7 +630,7 @@ void UShipHarbourComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		static const bool bFps = FParse::Param(FCommandLine::Get(), TEXT("walkfps"));
 		if (bFps)
 		{
-			FpsAvg = FMath::Lerp(FpsAvg, 1.f / FMath::Max(DeltaTime, 1e-3f), 0.05f);
+			FpsAvg = FMath::Lerp(FpsAvg, 1.f / FMath::Max(float(FApp::GetDeltaTime()), 1e-3f), 0.05f);   // real time (not the fast-forward)
 			Line = FString::Printf(TEXT("%s%s%.0f fps"), *Line, Line.IsEmpty() ? TEXT("") : TEXT("   |   "), FpsAvg);
 		}
 		NoticeUi->SetLine(Line);

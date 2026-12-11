@@ -57,6 +57,12 @@ private:
 	bool MatchesActiveItinerary(const UVoyageSubsystem* V) const;
 	void DrawPolyline(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const TArray<FVector2D>& LonLat,
 		const FLinearColor& Color, float Thickness, int32 First = 0, int32 Last = -1) const;
+	/** v0.26: zoomed in, the land is drawn as triangles and coastlines (land_50m.bin) so it stays sharp */
+	void DrawLand(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo) const;
+	/** v0.26: latitude / longitude lines with labels when zoomed in */
+	void DrawGrid(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo) const;
+	/** v0.26: where we are now (lon, lat) and the heading of the ship / submarine; false when not known */
+	bool OwnPosition(const UVoyageSubsystem* V, double& Lon, double& Lat, double& HeadingDeg) const;
 
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> MapTex;
 	FSlateBrush MapBrush;
@@ -65,6 +71,7 @@ private:
 	// view: Centre in normalised map coordinates (0..1), Zoom 1 = fit the width
 	FVector2D Centre = FVector2D(0.5, 0.5);
 	float Zoom = 1.f;
+	static constexpr float MaxZoom = 80.f;
 	bool bDragging = false;
 	bool bDragMoved = false;
 	FVector2D DragStart, CentreAtDrag;

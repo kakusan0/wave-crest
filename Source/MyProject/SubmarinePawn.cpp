@@ -4,6 +4,7 @@
 #include "CrewAISubsystem.h"
 #include "SubWeapons.h"
 #include "VoyageTrafficSubsystem.h"
+#include "VoyageSubsystem.h"
 #include "SeaStateDirector.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -849,8 +850,11 @@ void ASubmarinePawn::UpdateHud()
 	using namespace SubmarineMath;
 	const float Kn = SpeedMs / KnToMs;
 	const FString SpeedStr = FString::Printf(TEXT("%.1f kn"), Kn);
-	const FString OrderStr = FString::Printf(TEXT("%s  (最大 %.0f kn)"), UTF8_TO_TCHAR(OrderNameUtf8(Order)),
-		DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn);
+	const FString Warp = TimeWarp > 1.f
+		? (WarpPause.IsEmpty() ? FString::Printf(TEXT("  早送り ×%.0f"), TimeWarp) : FString::Printf(TEXT("  早送り ×%.0f（停止中：%s）"), TimeWarp, *WarpPause))
+		: FString();
+	const FString OrderStr = FString::Printf(TEXT("%s  (最大 %.0f kn)%s"), UTF8_TO_TCHAR(OrderNameUtf8(Order)),
+		DepthM < SubmergedFromM ? MaxSurfacedKn : MaxSubmergedKn, *Warp);
 	const float Hdg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
 	const FString Rudder = FMath::Abs(RudderDeg) < 0.5f ? FString(TEXT("中央"))
 		: FString::Printf(TEXT("%s %.0f°"), RudderDeg < 0.f ? TEXT("取舵") : TEXT("面舵"), FMath::Abs(RudderDeg));
@@ -979,6 +983,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	UpdateBoatUnderwater();
 	UpdateWeapons(Dt);
 	UpdateEscortPatrols(Dt);
+	UpdateTimeWarp();
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
 	{
 		AdvanceTubeDrill();
@@ -1021,6 +1026,7 @@ void ASubmarinePawn::BuildInput()
 	MineAction = Make(TEXT("IA_SubMine"), EInputActionValueType::Boolean);
 	NextTargetAction = Make(TEXT("IA_SubNextTarget"), EInputActionValueType::Boolean);
 	PingAction = Make(TEXT("IA_SubPing"), EInputActionValueType::Boolean);
+	WarpAction = Make(TEXT("IA_SubWarp"), EInputActionValueType::Boolean);
 	FollowAction = Make(TEXT("IA_SubFollow"), EInputActionValueType::Boolean);
 	GuideAction = Make(TEXT("IA_SubGuide"), EInputActionValueType::Boolean);
 	OrbitAction = Make(TEXT("IA_SubOrbit"), EInputActionValueType::Boolean);
@@ -1044,6 +1050,7 @@ void ASubmarinePawn::BuildInput()
 	Mapping->MapKey(MineAction, EKeys::Four);
 	Mapping->MapKey(NextTargetAction, EKeys::Tab);
 	Mapping->MapKey(PingAction, EKeys::P);
+	Mapping->MapKey(WarpAction, EKeys::Nine);
 	Mapping->MapKey(FollowAction, EKeys::G);
 	Mapping->MapKey(GuideAction, EKeys::N);
 	Mapping->MapKey(OrbitAction, EKeys::MiddleMouseButton);
@@ -1073,6 +1080,7 @@ void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EI->BindAction(MineAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnMine);
 		EI->BindAction(NextTargetAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnNextTarget);
 		EI->BindAction(PingAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnPing);
+		EI->BindAction(WarpAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnWarp);
 		EI->BindAction(FollowAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnFollow);
 		EI->BindAction(GuideAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnGuide);
 		EI->BindAction(OrbitAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrbit);
@@ -1116,6 +1124,11 @@ void ASubmarinePawn::PawnClientRestart()
 
 void ASubmarinePawn::UnPossessed()
 {
+	if (TimeWarp > 1.f)
+	{
+		TimeWarp = 1.f;
+		UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
+	}
 	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
 	{
 		if (UEnhancedInputLocalPlayerSubsystem* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
@@ -1676,6 +1689,81 @@ void ASubmarinePawn::SetHarbourShown(bool bShown)
 			T->SetActorEnableCollision(bShown);
 		}
 	}
+}
+
+void ASubmarinePawn::OnWarp(const FInputActionValue& V)
+{
+	TimeWarp = TimeWarp >= 8.f ? 1.f : TimeWarp * 2.f;
+	WarpPause.Reset();
+	UpdateTimeWarp();
+	if (TimeWarp > 1.f)
+	{
+		Say(FString::Printf(TEXT("早送り ×%.0f（敵魚雷・護衛艦の捜索・試験深度超え・緊急浮上の間は等速に戻ります。9 で切り替え）"), TimeWarp));
+	}
+	else
+	{
+		Say(TEXT("等速"));
+		UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
+	}
+	UE_LOG(LogTemp, Log, TEXT("SubWarp: x%.0f"), TimeWarp);
+}
+
+void ASubmarinePawn::UpdateTimeWarp()
+{
+	if (TimeWarp <= 1.f || !IsPlayerControlled())
+	{
+		return;
+	}
+	FString Why;
+	UWorld* W = GetWorld();
+	if (const UVoyageSubsystem* Voy = UVoyageSubsystem::Get(this))
+	{
+		if (Voy->GetWarp() > 1.01f)
+		{
+			Why = TEXT("世界地図の早送り");
+		}
+	}
+	if (Why.IsEmpty())
+	{
+		for (TActorIterator<ASubWeaponActor> It(W); It; ++It)
+		{
+			if (It->IsEnemy())
+			{
+				Why = TEXT("敵魚雷");
+				break;
+			}
+		}
+	}
+	if (Why.IsEmpty())
+	{
+		for (TActorIterator<ASubEscortActor> It(W); It; ++It)
+		{
+			if (!It->IsSinking() && It->IsAlert())
+			{
+				Why = TEXT("護衛艦が捜索中");
+				break;
+			}
+		}
+	}
+	if (Why.IsEmpty() && (DepthM > SubmarineMath::TestDepthM || bEmergencyBlow))
+	{
+		Why = bEmergencyBlow ? TEXT("緊急浮上") : TEXT("試験深度超え");
+	}
+	if (Why != WarpPause)
+	{
+		if (!Why.IsEmpty())
+		{
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("早送りを止めます（%s）"), *Why));
+		}
+		else if (!WarpPause.IsEmpty())
+		{
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("早送り ×%.0f に戻ります"), TimeWarp));
+		}
+		WarpPause = Why;
+		UE_LOG(LogTemp, Log, TEXT("SubWarp: x%.0f %s"), TimeWarp, Why.IsEmpty() ? TEXT("running") : *Why);
+	}
+	// paused (the world map's fast-forward included: it moves the voyage itself) = real time
+	UGameplayStatics::SetGlobalTimeDilation(this, Why.IsEmpty() ? TimeWarp : 1.f);
 }
 
 void ASubmarinePawn::UpdateEscortPatrols(float Dt)
@@ -2307,6 +2395,10 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 
 void ASubmarinePawn::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (TimeWarp > 1.f && GetWorld())
+	{
+		UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
+	}
 	if (WatchCam)
 	{
 		WatchCam->Destroy();

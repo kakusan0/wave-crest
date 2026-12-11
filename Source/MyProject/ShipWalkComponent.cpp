@@ -1,4 +1,5 @@
 ﻿#include "ShipWalkComponent.h"
+#include "Misc/App.h"
 #include "ShipWalker.h"
 #include "RoomBuilder.h"
 #include "RoutePlanner.h"
@@ -755,7 +756,7 @@ void UShipWalkComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 	// only touch the widget when the prompt changes (setting text every frame re-lays it out)
 	const FString NewPrompt = Line.ToString();
 	static const bool bShowFps = FParse::Param(FCommandLine::Get(), TEXT("walkfps"));
-	FpsAccum += DeltaTime;
+	FpsAccum += float(FApp::GetDeltaTime());   // real time (not the fast-forward)
 	++FpsFrames;
 	bool bFpsDue = false;
 	if (FpsAccum >= 1.f)

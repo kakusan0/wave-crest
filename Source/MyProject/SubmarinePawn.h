@@ -285,6 +285,12 @@ private:
 	void OnMine(const FInputActionValue& V);
 	void OnNextTarget(const FInputActionValue& V);
 	void OnPing(const FInputActionValue& V);
+	void OnWarp(const FInputActionValue& V);
+	/** 9: fast-forward ×1/×2/×4/×8 like the cruise ship (global time dilation). Paused while an enemy torpedo is
+	 *  running, an escort is hunting, past test depth or blowing, or while the world map fast-forwards the voyage. */
+	void UpdateTimeWarp();
+	float TimeWarp = 1.f;
+	FString WarpPause;          // why it is paused (empty = running)
 	/** Aim: fire at that point (an order by bearing and range) instead of the selected target. */
 	void FireFromTube(ESubWeapon Kind, const FVector* Aim = nullptr);
 	/** Vertical launch: at the selected target, or at Aim when given. */
@@ -387,6 +393,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> MineAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> NextTargetAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> PingAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> WarpAction;
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> TubeDoors;
 	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Hatches;
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> PracticeTargets;
