@@ -24,7 +24,7 @@
 - 海の FFT やシェーダーを足すとき、港の見た目（段階 2）に入るときは、事前に相談する。
 - テストで画面を撮るときは、ゲームのウィンドウだけを撮る（`SourceArt/Tools/session_tools/wincap2.ps1`）。画面全体は撮らない。本物のマウスは動かさない。
 - 外部サービスに個人情報を送らない。ファイルをダウンロードする前に、ファイル名・入手先・大きさを示して許可を取る。
-- 作業が一区切りしてテストが完了したら、自分が変えたファイルだけコミット・プッシュする（リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`、Git LFS。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない）。パッケージと itch.io への公開はユーザーに言われたときに行う。
+- 作業が一区切りしてテストが完了したら、自分が変えたファイルだけコミット・プッシュする（リポジトリ：GitHub の非公開リポジトリ `kakusan0/wave-crest`、Git LFS。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない）。**ゲーム本体（コード・アセット・設定・同梱スクリプト等）を変更してコミット・プッシュするときは、合わせて `ProjectVersion` を上げ、パッケージ・動作確認を行い、itch.io ポータブル版（`windows` チャンネル）へ新バージョンとして配信する**（ドキュメントのみの更新は除く）。
 - 作業の区切りごとに、`Prompts/HANDOFF.md` の「1. 次にやること」と「2. 現在の状態」を更新する。確かめていないことを「できた」と書かない。
 
 ## 環境
@@ -36,7 +36,7 @@
 - Unreal のパス（`/Game/...`）をコマンドに渡すときは、Git Bash ではなく PowerShell を使う。
 - ルールの単体テスト（カジノ・潜水艦・乗員）：`SourceArt\Tools\run_unit_tests.bat`（最後に `ALL UNIT TESTS PASSED`）。ルールは `CasinoMath.h`・`SubmarineMath.h`・`CrewMath.h` に、ゲームの部分と分けて書く。
 
-## 公開の手順（ゲームを変えてプッシュするとき。ユーザーに言われたら）
+## 公開の手順（ゲーム本体を変更してコミット・プッシュするときに毎回実施）
 
 1. `Config/DefaultGame.ini` の `ProjectVersion` を上げる。
 2. `powershell -File SourceArt\Tools\installer\build_installer.ps1 -Package`（パッケージとインストーラ、30 分ほど）。
