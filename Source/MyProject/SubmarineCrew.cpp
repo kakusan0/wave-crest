@@ -974,22 +974,36 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 	const bool bEscortThreat = ThreatEscort != nullptr;
 	AActor* Chosen = bEscortThreat ? static_cast<AActor*>(ThreatEscort) : Near;
 	const float ChosenKm = bEscortThreat ? EscortKm : Km;
-	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing, bEscortThreat, false);
+	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	const bool bHasDest = V && (V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail;
+	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing, bEscortThreat, false, bHasDest);
 	// keep a task that is going well: the same kind (follow keeps its contact unless another one is closing in)
-	if (Want == CrewTask && (Want == ETask::Patrol || TaskTarget.Get() == Chosen))
+	if (Want == CrewTask && (Want == ETask::Patrol || Want == ETask::GoToPort || TaskTarget.Get() == Chosen))
 	{
 		return;
 	}
-	if (Want == ETask::Follow && CrewTask == ETask::Evade)
+	if ((Want == ETask::Follow || Want == ETask::GoToPort) && CrewTask == ETask::Evade)
 	{
 		return;   // evade runs until it is clear (8 km)
 	}
-	StartCrewTask(Want, Want == ETask::Patrol ? nullptr : Chosen, true);
+	StartCrewTask(Want, (Want == ETask::Patrol || Want == ETask::GoToPort) ? nullptr : Chosen, true);
 	switch (Want)
 	{
 	case ETask::Patrol:
 		CrewSay(TEXT("艦長（AI）"), TEXT("探知なし。哨戒にかかれ、半速、深さ 100"));
 		break;
+	case ETask::GoToPort:
+	{
+		FString Dest;
+		if (V && V->GetPorts().IsValidIndex(V->Route.ToPort))
+		{
+			Dest = V->GetPorts()[V->Route.ToPort].Name;
+		}
+		CrewSay(TEXT("艦長（AI）"), Dest.IsEmpty()
+			? FString(TEXT("目的地へ航行する。前進全速"))
+			: FString::Printf(TEXT("目的地 %s へ航行する。前進全速"), *Dest));
+		break;
+	}
 	case ETask::Follow:
 		CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("%s を追尾する。後方 3 km、深さ 100"), *ContactLabel(Chosen)));
 		break;
@@ -1285,7 +1299,7 @@ namespace
 		TEXT("- fire：weapon は torpedo（魚雷）／missile（ミサイル）／mine（機雷）。目標を言われたら先に target を入れる。")
 		TEXT("地点を方位と距離で言われたら fire に bearing（0〜359。北東 45 など）と km（キロメートル。メートルは 1000 で割る）を付け、target は入れない。距離だけなら km だけ（まっすぐ前）\n")
 		TEXT("- decoy：デコイ　- report：状況報告（報告しろと言われたら report を入れる）　- cancel：いまの命令を取り消して今の針路・深さを保つ\n")
-		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れのときに使う\n")
+		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れのときに使う。艦の状態に destination_port があるときに「任せる」「航行を頼む」等と言われたら、追尾や哨戒ではなく go_to_port を優先する\n")
 		TEXT("- voyage：世界地図を開かずに地名（港）へ航路を引く。port に英語の港名を入れる（例：Yokohama、Yokosuka、Busan、Shanghai、Singapore、Honolulu、Pearl Harbor、Piraeus 等）\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
@@ -1354,6 +1368,13 @@ FString ASubmarinePawn::CrewStateJson() const
 	O->SetNumberField(TEXT("tubes_loaded"), Loaded);
 	O->SetStringField(TEXT("mode"), bCaptainMode ? TEXT("captain_ai") : TEXT("xo"));
 	O->SetStringField(TEXT("task"), CrewTaskText());
+	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this))
+	{
+		if ((V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail && V->GetPorts().IsValidIndex(V->Route.ToPort))
+		{
+			O->SetStringField(TEXT("destination_port"), V->GetPorts()[V->Route.ToPort].Name);
+		}
+	}
 	TArray<TSharedPtr<FJsonValue>> List;
 	for (const FCrewContact& E : CrewContacts)
 	{

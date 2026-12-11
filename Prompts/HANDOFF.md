@@ -32,6 +32,13 @@
 7. ~~**気づいている問題**~~（12-10 に整理・修正済み）：~~カジノからプールデッキに出て E で戻ると暗い救命艇の場所に出る~~（12-09 夜）。~~RATING と ★ の評価の食い違い~~（`航海評価 ★` と明記して港の着岸評価と区別）。~~徒歩モード（V）で左下にレーダーが残る件~~（`RadarWidget` で徒歩中は非表示に修正・確認）。~~燃料 14% 試験後の半速後進~~（停止中に V で自動航行「速度保持 0.0 kn」が入った仕様によるものと確認）。~~起動直後に `ShipOrbit: start` が 3 回出た件~~（起動 2 秒未満は中ボタン開始を無視するガード追加）。~~港のタグボートが潜水艦の前をふさぐ~~（12-09 夜）。~~水中ポストプロセスの不安定さ~~（`UpdateBoatUnderwater` で `PostProcessBlendWeight = 1.f` を毎フレーム保証）。
 8. **ユーザーに頼むこと（21f）**：本物の K キーで艦長モード、声で「S3 をつけろ」「この海域を哨戒しろ」など（AI の読み取り）。
 
+**12-11（Antigravity）：AI 艦長／AI 副長が目的地（地点目標）設定時に目標追尾より目的地航行を優先するよう修正（コミット・プッシュ済み）**
+- 原因：`CrewMath::CaptainChoice` と `ASubmarinePawn::UpdateCaptain` が `UVoyageSubsystem` の目的地設定（`EVoyageState::Planned`／`AtSea` かつ `!bFreeSail`）を見ておらず、目的地設定済みのまま `K`（艦長モード）へ移行すると周囲のソナー探知に対して即座に `ETask::Follow`（追尾）を開始してしまう矛盾があった。また `CrewStateJson()` にも `destination_port` が渡されていなかった。
+- 修正：
+  - `CrewMath::CaptainChoice` に `bHasDestination` を追加し、優先順位を **① 生存回避（敵魚雷・護衛艦・至近接近船） → ② 艦長の目的地航行（`GoToPort`） → ③ 目的地未設定時の追尾／哨戒** に整理（`test_crew_math.cpp` 追加、`run_unit_tests.bat` 全通過）。
+  - `SubmarineCrew.cpp`：`UpdateCaptain` で目的地設定有無を判定して `GoToPort` を選択・維持し（回避完了後も自動で目的地航行へ復帰）、「目的地 ＜港名＞ へ航行する。前進全速」と復唱。あわせて `CrewStateJson()` に `destination_port` を追加し、`CrewSystemPrompt` にも目的地設定時は `go_to_port` を最優先するルールを明記。
+- 確認：`run_unit_tests.bat` 全通過、`WaveCrestEditor` ビルド成功、`-game`（`g_capdest1.log`）で横須賀港に探知目標 S1〜S3 がある状態で `Voyage.Plan Yokosuka Busan` → `Crew.Mode captain` により追尾せず `目的地 Busan へ航行する。前進全速` が選ばれ維持されることを確認。
+
 **12-11（Antigravity）：潜水艦 HUD のモダンマルチカード CIC UI 化（コミット・プッシュ済み）**
 - `SubmarinePawn.h/.cpp`（`USubmarineHudWidget`）：左下に一塊で並んでいた白文字テキストを、半透明ダークガラス＋アクセントバーの独立カード構成へ刷新。
   - 左中：`SONAR`＆探知目標カード（選択中目標をゴールドでハイライト、アクティブ発信時はバー＋ヘッダが発光）

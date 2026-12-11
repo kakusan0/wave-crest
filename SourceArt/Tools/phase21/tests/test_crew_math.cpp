@@ -294,6 +294,12 @@ int main()
 		// 20i + 21f: AI captain evades escort threat / enemy torpedo and drops decoy with beam evasion
 		CHECK(CaptainChoice(1, 5.f, false, true, false) == ETask::Evade);
 		CHECK(CaptainChoice(0, 1e9f, false, false, true) == ETask::Evade);
+		// captain's destination (GoToPort) takes priority over Follow/Patrol, while survival (Evade) still overrides
+		CHECK(CaptainChoice(2, 5.f, false, false, false, true) == ETask::GoToPort);
+		CHECK(CaptainChoice(0, 1e9f, false, false, false, true) == ETask::GoToPort);
+		CHECK(CaptainChoice(2, 1.5f, true, false, false, true) == ETask::Evade);
+		CHECK(CaptainChoice(1, 5.f, false, true, false, true) == ETask::Evade);
+		CHECK(CaptainChoice(0, 1e9f, false, false, true, true) == ETask::Evade);
 		CHECK(CaptainShouldDropDecoy(1800.f, 0.f) && !CaptainShouldDropDecoy(3000.f, 0.f) && !CaptainShouldDropDecoy(1200.f, 5.f));
 		CHECK(CaptainTorpEvadeHeadingDeg(350.f) == 80.f && CaptainTorpEvadeHeadingDeg(90.f) == 180.f);
 

@@ -230,18 +230,29 @@ namespace CrewMath
 		return WantM < D ? WantM : D;
 	}
 
-	/** the AI captain's choice: evade an enemy torpedo, an escort threat, or a close closing contact; follow one if any; else patrol */
-	inline ETask CaptainChoice(int32_t NumContacts, float NearestKm, bool bClosing, bool bEscortThreat = false, bool bEnemyTorp = false)
+	/** the AI captain's choice:
+	 *  1. survival: evade an enemy torpedo, an escort threat, or a close closing contact;
+	 *  2. captain's destination: if a voyage destination is set, navigate to that port (GoToPort) instead of chasing contacts or patrolling;
+	 *  3. free operations: follow a contact if any; else patrol. */
+	inline ETask CaptainChoice(int32_t NumContacts, float NearestKm, bool bClosing, bool bEscortThreat = false, bool bEnemyTorp = false, bool bHasDestination = false)
 	{
 		if (bEnemyTorp || bEscortThreat)
 		{
 			return ETask::Evade;
 		}
+		if (NumContacts > 0 && NearestKm < CloseKm && bClosing)
+		{
+			return ETask::Evade;
+		}
+		if (bHasDestination)
+		{
+			return ETask::GoToPort;
+		}
 		if (NumContacts <= 0)
 		{
 			return ETask::Patrol;
 		}
-		return (NearestKm < CloseKm && bClosing) ? ETask::Evade : ETask::Follow;
+		return ETask::Follow;
 	}
 
 	/** whether the AI captain should launch an acoustic decoy against an incoming enemy torpedo */
