@@ -861,8 +861,9 @@ void ASubmarinePawn::UpdateHud()
 	const FString Floor = SeabedDepthM < 5000.f ? FString::Printf(TEXT("海底 %.0f m"), FMath::Max(0.f, SeabedDepthM - DepthM - SurfacedAxisDepthCm / 100.f - HullRadiusM)) : FString(TEXT("海底 深い"));
 	const FString Pitch = DivePitchDeg > 0.5f ? FString::Printf(TEXT("  ↓%.0f°"), DivePitchDeg) : (DivePitchDeg < -0.5f ? FString::Printf(TEXT("  ↑%.0f°"), -DivePitchDeg) : FString());
 	const bool bDepthAlert = DepthM > TestDepthM || bEmergencyBlow;
-	const FString DepthLine = FString::Printf(TEXT("深度 %.0f m (%s)  目標 %.0f m%s   %s%s"),
-		DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor,
+	const FString Layer = bPatrolSea ? FString::Printf(TEXT("  変温層 %.0f m%s"), LayerDepthM, DepthM > LayerDepthM ? TEXT("（下）") : TEXT("")) : FString();
+	const FString DepthLine = FString::Printf(TEXT("深度 %.0f m (%s)  目標 %.0f m%s   %s%s%s"),
+		DepthM + SurfacedAxisDepthCm / 100.f, State, DepthOrderM, *Pitch, *Floor, *Layer,
 		DepthM > TestDepthM ? TEXT("  ！試験深度超え") : TEXT(""));
 
 	// Tube dots (● loaded / ○ reloading)
@@ -977,6 +978,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	}
 	UpdateBoatUnderwater();
 	UpdateWeapons(Dt);
+	UpdateEscortPatrols(Dt);
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
 	{
 		AdvanceTubeDrill();
@@ -1654,10 +1656,16 @@ void ASubmarinePawn::SetHarbourShown(bool bShown)
 	if (!bShown)
 	{
 		SetMooredBoats(false, FVector::ZeroVector, FVector::ZeroVector);
-		SpawnEscorts(2, 4500.f);
+		ClearEscorts();
+		// 20j: a thermal layer for this stretch of sea, and the first patrol some minutes out
+		bPatrolSea = true;
+		LayerDepthM = SubmarineMath::LayerDepthFor(FMath::FRand(), ASeaStateDirector::CurrentSeaState(this));
+		EscortPatrolT = FMath::FRandRange(180.f, 480.f);
+		UE_LOG(LogTemp, Log, TEXT("SubEscort: open sea, thermal layer %.0f m, first patrol in %.0f s"), LayerDepthM, EscortPatrolT);
 	}
 	else
 	{
+		bPatrolSea = false;
 		ClearEscorts();
 	}
 	for (AActor* T : PracticeTargets)
@@ -1670,7 +1678,48 @@ void ASubmarinePawn::SetHarbourShown(bool bShown)
 	}
 }
 
-void ASubmarinePawn::SpawnEscorts(int32 Count, float BaseDistM)
+void ASubmarinePawn::UpdateEscortPatrols(float Dt)
+{
+	if (!bPatrolSea || !IsPlayerControlled())
+	{
+		return;
+	}
+	UWorld* W = GetWorld();
+	for (TActorIterator<ASubEscortActor> It(W); It; ++It)
+	{
+		if (!It->IsSinking())
+		{
+			return;   // one group at a time; the next comes after these have gone
+		}
+	}
+	if ((EscortPatrolT -= Dt) > 0.f)
+	{
+		return;
+	}
+	EscortPatrolT = FMath::FRandRange(360.f, 900.f);
+	// somewhere ahead-ish, 16..26 km off (beyond what a quiet boat gives away), crossing our track
+	const float BrgDeg = HeadingDeg + FMath::FRandRange(-70.f, 70.f);
+	const float DistCm = FMath::FRandRange(16000.f, 26000.f) * 100.f;
+	const FVector Dir = FRotator(0.f, BrgDeg, 0.f).Vector();
+	const FVector Side(-Dir.Y, Dir.X, 0.f);
+	const float Course = FMath::Fmod(BrgDeg + 180.f + FMath::FRandRange(-80.f, 80.f) + 360.f, 360.f);
+	const int32 Count = FMath::FRand() < 0.55f ? 1 : 2;
+	++EscortGroups;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		FVector At = GetActorLocation() + Dir * DistCm + Side * (I == 0 ? 0.f : 300000.f);
+		At.Z = SubWeapons::WaterZAt(this, At);
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (ASubEscortActor* E = W->SpawnActor<ASubEscortActor>(ASubEscortActor::StaticClass(), At, FRotator(0.f, Course, 0.f), SP))
+		{
+			E->Setup(FString::Printf(TEXT("護衛艦 DD-%02d"), (EscortGroups - 1) * 2 + I + 1), Course);
+			UE_LOG(LogTemp, Log, TEXT("SubEscort: patrol %s at %.0f km, bearing %.0f, course %.0f"), *E->Label, DistCm / 100000.f, FMath::Fmod(BrgDeg + 360.f, 360.f), Course);
+		}
+	}
+}
+
+void ASubmarinePawn::SpawnEscorts(int32 Count, float BaseDistM, bool bHunting)
 {
 	ClearEscorts();
 	UWorld* W = GetWorld();
@@ -1689,6 +1738,10 @@ void ASubmarinePawn::SpawnEscorts(int32 Count, float BaseDistM)
 		if (ASubEscortActor* E = W->SpawnActor<ASubEscortActor>(ASubEscortActor::StaticClass(), At, FRotator(0.f, HeadingDeg + 180.f, 0.f), SP))
 		{
 			E->Setup(FString::Printf(TEXT("護衛艦 DD-%02d"), I + 1), HeadingDeg + 180.f);
+			if (bHunting)
+			{
+				E->StartHunting(Loc);
+			}
 			UE_LOG(LogTemp, Log, TEXT("SubEscort: spawned %s at %.0f m"), *E->Label, DistCm / 100.f);
 		}
 	}
@@ -1759,7 +1812,7 @@ void ASubmarinePawn::ShiftWithBoat(const FVector& Move, bool bTurned)
 		}
 		for (TActorIterator<ASubEscortActor> It(GetWorld()); It; ++It)
 		{
-			It->AddActorWorldOffset(Move);
+			It->ShiftBy(Move);
 		}
 		for (TActorIterator<ASubTargetActor> It(GetWorld()); It; ++It)
 		{
@@ -1785,17 +1838,34 @@ namespace
 {
 	TAutoConsoleVariable<float> CVarSubWet(TEXT("Sub.Wet"), -1.f,
 		TEXT("Hull wetness 0..1 held for filming/tests; -1 = automatic (wet after a dive, dries in 2 min, rain)"));
+	FAutoConsoleCommandWithWorldAndArgs CmdSubPatrol(TEXT("Sub.Patrol"),
+		TEXT("20j: on the open sea, bring the next escort patrol now (16..26 km off)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World) { return; }
+			for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
+			{
+				if (!It->IsHidden())
+				{
+					It->PatrolNow();
+					UE_LOG(LogTemp, Log, TEXT("SubEscort: Sub.Patrol (open sea %d, layer %.0f m)"), It->IsOnPatrolSea() ? 1 : 0, It->LayerDepthM);
+					return;
+				}
+			}
+		}));
+
 	FAutoConsoleCommandWithWorldAndArgs CmdSubSpawnEscort(TEXT("Sub.SpawnEscort"),
 		TEXT("Spawn an escort destroyer ahead of the submarine at [DistM] (default 2200 m) for Phase 20i tests"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
 			if (!World) { return; }
-			const float DistM = Args.Num() > 0 ? FMath::Clamp(FCString::Atof(*Args[0]), 400.f, 15000.f) : 2200.f;
+			const float DistM = Args.Num() > 0 ? FMath::Clamp(FCString::Atof(*Args[0]), 400.f, 30000.f) : 2200.f;
+			const bool bHunting = Args.Num() > 1 && Args[1].Equals(TEXT("alert"), ESearchCase::IgnoreCase);
 			for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
 			{
 				if (!It->IsHidden())
 				{
-					It->SpawnEscorts(1, DistM);
+					It->SpawnEscorts(1, DistM, bHunting);
 					return;
 				}
 			}

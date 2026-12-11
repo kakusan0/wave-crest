@@ -116,7 +116,7 @@ public:
 	void OnEnemyTorpedoHit(const FVector& At);
 	/** Apply hull damage from any source (torpedo hit, nearby underwater blast, deep water pressure, high-speed collision). */
 	void ApplyHullDamage(float Pct, const TCHAR* Reason, bool bQuiet = false, bool bCountHit = true);
-	void SpawnEscorts(int32 Count = 2, float BaseDistM = 4500.f);
+	void SpawnEscorts(int32 Count = 2, float BaseDistM = 4500.f, bool bHunting = false);
 	void ClearEscorts();
 
 	// Phase 21a: the crew's orders (the keys, Crew.Say / Crew.Cmd and later the local AI all come in here)
@@ -176,6 +176,12 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") bool bSailView = false;
 	/** Depth of the hull axis below the mean sea level (m); 20c drives it, 20b keeps the boat surfaced. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DepthM = 0.f;
+	/** 20j: the thermal layer of this stretch of open sea (m); below it the escorts' hull sonar hears far less */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float LayerDepthM = 120.f;
+	/** 20j: on the open sea, where escort patrols come and go */
+	bool IsOnPatrolSea() const { return bPatrolSea; }
+	/** dev / tests (Sub.Patrol): the next escort patrol comes now */
+	void PatrolNow() { EscortPatrolT = 0.f; }
 	/** 20c: ordered depth (R deeper / F shallower through SubmarineMath::DepthStop), dive angle (positive = bow down),
 	 *  emergency blow (Z), and the sea floor under the boat (m below mean sea level, or a large number when none). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float DepthOrderM = 0.f;
@@ -186,6 +192,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") float HullIntegrity = 100.f;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Submarine|State") int32 HitsTaken = 0;
 	float RecentFireTimer = 0.f;
+	// 20j: escort patrols on the open sea (a group now and then, far off; not one waiting at every harbour mouth)
+	bool bPatrolSea = false;
+	float EscortPatrolT = 0.f;
+	int32 EscortGroups = 0;
+	void UpdateEscortPatrols(float Dt);
 
 	// ---- Phase 20e: weapons and sensors (fictional; see Prompts/Phase20_Submarine.md 1.2)
 	/** Reload torpedoes / mines in the torpedo room (the 4 tubes are loaded on top of this). */

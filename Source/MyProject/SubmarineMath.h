@@ -162,27 +162,113 @@ namespace SubmarineMath
 	constexpr float EnemyTorpRangeM = 8000.f;
 	constexpr float EnemyTorpDamagePct = 40.f;
 
-	/** Range (m) at which an escort destroyer detects the submarine.
-	 *  Surfaced: radar/visual 9 km. Submerged: quiet & deep is hard to hear; fast, active sonar or recent launch gives it away. */
-	inline float EscortDetectRangeM(float SubSpeedKn, float SubDepthM, bool bSubActiveSonar, bool bSubFiredRecently)
+	// ---- 20j: realistic detection (a simple sonar equation; the figures are game assumptions built on the public
+	//      principles: radiated noise rises with speed and cavitation, the thermal layer hides a boat from hull sonar,
+	//      a fast escort is deaf to its own noise, a ping is heard much farther than it echoes. Prompts/Phase20_Submarine.md 20j)
+
+	/** The submarine's radiated noise above its quiet (≤6 kn) level, dB: flow noise 1.5 dB/kn over 6 kn, and the
+	 *  propeller cavitating (+6 dB, then +1 dB/kn) above an inception speed that rises with depth (11 kn at the
+	 *  surface, 15 kn at 100 m, 23 kn at 300 m). */
+	inline float SubNoiseDb(float SpeedKn, float DepthM)
 	{
-		float R = 0.f;
-		if (SubDepthM < SubmergedFromM)
-		{
-			R = 9000.f;
-		}
-		else
-		{
-			const float FastNoise = SubSpeedKn > 6.f ? (SubSpeedKn - 6.f) * 260.f : 0.f;
-			const float DepthShield = SubDepthM > 80.f ? (SubDepthM - 80.f) * 3.f : 0.f;
-			const float ClampedShield = DepthShield > 800.f ? 800.f : DepthShield;
-			R = 1800.f + FastNoise - ClampedShield;
-		}
-		if (bSubActiveSonar && R < 8500.f) { R = 8500.f; }
-		if (bSubFiredRecently && R < 7500.f) { R = 7500.f; }
-		if (R < 600.f) { R = 600.f; }
-		if (R > 12000.f) { R = 12000.f; }
-		return R;
+		const float V = SpeedKn < 0.f ? -SpeedKn : SpeedKn;
+		const float Flow = V > 6.f ? (V - 6.f) * 1.5f : 0.f;
+		const float CavStart = 11.f + (DepthM > 0.f ? DepthM : 0.f) / 25.f;
+		const float Cav = V > CavStart ? 6.f + (V - CavStart) : 0.f;
+		return Flow + Cav;
+	}
+
+	/** Transmission loss (dB) to range RangeM: spherical spreading plus 0.8 dB/km for absorption and the rest. */
+	inline float TransmissionLossDb(float RangeM)
+	{
+		const float R = RangeM > 1.f ? RangeM : 1.f;
+		return 20.f * std::log10(R) + 0.0008f * R;
+	}
+
+	/** Loss (dB) for hull sonar at the surface hearing a boat below the thermal layer: rises over the first 30 m
+	 *  under the layer to 15 dB (8 dB for a slow escort streaming its towed array, which can reach below it). */
+	inline float LayerLossDb(float SubDepthM, float LayerDepthM, bool bEscortSlow)
+	{
+		const float Below = SubDepthM - LayerDepthM;
+		if (Below <= 0.f) { return 0.f; }
+		const float Full = bEscortSlow ? 8.f : 15.f;
+		return Below >= 30.f ? Full : Full * Below / 30.f;
+	}
+
+	/** Sea noise (dB above calm): rougher sea (SeaState01 0 calm .. 1 storm) up to +12 dB, rain +4 dB. */
+	inline float AmbientNoiseDb(float SeaState01, float Rain01)
+	{
+		const float S = SeaState01 < 0.f ? 0.f : (SeaState01 > 1.f ? 1.f : SeaState01);
+		const float Rn = Rain01 < 0.f ? 0.f : (Rain01 > 1.f ? 1.f : Rain01);
+		return 12.f * S + 4.f * Rn;
+	}
+
+	/** The escort's own noise on its sonar (dB): nothing up to 12 kn, then 2.5 dB/kn (deaf when sprinting). */
+	inline float EscortSelfNoiseDb(float EscortKn)
+	{
+		return EscortKn > 12.f ? (EscortKn - 12.f) * 2.5f : 0.f;
+	}
+
+	/** Passive signal excess (dB) of the submarine on an escort's sonar. 0 dB = just detectable: a quiet boat
+	 *  (≤6 kn) above the layer in a calm sea, to a drifting escort, at about 1.5 km. */
+	inline float PassiveExcessDb(float RangeM, float SubSpeedKn, float SubDepthM, float LayerDepthM, float EscortKn, float SeaState01, float Rain01)
+	{
+		return 64.f + SubNoiseDb(SubSpeedKn, SubDepthM) - TransmissionLossDb(RangeM) - AmbientNoiseDb(SeaState01, Rain01)
+			- EscortSelfNoiseDb(EscortKn) - LayerLossDb(SubDepthM, LayerDepthM, EscortKn <= 12.f);
+	}
+
+	/** Chance per second that a signal excess becomes a detection (a contact held, not a single blip). */
+	inline float DetectHazardPerS(float ExcessDb)
+	{
+		return 0.25f / (1.f + std::exp(-ExcessDb / 1.5f));
+	}
+
+	/** Chance of a detection within Dt seconds at a hazard per second. */
+	inline float ChanceIn(float HazardPerS, float Dt)
+	{
+		return 1.f - std::exp(-(HazardPerS > 0.f ? HazardPerS : 0.f) * (Dt > 0.f ? Dt : 0.f));
+	}
+
+	/** The escort's active sonar: the range at which one ping gets an echo (9 km above the layer, 3.5 km below it,
+	 *  less in a rough sea), and the chance a ping at RangeM finds the boat. */
+	inline float ActiveRangeM(bool bBelowLayer, float SeaState01)
+	{
+		const float S = SeaState01 < 0.f ? 0.f : (SeaState01 > 1.f ? 1.f : SeaState01);
+		return (bBelowLayer ? 3500.f : 9000.f) * (1.f - 0.35f * S);
+	}
+	inline float PingChance(float RangeM, float ActiveRange)
+	{
+		if (RangeM <= ActiveRange) { return 0.8f; }
+		if (RangeM >= ActiveRange * 1.3f) { return 0.f; }
+		return 0.8f * (ActiveRange * 1.3f - RangeM) / (ActiveRange * 0.3f);
+	}
+	/** Counter-detection: the boat hears a ping (one way) about 2.5 times farther than the ping can find it. */
+	constexpr float PingHeardFactor = 2.5f;
+
+	/** What gives the boat away regardless of its quietness, as a chance per second: radar on a surfaced boat
+	 *  (18 km in a calm sea) or on masts at periscope depth (4 km), its own active sonar (20 km), and the launch
+	 *  transient of a weapon (18 km, while RecentFire runs). */
+	inline float ExposureHazardPerS(float RangeM, float SubDepthM, float SeaState01, bool bSubPinging, bool bFiredRecently)
+	{
+		const float S = SeaState01 < 0.f ? 0.f : (SeaState01 > 1.f ? 1.f : SeaState01);
+		float H = 0.f;
+		if (SubDepthM < SubmergedFromM && RangeM < 18000.f * (1.f - 0.4f * S)) { H += 0.3f; }
+		else if (SubDepthM < 20.f && RangeM < 4000.f * (1.f - 0.5f * S)) { H += 0.05f; }
+		if (bSubPinging && RangeM < 20000.f) { H += 0.5f; }
+		if (bFiredRecently && RangeM < 18000.f) { H += 0.3f; }
+		return H;
+	}
+
+	/** How long an escort keeps a contact it no longer hears, and then searches the last position (datum). */
+	constexpr float ContactHoldS = 60.f;
+	constexpr float DatumSearchS = 480.f;
+
+	/** The thermal layer for a stretch of open sea: 60..180 m by Random01, mixed deeper by a rough sea. */
+	inline float LayerDepthFor(float Random01, float SeaState01)
+	{
+		const float R = Random01 < 0.f ? 0.f : (Random01 > 1.f ? 1.f : Random01);
+		const float S = SeaState01 < 0.f ? 0.f : (SeaState01 > 1.f ? 1.f : SeaState01);
+		return 60.f + 120.f * R + 60.f * S;
 	}
 
 	/** Whether an enemy ASW torpedo homes on an active acoustic decoy instead of the submarine. */

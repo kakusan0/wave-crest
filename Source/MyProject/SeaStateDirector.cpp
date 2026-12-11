@@ -324,6 +324,16 @@ float ASeaStateDirector::CurrentRain(const UObject* WorldContext)
 	return 0.f;
 }
 
+float ASeaStateDirector::CurrentSeaState(const UObject* WorldContext)
+{
+	UWorld* W = WorldContext ? WorldContext->GetWorld() : nullptr;
+	if (const ASeaStateDirector* D = FindDirectorCached(W))
+	{
+		return FMath::Clamp(D->SeaState, 0.f, 1.f);
+	}
+	return 0.f;
+}
+
 float ASeaStateDirector::WeatherNum(const TCHAR* Name, float Default) const
 {
 	const AActor* Wx = Weather.Get();

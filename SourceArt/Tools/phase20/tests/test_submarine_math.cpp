@@ -75,11 +75,29 @@ int main()
 	CHECK(Depth == 0.f);
 
 	// 20i: escort detection range & enemy torpedo decoy preference
-	CHECK(EscortDetectRangeM(4.f, 0.f, false, false) == 9000.f);
-	CHECK(EscortDetectRangeM(4.f, 200.f, false, false) < EscortDetectRangeM(24.f, 40.f, false, false));
-	CHECK(EscortDetectRangeM(4.f, 350.f, false, false) < 1200.f);
-	CHECK(EscortDetectRangeM(4.f, 200.f, true, false) >= 8500.f);
-	CHECK(EscortDetectRangeM(4.f, 200.f, false, true) >= 7500.f);
+	// 20j: realistic detection
+	CHECK(SubNoiseDb(4.f, 100.f) == 0.f);
+	CHECK(SubNoiseDb(16.f, 100.f) > SubNoiseDb(10.f, 100.f));
+	CHECK(SubNoiseDb(16.f, 20.f) > SubNoiseDb(16.f, 300.f));          // cavitates shallow, not deep
+	CHECK(std::fabs(PassiveExcessDb(1500.f, 5.f, 100.f, 150.f, 9.f, 0.f, 0.f)) < 1.5f);   // quiet: ~1.5 km
+	{
+		const float E15 = PassiveExcessDb(5000.f, 15.f, 150.f, 300.f, 9.f, 0.f, 0.f);
+		CHECK(E15 > -2.f && E15 < 2.f);                                // 15 kn: ~5 km
+	}
+	CHECK(PassiveExcessDb(15000.f, 26.f, 60.f, 150.f, 9.f, 0.f, 0.f) > 0.f);   // flank speed and cavitating: far
+	CHECK(PassiveExcessDb(1500.f, 5.f, 200.f, 120.f, 9.f, 0.f, 0.f) < -6.f);   // below the layer
+	CHECK(PassiveExcessDb(1500.f, 5.f, 200.f, 120.f, 20.f, 0.f, 0.f) < PassiveExcessDb(1500.f, 5.f, 200.f, 120.f, 9.f, 0.f, 0.f) - 15.f);   // sprinting escort
+	CHECK(PassiveExcessDb(3000.f, 12.f, 100.f, 150.f, 9.f, 1.f, 1.f) < PassiveExcessDb(3000.f, 12.f, 100.f, 150.f, 9.f, 0.f, 0.f) - 15.f);  // storm and rain
+	CHECK(DetectHazardPerS(0.f) > 0.1f && DetectHazardPerS(0.f) < 0.15f);
+	CHECK(DetectHazardPerS(-15.f) < 0.002f);
+	CHECK(ChanceIn(0.f, 10.f) == 0.f && ChanceIn(1.f, 10.f) > 0.99f);
+	CHECK(ActiveRangeM(true, 0.f) < ActiveRangeM(false, 0.f));
+	CHECK(PingChance(5000.f, 9000.f) == 0.8f && PingChance(12000.f, 9000.f) == 0.f && PingChance(10000.f, 9000.f) > 0.f);
+	CHECK(ExposureHazardPerS(15000.f, 0.f, 0.f, false, false) > 0.2f);   // surfaced: radar
+	CHECK(ExposureHazardPerS(15000.f, 150.f, 0.f, false, false) == 0.f); // deep and quiet: nothing
+	CHECK(ExposureHazardPerS(15000.f, 150.f, 0.f, true, false) > 0.4f);  // own ping
+	CHECK(ExposureHazardPerS(15000.f, 150.f, 0.f, false, true) > 0.2f);  // launch transient
+	CHECK(LayerDepthFor(0.f, 0.f) == 60.f && LayerDepthFor(1.f, 1.f) == 240.f);
 	CHECK(EnemyTorpPrefersDecoy(400.f, 350.f, 20.f));
 	CHECK(EnemyTorpPrefersDecoy(300.f, 800.f, 8.f));
 	CHECK(!EnemyTorpPrefersDecoy(300.f, 800.f, 22.f));

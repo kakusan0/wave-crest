@@ -49,6 +49,44 @@ void ASubEscortActor::SinkBy(const FVector& At, ESubWeapon By)
 	Destroy();
 }
 
+void ASubEscortActor::ShiftBy(const FVector& Move)
+{
+	AddActorWorldOffset(Move);
+	PatrolCentre += Move;
+	LastKnown += Move;
+}
+
+void ASubEscortActor::StartHunting(const FVector& SubAt)
+{
+	Mode = EMode::Contact;
+	LastKnown = SubAt;
+	ContactAge = 0.f;
+	PingTimer = 1.f;
+}
+
+void ASubEscortActor::OnDetect(ASubmarinePawn* Sub, const FVector& SubAt, float DistM, const TCHAR* How)
+{
+	// the fix is rough: a few hundred metres off, more at range
+	const float ErrCm = FMath::Clamp(DistM * 0.06f, 80.f, 900.f) * 100.f;
+	LastKnown = SubAt + FVector(FMath::FRandRange(-ErrCm, ErrCm), FMath::FRandRange(-ErrCm, ErrCm), 0.f);
+	ContactAge = 0.f;
+	if (Mode != EMode::Contact)
+	{
+		const bool bWasSearching = Mode == EMode::Datum;
+		Mode = EMode::Contact;
+		PingTimer = 1.5f;
+		SprintT = 0.f;
+		if (Sub)
+		{
+			// the boat hears it: the escort speeds up and turns toward us
+			Sub->CrewSay(TEXT("ソナー員"), bWasSearching
+				? FString::Printf(TEXT("%s、再びこちらに向かう！また探知された模様"), *Label)
+				: FString::Printf(TEXT("%s が増速、こちらに転針！探知された模様。距離 %.1f km"), *Label, DistM / 1000.f));
+		}
+		UE_LOG(LogTemp, Log, TEXT("SubEscort: %s detected sub at %.0f m (%s)"), *Label, DistM, How);
+	}
+}
+
 void ASubEscortActor::Tick(float Dt)
 {
 	Super::Tick(Dt);
@@ -68,58 +106,97 @@ void ASubEscortActor::Tick(float Dt)
 	}
 
 	FVector Loc = GetActorLocation();
-	float TargetSpeedKn = 14.f;
+	if (PatrolCentre.IsZero()) { PatrolCentre = Loc; }
+	float TargetSpeedKn = 11.f;          // patrol: slow enough to hear (self-noise from 12 kn)
 	float WantHeading = HeadingDeg;
+	const float OwnKn = SpeedMs / SubmarineMath::KnToMs;
 
 	if (Sub)
 	{
 		const FVector SubLoc = Sub->GetActorLocation();
 		const FVector ToSub = SubLoc - Loc;
 		const float DistM = float(ToSub.Size2D()) / 100.f;
-		const float DetectM = SubmarineMath::EscortDetectRangeM(
-			FMath::Abs(Sub->SpeedKn()), Sub->DepthM, Sub->IsActiveSonarOn(), Sub->FiredRecently());
+		const float Sea = ASeaStateDirector::CurrentSeaState(this);
+		const float Rain = ASeaStateDirector::CurrentRain(this);
+		const float SubDepth = Sub->DepthM;
+		const float Layer = Sub->LayerDepthM;
 
-		if (DistM <= DetectM)
+		// --- listening: a chance each second from the passive sonar equation and what gives the boat away
+		RollT += Dt;
+		if (RollT >= 1.f)
 		{
-			if (!bAlert)
+			RollT -= 1.f;
+			const float Excess = SubmarineMath::PassiveExcessDb(DistM, FMath::Abs(Sub->SpeedKn()), SubDepth, Layer, OwnKn, Sea, Rain);
+			const float Expo = SubmarineMath::ExposureHazardPerS(DistM, SubDepth, Sea, Sub->IsActiveSonarOn(), Sub->FiredRecently());
+			const float H = SubmarineMath::DetectHazardPerS(Excess) + Expo;
+			if ((LogT -= 1.f) <= 0.f)
 			{
-				bAlert = true;
-				PingTimer = 1.f;
-				Sub->CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("%s のアクティブソナーを探知！距離 %.1f km"), *Label, DistM / 1000.f));
-				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s detected sub at %.0f m (range %.0f m)"), *Label, DistM, DetectM);
+				LogT = 10.f;
+				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s %s, %.0f m, %.0f kn; sub %.0f kn %.0f m (layer %.0f): %+.1f dB, exposure %.2f/s, %.1f%%/s"),
+					*Label, Mode == EMode::Patrol ? TEXT("patrol") : (Mode == EMode::Contact ? TEXT("contact") : TEXT("datum")),
+					DistM, OwnKn, FMath::Abs(Sub->SpeedKn()), SubDepth, Layer, Excess, Expo, 100.f * SubmarineMath::ChanceIn(H, 1.f));
 			}
-			AlertMemory = 45.f;
-		}
-		else if (bAlert)
-		{
-			AlertMemory -= Dt;
-			if (AlertMemory <= 0.f)
+			if (FMath::FRand() < SubmarineMath::ChanceIn(H, 1.f))
 			{
-				bAlert = false;
-				Sub->CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("%s の探知圏から離脱しました"), *Label));
-				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s lost contact"), *Label);
+				OnDetect(Sub, SubLoc, DistM, Expo > 0.f ? TEXT("exposed") : *FString::Printf(TEXT("passive %+.1f dB"), Excess));
 			}
 		}
 
-		if (bAlert)
+		// --- hunting: active pings (they find the boat more surely, but it hears them far away)
+		if (Mode != EMode::Patrol)
 		{
-			TargetSpeedKn = 22.f;
-			const float BearingToSub = FMath::RadiansToDegrees(FMath::Atan2(ToSub.Y, ToSub.X));
-			// close in to ~1.2 km, then circle to maintain sonar contact
-			WantHeading = DistM > 1200.f ? BearingToSub : BearingToSub + 65.f;
-
 			PingTimer -= Dt;
 			if (PingTimer <= 0.f)
 			{
-				PingTimer = 12.f;
+				PingTimer = Mode == EMode::Contact ? 10.f : 15.f;
 				SubWeapons::PlaySoundFar(W, TEXT("SW_Sub_SonarPing"), Loc, 0.7f, 600000.f);
+				const float ActiveR = SubmarineMath::ActiveRangeM(SubDepth > Layer + 10.f, Sea);
+				if (FMath::FRand() < SubmarineMath::PingChance(DistM, ActiveR))
+				{
+					OnDetect(Sub, SubLoc, DistM, TEXT("active ping"));
+				}
+				if (!bPingHeardSaid && DistM < ActiveR * SubmarineMath::PingHeardFactor)
+				{
+					bPingHeardSaid = true;
+					const float Brg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(-ToSub.Y, -ToSub.X)) + 360.f, 360.f);
+					Sub->CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("%s の探信音、方位 %03.0f、距離 %.1f km"), *Label, Brg, DistM / 1000.f));
+				}
+			}
+		}
+
+		const FVector ToLast = LastKnown - Loc;
+		const float LastM = float(ToLast.Size2D()) / 100.f;
+		const float BearingToLast = FMath::RadiansToDegrees(FMath::Atan2(ToLast.Y, ToLast.X));
+
+		if (Mode == EMode::Contact)
+		{
+			ContactAge += Dt;
+			if (ContactAge > SubmarineMath::ContactHoldS)
+			{
+				Mode = EMode::Datum;
+				DatumT = 0.f;
+				Sub->CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("%s が減速、探信音の間隔が変わった。最後の位置を捜索している模様"), *Label));
+				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s lost contact, searching the datum"), *Label);
+			}
+			// sprint and drift toward the last fix: fast it hears nothing, slow it listens
+			if (LastM > 2500.f)
+			{
+				SprintT += Dt;
+				const bool bSprint = FMath::Fmod(SprintT, 65.f) < 45.f;
+				TargetSpeedKn = bSprint ? 24.f : 9.f;
+				WantHeading = BearingToLast;
+			}
+			else
+			{
+				TargetSpeedKn = 14.f;
+				WantHeading = BearingToLast + 65.f;   // circle the fix to keep the contact
 			}
 
 			FireCooldown -= Dt;
-			if (FireCooldown <= 0.f && DistM <= 5500.f && !ActiveTorpedo.IsValid())
+			if (FireCooldown <= 0.f && ContactAge < 20.f && DistM <= 5500.f && !ActiveTorpedo.IsValid())
 			{
 				FireCooldown = 28.f;
-				FVector Dir = FVector(ToSub.X, ToSub.Y, 0.f).GetSafeNormal();
+				FVector Dir = FVector(ToLast.X, ToLast.Y, 0.f).GetSafeNormal();
 				if (Dir.IsNearlyZero()) { Dir = GetActorForwardVector(); }
 				const FVector LaunchAt = Loc + Dir * 2200.f + FVector(0.f, 0.f, -500.f);
 				FActorSpawnParameters SP;
@@ -134,13 +211,43 @@ void ASubEscortActor::Tick(float Dt)
 				}
 			}
 		}
-		else if (DistM > 18000.f)
+		else if (Mode == EMode::Datum)
 		{
-			// keep patrolling ahead of the submarine on the open sea
-			const FVector Fwd = FRotator(0.f, Sub->GetActorRotation().Yaw, 0.f).Vector();
-			const FVector Side(-Fwd.Y, Fwd.X, 0.f);
-			Loc = SubLoc + Fwd * 850000.f + Side * FMath::FRandRange(-350000.f, 350000.f);
-			HeadingDeg = FMath::Fmod(Sub->GetActorRotation().Yaw + 180.f + FMath::FRandRange(-35.f, 35.f), 360.f);
+			// an expanding circle round the datum
+			DatumT += Dt;
+			TargetSpeedKn = 12.f;
+			const float SearchR = 1500.f + 6.f * DatumT;
+			WantHeading = LastM > SearchR ? BearingToLast : BearingToLast + 90.f;
+			if (DatumT > SubmarineMath::DatumSearchS)
+			{
+				Mode = EMode::Patrol;
+				bPingHeardSaid = false;
+				Sub->CrewSay(TEXT("ソナー員"), FString::Printf(TEXT("%s の探信音が止みました。捜索をあきらめた模様"), *Label));
+				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s gave up the search"), *Label);
+			}
+		}
+		else
+		{
+			// patrol round the station, a new leg now and then
+			WanderT -= Dt;
+			const FVector ToCentre = PatrolCentre - Loc;
+			if (ToCentre.Size2D() > 600000.f)
+			{
+				WantHeading = FMath::RadiansToDegrees(FMath::Atan2(ToCentre.Y, ToCentre.X));
+			}
+			else if (WanderT <= 0.f)
+			{
+				WanderT = FMath::FRandRange(60.f, 150.f);
+				HeadingDeg = FMath::Fmod(HeadingDeg + FMath::FRandRange(-70.f, 70.f) + 360.f, 360.f);
+				WantHeading = HeadingDeg;
+			}
+			// far behind the boat and not hunting: it has left this stretch of sea
+			if (DistM > 45000.f)
+			{
+				UE_LOG(LogTemp, Log, TEXT("SubEscort: %s left the area (%.0f km)"), *Label, DistM / 1000.f);
+				Destroy();
+				return;
+			}
 		}
 	}
 

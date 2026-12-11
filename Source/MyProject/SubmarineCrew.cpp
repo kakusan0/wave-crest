@@ -570,7 +570,14 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		{
 		case ETask::Patrol: Line = TEXT("哨戒にかかります。半速、4 km ごとに右へ 90 度"); break;
 		case ETask::Follow: Line = FString::Printf(TEXT("%s を追尾します。後方 3 km、深さ 100"), *ContactLabel(TargetPick)); break;
-		case ETask::Evade: Line = FString::Printf(TEXT("%s から離れます。全速、深く"), *ContactLabel(TargetPick)); break;
+		case ETask::Evade:
+		{
+			const ASubEscortActor* Esc = Cast<ASubEscortActor>(TargetPick);
+			Line = Esc && !Esc->IsAlert()
+				? FString::Printf(TEXT("%s から静かに離れます。微速、変温層の下へ"), *ContactLabel(TargetPick))
+				: FString::Printf(TEXT("%s から離れます。全速、深く"), *ContactLabel(TargetPick));
+			break;
+		}
 		case ETask::GoToPort: Line = TEXT("行き先の港へ向かいます。前進全速"); break;
 		case ETask::DiveWhenDeep:
 			Line = FString::Printf(TEXT("ここは浅いため（可潜 %.0f m）、針路 %03.0f で沖の潜行可能な水域まで前進全速で移動し、深さ %.0f m へ潜航します"),
@@ -924,8 +931,11 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 		const float Brg = BearingDeg(Me, T->GetActorLocation());
 		if (CrewTask == ETask::Evade)
 		{
-			Order = 3;
-			DepthOrderM = TaskDepth(EvadeDepthM, S.ReachM, DepthOrderM);
+			// 20j: an escort that is not hunting us is slipped quietly (slow, under the layer); one that is, we run from
+			const ASubEscortActor* Esc = Cast<ASubEscortActor>(T);
+			const bool bQuiet = Esc && !Esc->IsAlert();
+			Order = bQuiet ? 1 : 3;
+			DepthOrderM = TaskDepth(FMath::Max(EvadeDepthM, LayerDepthM + 50.f), S.ReachM, DepthOrderM);
 			Steer(Brg + 180.f);
 			if (Km > EvadeDoneKm)
 			{
@@ -1643,6 +1653,10 @@ FString ASubmarinePawn::CrewStateJson(bool bTactical) const
 	{
 		const bool bAtSea = V->State == EVoyageState::AtSea;
 		O->SetBoolField(TEXT("in_port"), !bAtSea);
+		if (bAtSea)
+		{
+			O->SetNumberField(TEXT("layer_m"), FMath::RoundToInt(LayerDepthM));
+		}
 		if (bAtSea && V->bFreeSail)
 		{
 			O->SetBoolField(TEXT("free_sail"), true);
