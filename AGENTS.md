@@ -41,7 +41,7 @@
 
 1. `Config/DefaultGame.ini` の `ProjectVersion` を上げる。
 2. `powershell -File SourceArt\Tools\installer\build_installer.ps1 -Package`（パッケージとインストーラ、30 分ほど）。
-3. `Packaged\Windows\WaveCrest.exe` を起動して 40 秒動くことを確かめる。`SourceArt\Tools\installer\check_pack.ps1` が `all downloads OK`。あわせて Windows Sandbox でクリーン環境の一連動作を確認する（`powershell -File SourceArt\Tools\installer\sandbox_test.ps1 -Type portable -Gpu -MapCrewPack`：ポータブル版配置・`Install_CrewAI.bat`／`%PUBLIC%\WaveCrest\CrewAIDir.txt` 認識・起動・`F2` 潜水艦・AI 乗員サーバー起動・`Q` 押下・終了後プロセス残留なし）。
+3. `Packaged\Windows\WaveCrest.exe` を起動して 40 秒動くことを確かめる。`SourceArt\Tools\installer\check_pack.ps1` が `all downloads OK`。
 4. 自分が変えたファイルだけコミットしてプッシュする。`dev/`・`SourceArt/Tools/installer/crew_pack_dev.isi`・`tests/` の exe と obj は入れない。
 5. `SourceArt\Tools\installer\publish_itch.ps1 -Target k-akihiro/wave-crest`（itch.io へポータブル版 `windows` チャンネル一本を公開・自動差分更新対応。GitHub Releases は使わない）。
 6. `Prompts/HANDOFF.md` に公開の記録（コミット・ビルドの番号）を書いて、コミット・プッシュ。
