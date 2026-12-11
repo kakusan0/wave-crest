@@ -890,7 +890,8 @@ void ASubmarinePawn::UpdateHud()
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
 	const FString SonarHeader = FString::Printf(TEXT("SONAR  %s %.0f km   %s"),
 		bTowed ? TEXT("曳航") : TEXT("艦首・側面"), bTowed ? TowedArrayRangeKm : PassiveRangeKm,
-		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f秒"), PingTimer) : TEXT("パッシブ [P:発信 / Tab:選択]"));
+		PingTimer > 0.f ? *FString::Printf(TEXT("アクティブ %.0f秒"), PingTimer)
+			: (bListening ? TEXT("聴音中 [L:外す / Tab:選択]") : TEXT("パッシブ [P:発信 / L:聴音 / Tab:選択]")));
 	TArray<FString> ContactLines;
 	int32 SelectedIdx = INDEX_NONE;
 	for (const TWeakObjectPtr<AActor>& C : Contacts)
@@ -905,8 +906,9 @@ void ASubmarinePawn::UpdateHud()
 		}
 		const FVector D = C->GetActorLocation() - GetActorLocation();
 		const float Brg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
-		ContactLines.Add(FString::Printf(TEXT("%s %s   方位 %03.0f°   %s"),
-			C == Selected ? TEXT("▶") : TEXT("  "), *ContactLabel(C.Get()), Brg, *RangeText(D.Size2D(), PingTimer > 0.f)));
+		ContactLines.Add(FString::Printf(TEXT("%s %s   方位 %03.0f°   %s   %+.0f dB%s"),
+			C == Selected ? TEXT("▶") : TEXT("  "), *ContactLabel(C.Get()), Brg, *RangeText(D.Size2D(), PingTimer > 0.f),
+			SonarExcess.FindRef(C.Get()), bListening && C == Selected ? TEXT("  ♪") : TEXT("")));
 	}
 	Hud->SetSonar(SonarHeader, PingTimer > 0.f, ContactLines, SelectedIdx);
 
@@ -982,6 +984,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	}
 	UpdateBoatUnderwater();
 	UpdateWeapons(Dt);
+	UpdateListening(FMath::Min(Dt, 0.1f));
 	UpdateEscortPatrols(Dt);
 	UpdateTimeWarp();
 	if (PendingTube != INDEX_NONE && (PendingT -= Dt) <= 0.f)
@@ -1027,6 +1030,7 @@ void ASubmarinePawn::BuildInput()
 	NextTargetAction = Make(TEXT("IA_SubNextTarget"), EInputActionValueType::Boolean);
 	PingAction = Make(TEXT("IA_SubPing"), EInputActionValueType::Boolean);
 	WarpAction = Make(TEXT("IA_SubWarp"), EInputActionValueType::Boolean);
+	ListenAction = Make(TEXT("IA_SubListen"), EInputActionValueType::Boolean);
 	FollowAction = Make(TEXT("IA_SubFollow"), EInputActionValueType::Boolean);
 	GuideAction = Make(TEXT("IA_SubGuide"), EInputActionValueType::Boolean);
 	OrbitAction = Make(TEXT("IA_SubOrbit"), EInputActionValueType::Boolean);
@@ -1051,6 +1055,7 @@ void ASubmarinePawn::BuildInput()
 	Mapping->MapKey(NextTargetAction, EKeys::Tab);
 	Mapping->MapKey(PingAction, EKeys::P);
 	Mapping->MapKey(WarpAction, EKeys::Nine);
+	Mapping->MapKey(ListenAction, EKeys::L);
 	Mapping->MapKey(FollowAction, EKeys::G);
 	Mapping->MapKey(GuideAction, EKeys::N);
 	Mapping->MapKey(OrbitAction, EKeys::MiddleMouseButton);
@@ -1081,6 +1086,7 @@ void ASubmarinePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EI->BindAction(NextTargetAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnNextTarget);
 		EI->BindAction(PingAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnPing);
 		EI->BindAction(WarpAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnWarp);
+		EI->BindAction(ListenAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnListen);
 		EI->BindAction(FollowAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnFollow);
 		EI->BindAction(GuideAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnGuide);
 		EI->BindAction(OrbitAction, ETriggerEvent::Started, this, &ASubmarinePawn::OnOrbit);
@@ -2425,6 +2431,7 @@ void ASubmarinePawn::UpdateOrbit(float Dt)
 
 void ASubmarinePawn::EndPlay(const EEndPlayReason::Type Reason)
 {
+	StopListening();
 	if (TimeWarp > 1.f && GetWorld())
 	{
 		UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
@@ -2530,6 +2537,18 @@ void ASubmarinePawn::UpdateSonar()
 	const float RangeCm = (SpeedMs / SubmarineMath::KnToMs <= 12.f ? TowedArrayRangeKm : PassiveRangeKm) * 100000.f;
 	const FVector Me = GetActorLocation();
 	All.RemoveAll([&](const AActor* A) { return !A || FVector::Dist2D(A->GetActorLocation(), Me) > RangeCm; });
+	// 20k: only what stands above the sea's noise and our own is heard (held down to -2 dB once heard)
+	TMap<const AActor*, float> Excess;
+	for (const AActor* A : All)
+	{
+		Excess.Add(A, SonarExcessDb(A));
+	}
+	All.RemoveAll([&](const AActor* A)
+	{
+		const float Db = Excess.FindRef(A);
+		return Db < (Contacts.Contains(A) ? -2.f : 0.f) && !(PingTimer > 0.f && Db > -12.f);
+	});
+	SonarExcess = MoveTemp(Excess);
 	All.Sort([&](const AActor& A, const AActor& B) { return FVector::DistSquared2D(A.GetActorLocation(), Me) < FVector::DistSquared2D(B.GetActorLocation(), Me); });
 	Contacts.Reset();
 	for (AActor* A : All)
@@ -2561,6 +2580,7 @@ void ASubmarinePawn::UpdateWeapons(float Dt)
 		SonarTimer = 0.5f;
 		UpdateSonar();
 		UpdateCrewContacts(0.5f);
+		UpdateClassification(0.5f);
 	}
 	// tube reloads from the torpedo room
 	for (int32 K = 0; K < 4; ++K)

@@ -5,6 +5,7 @@
 #include "Blueprint/UserWidget.h"
 #include "SubWeapons.h"
 #include "CrewMath.h"
+#include "SubmarineMath.h"
 #include "SubmarinePawn.generated.h"
 
 class UCameraComponent;
@@ -290,6 +291,8 @@ private:
 	void OnNextTarget(const FInputActionValue& V);
 	void OnPing(const FInputActionValue& V);
 	void OnWarp(const FInputActionValue& V);
+	/** 20k: L - the sonar operator's headphones on the chosen contact (SubmarineSonar.cpp) */
+	void OnListen(const FInputActionValue& V);
 	/** 9: fast-forward ×1/×2/×4/×8 like the cruise ship (global time dilation). Paused while an enemy torpedo is
 	 *  running, an escort is hunting, past test depth or blowing, or while the world map fast-forwards the voyage. */
 	void UpdateTimeWarp();
@@ -305,6 +308,28 @@ private:
 	FVector PendingAim = FVector::ZeroVector;
 	void UpdateWeapons(float Dt);
 	void UpdateSonar();
+	// 20k: listening and identifying contacts by their sound (SubmarineSonar.cpp)
+	/** signal excess (dB) of A on our passive sonar now */
+	float SonarExcessDb(const AActor* A) const;
+	/** what kind of noise A makes, and how fast it goes (kn) */
+	static SubmarineMath::ESonarClass SonarClassOf(const AActor* A, float& OutKn);
+	/** the contact's name as far as the sonar knows it: 不明 / 商船 / タンカー ... */
+	FString ContactClassText(const AActor* A) const;
+	void UpdateClassification(float IntervalS);
+	void UpdateListening(float Dt);
+	void StopListening();
+	bool bListening = false;
+	float WhaleT = 60.f;
+	float WhaleLeftS = 0.f;
+	FName ListenSoundName;
+	TMap<const AActor*, float> SonarExcess;
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> ListenTarget;
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> ListenSea;
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> ListenFlow;
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> ListenPlant;
+	UPROPERTY(Transient) TObjectPtr<class UAudioComponent> ListenWhale;
+	FName ListenSeaName;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ListenAction;
 	void SpawnPracticeTargets();
 	bool IsOpenWater(const FVector& P) const;
 	void Say(const FString& Msg);
@@ -459,6 +484,10 @@ private:
 		/** 21f: the contact itself heads for us (its own motion, not ours), for the AI captain */
 		FVector LastPos = FVector::ZeroVector;
 		bool bApproaching = false;
+		/** 20k: what the sonar has made of it (0 unknown, 1 kind, 2 type) and the listening it took */
+		float ExcessDb = 0.f;
+		float ClassS = 0.f;
+		int32 Stage = 0;
 	};
 	struct FCrewLine
 	{

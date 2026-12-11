@@ -27,6 +27,8 @@ public:
 	/** hunting the submarine (holding a contact or searching where it was last) */
 	bool IsAlert() const { return Mode != EMode::Patrol; }
 	bool HasContact() const { return Mode == EMode::Contact; }
+	/** its speed now (kn): what the submarine's sonar hears of it */
+	float SpeedKnNow() const { return SpeedMs / 0.514444f; }
 	/** the voyage re-centred the world: the patrol station and the datum move with it */
 	void ShiftBy(const FVector& Move);
 	/** dev / tests (Sub.SpawnEscort ... alert): start already holding a contact on the boat */

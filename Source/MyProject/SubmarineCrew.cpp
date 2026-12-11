@@ -150,7 +150,7 @@ AActor* ASubmarinePawn::NextContact() const
 FString ASubmarinePawn::ContactLabel(const AActor* A) const
 {
 	const int32 No = ContactNo(A);
-	return No > 0 ? FString::Printf(TEXT("S%d %s"), No, *SubWeapons::TargetName(A)) : SubWeapons::TargetName(A);
+	return No > 0 ? FString::Printf(TEXT("S%d %s"), No, *ContactClassText(A)) : ContactClassText(A);
 }
 
 void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
@@ -181,7 +181,7 @@ void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
 			E->No = NextContactNo++;
 			E->LastRangeCm = Range;
 			E->LastPos = A->GetActorLocation();
-			NewLines.Add(FString::Printf(TEXT("新しい探知 S%d、方位 %03.0f、%s"), E->No, Brg, *SubWeapons::TargetName(A)));
+			NewLines.Add(FString::Printf(TEXT("新しい探知 S%d、方位 %03.0f、広帯域の音"), E->No, Brg));
 			FirstNew = FirstNew ? FirstNew : E->No;
 			LastNew = E->No;
 		}
@@ -1695,7 +1695,8 @@ FString ASubmarinePawn::CrewStateJson(bool bTactical) const
 		}
 		const TSharedRef<FJsonObject> C = MakeShared<FJsonObject>();
 		C->SetStringField(TEXT("contact"), FString::Printf(TEXT("S%d"), E.No));
-		C->SetStringField(TEXT("kind"), SubWeapons::TargetName(A));
+		C->SetStringField(TEXT("kind"), ContactClassText(A));
+		C->SetNumberField(TEXT("signal_db"), FMath::RoundToInt(E.ExcessDb));
 		C->SetNumberField(TEXT("bearing"), FMath::RoundToInt(BearingDeg(GetActorLocation(), A->GetActorLocation())));
 		if (PingTimer > 0.f || bTactical)
 		{

@@ -336,6 +336,66 @@ namespace SubmarineMath
 		return 0.75f + 0.25f * U;
 	}
 
+	// ------------------------------------------------------------------------------------------ 20k: listening
+	// What our own passive sonar hears (Urick; Ross): a ship's radiated noise rises with its speed (cavitation), falls
+	// with range (TransmissionLossDb), and has to stand above the sea's noise and our own flow noise. An operator first
+	// hears "something" (broadband), then the blade-rate beat and the machinery lines tell the kind of ship (DEMON and
+	// narrowband analysis), which takes time and a clear signal.
+
+	enum class ESonarClass : uint8_t { Tanker, Container, Passenger, Warship, SmallCraft };
+
+	/** The ship's noise (dB, with the detection threshold folded in) at SpeedKn. Calibrated so that a tanker at
+	 *  14 kn is held at about 30 km by a quiet boat in a calm sea, and a warship patrolling at 11 kn at about 20 km.
+	 *  Faster is louder: 1.5 dB/kn (a warship sprinting at 25 kn is heard from far beyond the towed array's reach). */
+	inline float ShipSourceDb(ESonarClass C, float SpeedKn)
+	{
+		float Base = 119.5f, Ref = 14.f;
+		switch (C)
+		{
+		case ESonarClass::Tanker: Base = 119.5f; Ref = 14.f; break;
+		case ESonarClass::Container: Base = 122.f; Ref = 20.f; break;
+		case ESonarClass::Passenger: Base = 118.f; Ref = 18.f; break;
+		case ESonarClass::Warship: Base = 104.f; Ref = 11.f; break;
+		case ESonarClass::SmallCraft: Base = 100.f; Ref = 10.f; break;
+		}
+		const float V = SpeedKn < 0.f ? -SpeedKn : SpeedKn;
+		return Base + 1.5f * (V - Ref);
+	}
+
+	/** Our own flow noise on our sonar (dB): nothing up to 6 kn, 1.2 dB/kn to 20 kn, then 2 dB/kn more (deaf). */
+	inline float OwnSelfNoiseDb(float OwnKn)
+	{
+		const float V = OwnKn < 0.f ? -OwnKn : OwnKn;
+		return (V > 6.f ? (V - 6.f) * 1.2f : 0.f) + (V > 20.f ? (V - 20.f) * 2.f : 0.f);
+	}
+
+	/** Signal excess (dB) of a ship on our passive sonar. A contact is held above 0 dB (and kept down to -2 dB). */
+	inline float OwnSonarExcessDb(float SourceDb, float RangeM, float OwnKn, float OwnDepthM, float LayerDepthM, float SeaState01, float Rain01)
+	{
+		return SourceDb - TransmissionLossDb(RangeM) - AmbientNoiseDb(SeaState01, Rain01) - OwnSelfNoiseDb(OwnKn)
+			- LayerLossDb(OwnDepthM, LayerDepthM, false);
+	}
+
+	/** Seconds of classification gained per second: nothing below 2 dB, 0.4..1 with a clearer signal, and 2.5 times
+	 *  as fast while the operator listens to it on the headphones. */
+	inline float ClassifyRate(float ExcessDb, bool bListening)
+	{
+		if (ExcessDb < 2.f) { return 0.f; }
+		const float T = (ExcessDb - 2.f) / 10.f;
+		const float R = 0.4f + 0.6f * (T > 1.f ? 1.f : T);
+		return bListening ? R * 2.5f : R;
+	}
+
+	/** 0 = unknown (broadband only), 1 = the kind (merchant / warship / small craft) after 8 s of listening,
+	 *  2 = the type after 24 s with at least 5 dB. Never goes back while the contact is held. */
+	inline int32_t ClassifyStage(float ProgressS, float ExcessDb, int32_t Was)
+	{
+		int32_t S = Was;
+		if (S < 1 && ProgressS >= 8.f) { S = 1; }
+		if (S < 2 && ProgressS >= 24.f && ExcessDb >= 5.f) { S = 2; }
+		return S;
+	}
+
 	inline const char* OrderNameUtf8(int32_t Order)
 	{
 		static const char* Names[7] = {

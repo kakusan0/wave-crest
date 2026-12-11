@@ -260,6 +260,11 @@ void SubWeapons::GatherTargets(const UWorld* World, TArray<AActor*>& Out)
 	}
 }
 
+USoundBase* SubWeapons::FindSound(const TCHAR* Name)
+{
+	return CachedSubSound(Name);
+}
+
 FString SubWeapons::TargetName(const AActor* Target)
 {
 	if (const ASubTargetActor* T = Cast<ASubTargetActor>(Target))

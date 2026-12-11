@@ -9,6 +9,7 @@ class UStaticMesh;
 class UNiagaraComponent;
 class UPointLightComponent;
 class UAudioComponent;
+class USoundBase;
 class USceneComponent;
 
 /** Phase 20e: weapons of the fictional submarine SSN-01 (all names and shapes are fictional). */
@@ -35,6 +36,8 @@ namespace SubWeapons
 	/** Apply underwater shockwave blast damage to the player's submarine if within MaxRadiusM of At. */
 	void ApplyUnderwaterBlast(UWorld* World, const FVector& At, float MaxRadiusM, float MaxDamagePct, const TCHAR* Reason);
 	FString TargetName(const AActor* Target);
+	/** a sound under /Game/CruiseShip/Audio/Sub/ (cached) */
+	USoundBase* FindSound(const TCHAR* Name);
 
 	/** Phase 20 look. A Niagara system from /Game/CruiseShip/FX by name (falls back to NS_BowSpray), stopped after StopAfterS. */
 	UNiagaraComponent* SpawnFx(UWorld* World, const TCHAR* Name, const FVector& At, float Scale, float Intensity, float Plunge, float StopAfterS);
