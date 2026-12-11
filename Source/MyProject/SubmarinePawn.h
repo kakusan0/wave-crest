@@ -101,6 +101,10 @@ public:
 	void VoyageSkipSteer(float Dt, float WantHeadingDeg, float MaxTurnDegS);
 	/** entering a harbour (it is shallow): come up to the surface at once and slow down */
 	void SurfaceForHarbour();
+	/** v0.27: after a jump from the world map: surfaced, stopped, heading Yaw */
+	void StopAfterJump(float Yaw);
+	/** v0.27: why the boat may not jump now (an enemy torpedo running, an escort hunting it); empty = free */
+	FString CombatReason() const;
 	/** the harbour's practice targets go with the harbour (hidden on the open sea) */
 	void SetHarbourShown(bool bShown);
 	/** Phase 20h: other (fictional) submarines lying along the quay of a naval port. Berth / Quay = the harbour's berth and

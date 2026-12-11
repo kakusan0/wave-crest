@@ -854,6 +854,10 @@ void UShipKeyGuideComponent::ToggleVessel()
 		}
 		SetShipHudVisible(true);
 		Context.Reset();
+		if (VC)
+		{
+			VC->SaveLocationNow();   // v0.27: next start in the cruise ship
+		}
 		return;
 	}
 	// only before sailing: in port, not walking, no chart, no engine room
@@ -945,7 +949,9 @@ void UShipKeyGuideComponent::ToggleVessel()
 	Context.Reset();
 	if (VC)
 	{
+		VC->SetSubBerth(At, Yaw.Yaw);   // v0.27: a jump to a port puts the boat back here
 		VC->SubReady();   // Phase 20h: "lying at home port X", and the boats moored in a naval port
+		VC->SaveLocationNow();   // v0.27: next start in the submarine
 	}
 }
 

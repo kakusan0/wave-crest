@@ -4,6 +4,7 @@
 #include "ShipVoyageComponent.h"
 #include "VoyageSubsystem.h"
 #include "RoutePlanner.h"
+#include "Algo/Reverse.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -202,9 +203,28 @@ void UHarbourVarietyComponent::ApplyRoutePlannerLayout(const HarbourVarietyMath:
 	}
 	RoutePts.Add(FVector2D(Layout.BerthM.X * 100.0, Layout.BerthM.Y * 100.0));
 
+	ArrivalRoutePts = RoutePts;
 	for (TActorIterator<ARoutePlanner> It(W); It; ++It)
 	{
+		It->bSceneryChanged = true;
 		It->SuggestHarbor = RoutePts;
+		It->ResetToSuggestedHarborRoute();
+		break;
+	}
+}
+
+void UHarbourVarietyComponent::UseDepartureRoute()
+{
+	UWorld* W = GetWorld();
+	if (!W || !bCustomActive || ArrivalRoutePts.Num() < 2)
+	{
+		return;
+	}
+	TArray<FVector2D> Out = ArrivalRoutePts;
+	Algo::Reverse(Out);
+	for (TActorIterator<ARoutePlanner> It(W); It; ++It)
+	{
+		It->SuggestHarbor = Out;
 		It->ResetToSuggestedHarborRoute();
 		break;
 	}
@@ -217,8 +237,10 @@ void UHarbourVarietyComponent::RestoreRoutePlannerDefaults()
 	{
 		return;
 	}
+	ArrivalRoutePts.Reset();
 	for (TActorIterator<ARoutePlanner> It(W); It; ++It)
 	{
+		It->bSceneryChanged = false;
 		It->SuggestHarbor = DefaultSuggestHarbor;
 		It->ResetToSuggestedHarborRoute();
 		break;

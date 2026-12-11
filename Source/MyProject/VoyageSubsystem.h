@@ -85,6 +85,21 @@ public:
 	UPROPERTY() FString AtPort;
 };
 
+/** v0.27: where the player left off (the vessel, the cruise ship's port, a free-sailing submarine's position, the game clock). */
+UCLASS()
+class MYPROJECT_API ULocationSaveGame : public USaveGame
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY() bool bInSub = false;
+	UPROPERTY() FString ShipPort;
+	UPROPERTY() bool bFreeSail = false;
+	UPROPERTY() double Lon = 0.0;
+	UPROPERTY() double Lat = 0.0;
+	UPROPERTY() double HeadingDeg = 0.0;
+	UPROPERTY() FDateTime UtcNow;
+};
+
 /**
  * Phase 16: the ship's real position on the globe while the 3D world stays a local patch of sea.
  *  - loads the sea-lane graph and the ports baked by SourceArt/Tools/phase16/build_world.py
@@ -229,6 +244,30 @@ public:
 	void SetSubAtPort(int32 Port);
 	bool IsNavalPort(int32 Port) const { return Ports.IsValidIndex(Port) && Ports[Port].bNaval; }
 
+	// ---- v0.27: where we left off, and jumping to a port (or, for the submarine, a point at sea) from the world map
+	/** The port the cruise ship lies in (-1: the harbour as built, no real port). Saved in the Location slot. */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") int32 ShipAtPort = -1;
+	/** From the Location save at start: were we in the submarine, and was it free sailing (and where). */
+	bool bSavedInSub = false;
+	bool bSavedFreeSail = false;
+	double SavedLon = 0.0, SavedLat = 0.0, SavedHeadingDeg = 0.0;
+	bool bHasLocation = false;
+	void SaveLocation(bool bInSub) const;
+	void SetShipAtPort(int32 Port, bool bSave = true);
+	/** Free sailing from any point at sea (no port), keeping the clock. */
+	bool StartFreeSailAt(double InLon, double InLat, double InHeadingDeg);
+	/** The point of the sea-lane network nearest to a point (false when none is within MaxKm: on land, far inland). */
+	bool NearestSeaPoint(double InLon, double InLat, double MaxKm, double& OutLon, double& OutLat) const;
+	/** Where the vessel is now (lon / lat); false when unknown (the harbour as built). */
+	bool CurrentLonLat(bool bSub, double& OutLon, double& OutLat) const;
+	/** Sea distance (km, along the sea lanes when there is a route) from where we are to a port / a point. */
+	double JumpKmToPort(bool bSub, int32 Port) const;
+	double JumpKmToPoint(bool bSub, double InLon, double InLat) const;
+	/** The jump: ends any voyage, puts the vessel in the port, and moves the clock on by the sailing time (km at CruiseKn). */
+	bool JumpToPort(bool bSub, int32 Port, double& OutHours);
+	/** The submarine only: free sailing at a point at sea, the clock moved on. */
+	bool JumpToPoint(double InLon, double InLat, double& OutHours);
+
 	// ---- maths (static, unit tested through Voyage.SelfTest)
 	static double GreatCircleKm(double Lon1, double Lat1, double Lon2, double Lat2);
 	static double InitialBearingDeg(double Lon1, double Lat1, double Lon2, double Lat2);
@@ -239,6 +278,7 @@ private:
 	bool LoadData();
 	void LoadSubHome();
 	void SaveSubHome() const;
+	void LoadLocation();
 	void PointAlongRoute(double Km, double& OutLon, double& OutLat, double& OutBearing) const;
 	void RegisterCommands();
 

@@ -35,6 +35,9 @@ public:
 	void SetAtSea(bool bInAtSea);
 
 	bool IsCustomStyleActive() const { return bCustomActive; }
+	/** v0.27: the ship lies at the berth of a styled harbour and will leave: the harbour route the other way round
+	 *  (berth -> gates -> sea). No change in the harbour as built. */
+	void UseDepartureRoute();
 	/** Phase 20h: the berth (ship origin) and QuayB (berth x, quay face y, quay half length) now in use, in cm. */
 	void GetBerthAndQuay(FVector& Berth, FVector& Quay) const
 	{
@@ -73,6 +76,8 @@ private:
 	FVector DefaultArrivalStart = FVector(30000.0, 0.0, 0.0);
 	float DefaultArrivalYaw = 0.f;
 	TArray<FVector2D> DefaultSuggestHarbor;
+	/** the styled harbour's arrival route (sea -> gates -> berth), for UseDepartureRoute */
+	TArray<FVector2D> ArrivalRoutePts;
 
 	IConsoleObject* StyleCmd = nullptr;
 };

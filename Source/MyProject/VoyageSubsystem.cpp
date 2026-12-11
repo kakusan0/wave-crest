@@ -111,6 +111,10 @@ void UVoyageSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	UE_LOG(LogVoyage, Log, TEXT("Voyage data %s: %d nodes, %d edges, %d ports (%.0f ms)"), bLoaded ? TEXT("loaded") : TEXT("MISSING"),
 		Nodes.Num(), Edges.Num(), Ports.Num(), (FPlatformTime::Seconds() - T0) * 1000.0);
 	UtcNow = FDateTime::UtcNow();
+	if (bLoaded)
+	{
+		LoadLocation();
+	}
 	RegisterCommands();
 	// a voyage left at sea (or at an intermediate port call) earlier: remember it, the player resumes it from the world map (R)
 	if (bLoaded)
@@ -335,6 +339,224 @@ void UVoyageSubsystem::SetSubAtPort(int32 Port)
 	}
 }
 
+// ---------------------------------------------------------------- v0.27: where we left off, and the jump
+void UVoyageSubsystem::LoadLocation()
+{
+	const ULocationSaveGame* S = Cast<ULocationSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("Location"), 0));
+	if (!S)
+	{
+		return;
+	}
+	bHasLocation = true;
+	bSavedInSub = S->bInSub;
+	ShipAtPort = FindPort(S->ShipPort);
+	bSavedFreeSail = S->bFreeSail;
+	SavedLon = S->Lon;
+	SavedLat = S->Lat;
+	SavedHeadingDeg = S->HeadingDeg;
+	// the clock: a jump moved it on; never back before the real time
+	if (S->UtcNow > UtcNow)
+	{
+		UtcNow = S->UtcNow;
+	}
+	UE_LOG(LogVoyage, Log, TEXT("Location: %s, ship port %s, %s"), bSavedInSub ? TEXT("submarine") : TEXT("cruise ship"),
+		Ports.IsValidIndex(ShipAtPort) ? *Ports[ShipAtPort].Name : TEXT("-"),
+		bSavedFreeSail ? *FString::Printf(TEXT("free sailing at %.3f %.3f"), SavedLat, SavedLon) : TEXT("in port"));
+}
+
+void UVoyageSubsystem::SaveLocation(bool bInSub) const
+{
+	if (!bLoaded)
+	{
+		return;
+	}
+	if (ULocationSaveGame* S = Cast<ULocationSaveGame>(UGameplayStatics::CreateSaveGameObject(ULocationSaveGame::StaticClass())))
+	{
+		S->bInSub = bInSub;
+		S->ShipPort = Ports.IsValidIndex(ShipAtPort) ? Ports[ShipAtPort].Name : FString();
+		S->bFreeSail = bInSub && bFreeSail && State == EVoyageState::AtSea;
+		S->Lon = Lon;
+		S->Lat = Lat;
+		S->HeadingDeg = HeadingDeg;
+		S->UtcNow = UtcNow;
+		UGameplayStatics::SaveGameToSlot(S, TEXT("Location"), 0);
+	}
+}
+
+void UVoyageSubsystem::SetShipAtPort(int32 Port, bool bSave)
+{
+	if (!Ports.IsValidIndex(Port))
+	{
+		return;
+	}
+	ShipAtPort = Port;
+	if (bSave)
+	{
+		SaveLocation(false);
+	}
+}
+
+bool UVoyageSubsystem::StartFreeSailAt(double InLon, double InLat, double InHeadingDeg)
+{
+	if (!bLoaded || Ports.Num() == 0)
+	{
+		return false;
+	}
+	// the nearest port is the "off X" of free sailing
+	int32 Best = 0;
+	double BestKm = TNumericLimits<double>::Max();
+	for (int32 i = 0; i < Ports.Num(); ++i)
+	{
+		const double Km = GreatCircleKm(InLon, InLat, Ports[i].Lon, Ports[i].Lat);
+		if (Km < BestKm)
+		{
+			BestKm = Km;
+			Best = i;
+		}
+	}
+	Route = FVoyageRoute();
+	Route.FromPort = Best;
+	Legs.Reset();
+	ItineraryPorts.Reset();
+	CurrentLeg = 0;
+	AlongKm = 0.0;
+	HeadingDeg = FMath::Fmod(InHeadingDeg + 720.0, 360.0);
+	Lon = InLon;
+	Lat = InLat;
+	UtcDeparted = UtcNow;
+	Warp = 1.f;
+	State = EVoyageState::AtSea;
+	bFreeSail = true;
+	ResetLegTelemetry();
+	return true;
+}
+
+bool UVoyageSubsystem::NearestSeaPoint(double InLon, double InLat, double MaxKm, double& OutLon, double& OutLat) const
+{
+	double BestKm = MaxKm;
+	bool bFound = false;
+	for (const FVector2D& N : Nodes)
+	{
+		const double Km = GreatCircleKm(InLon, InLat, N.X, N.Y);
+		if (Km < BestKm)
+		{
+			BestKm = Km;
+			OutLon = N.X;
+			OutLat = N.Y;
+			bFound = true;
+		}
+	}
+	return bFound;
+}
+
+bool UVoyageSubsystem::CurrentLonLat(bool bSub, double& OutLon, double& OutLat) const
+{
+	if (State == EVoyageState::AtSea || State == EVoyageState::Arrived)
+	{
+		OutLon = Lon;
+		OutLat = Lat;
+		return true;
+	}
+	const int32 P = bSub ? SubAtPort : ShipAtPort;
+	if (Ports.IsValidIndex(P))
+	{
+		OutLon = Ports[P].Lon;
+		OutLat = Ports[P].Lat;
+		return true;
+	}
+	return false;
+}
+
+double UVoyageSubsystem::JumpKmToPort(bool bSub, int32 Port) const
+{
+	if (!Ports.IsValidIndex(Port))
+	{
+		return 0.0;
+	}
+	if (State == EVoyageState::AtSea)
+	{
+		TArray<int32> OutPorts;
+		TArray<FVoyageRoute> OutLegs;
+		double Km = 0.0;
+		if (PlanFromSea({ Port }, OutPorts, OutLegs, Km) && Km > 0.0)
+		{
+			return Km;
+		}
+	}
+	else
+	{
+		const int32 From = bSub ? SubAtPort : ShipAtPort;
+		FVoyageRoute R;
+		if (Ports.IsValidIndex(From) && From != Port && PlanRoute(From, Port, R) && R.TotalKm > 0.0)
+		{
+			return R.TotalKm;
+		}
+		if (From == Port)
+		{
+			return 0.0;
+		}
+	}
+	double FLon = 0.0, FLat = 0.0;
+	return CurrentLonLat(bSub, FLon, FLat) ? GreatCircleKm(FLon, FLat, Ports[Port].Lon, Ports[Port].Lat) * 1.25 : 0.0;
+}
+
+double UVoyageSubsystem::JumpKmToPoint(bool bSub, double InLon, double InLat) const
+{
+	double FLon = 0.0, FLat = 0.0;
+	// no lanes to a point at sea: the great circle with a little for the way round the land
+	return CurrentLonLat(bSub, FLon, FLat) ? GreatCircleKm(FLon, FLat, InLon, InLat) * 1.25 : 0.0;
+}
+
+bool UVoyageSubsystem::JumpToPort(bool bSub, int32 Port, double& OutHours)
+{
+	if (!bLoaded || !Ports.IsValidIndex(Port))
+	{
+		return false;
+	}
+	const double Km = JumpKmToPort(bSub, Port);
+	OutHours = Km / (FMath::Max(CruiseKn, 1.0) * KmPerNm);
+	Route = FVoyageRoute();
+	Legs.Reset();
+	ItineraryPorts.Reset();
+	CurrentLeg = 0;
+	AlongKm = 0.0;
+	bFreeSail = false;
+	Warp = 1.f;
+	State = EVoyageState::None;
+	ClearSavedVoyage();
+	UtcNow += FTimespan::FromHours(OutHours);
+	Lon = Ports[Port].Lon;
+	Lat = Ports[Port].Lat;
+	if (bSub)
+	{
+		SetSubAtPort(Port);
+	}
+	else
+	{
+		ShipAtPort = Port;
+	}
+	SaveLocation(bSub);
+	UE_LOG(LogVoyage, Log, TEXT("Jump: %s to %s, %.0f km, clock +%.1f h -> UTC %s"), bSub ? TEXT("submarine") : TEXT("cruise ship"),
+		*Ports[Port].Name, Km, OutHours, *UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
+	return true;
+}
+
+bool UVoyageSubsystem::JumpToPoint(double InLon, double InLat, double& OutHours)
+{
+	const double Km = JumpKmToPoint(true, InLon, InLat);
+	OutHours = Km / (FMath::Max(CruiseKn, 1.0) * KmPerNm);
+	const double Hdg = HeadingDeg;
+	ClearSavedVoyage();
+	UtcNow += FTimespan::FromHours(OutHours);
+	if (!StartFreeSailAt(InLon, InLat, Hdg))
+	{
+		return false;
+	}
+	SaveLocation(true);
+	UE_LOG(LogVoyage, Log, TEXT("Jump: submarine to sea %.3f %.3f, %.0f km, clock +%.1f h"), InLat, InLon, Km, OutHours);
+	return true;
+}
+
 int32 UVoyageSubsystem::FindPort(const FString& Name) const
 {
 	for (const FVoyagePort& P : Ports)
@@ -510,7 +732,7 @@ bool UVoyageSubsystem::SetItinerary(const TArray<int32>& PortIndices)
 	Lon = Route.Points[0].X;
 	Lat = Route.Points[0].Y;
 	HeadingDeg = InitialBearingDeg(Lon, Lat, Route.Points[1].X, Route.Points[1].Y);
-	UtcNow = FDateTime::UtcNow();
+	UtcNow = FMath::Max(UtcNow, FDateTime::UtcNow());   // v0.27: the clock never runs back (a jump moved it on)
 	Warp = 1.f;
 	SavedFuelPct = 100.f;
 	ResetLegTelemetry();
@@ -531,7 +753,7 @@ bool UVoyageSubsystem::StartFreeSail(int32 Port, double YawDeg, double OffsetKm)
 	AlongKm = 0.0;
 	HeadingDeg = FMath::Fmod(YawDeg + 360.0, 360.0);
 	Destination(Ports[Port].Lon, Ports[Port].Lat, HeadingDeg, OffsetKm, Lon, Lat);
-	UtcNow = FDateTime::UtcNow();
+	UtcNow = FMath::Max(UtcNow, FDateTime::UtcNow());   // v0.27: the clock never runs back (a jump moved it on)
 	UtcDeparted = UtcNow;
 	Warp = 1.f;
 	State = EVoyageState::AtSea;

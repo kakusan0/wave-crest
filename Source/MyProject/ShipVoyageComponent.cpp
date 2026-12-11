@@ -7,6 +7,8 @@
 #include "VoyageWeatherSubsystem.h"
 #include "SeaStateDirector.h"
 #include "CasinoSubsystem.h"
+#include "ShipKeyGuideComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -99,6 +101,10 @@ void UShipVoyageComponent::BeginPlay()
 
 void UShipVoyageComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
+	if (bRestoreDone)
+	{
+		SaveLocationNow();   // v0.27: where we left off
+	}
 	ShowHarbour(true);
 	Super::EndPlay(Reason);
 }
@@ -193,6 +199,10 @@ void UShipVoyageComponent::ResetShipForDeparture()
 	if (UShipHarbourComponent* Harbour = S->FindComponentByClass<UShipHarbourComponent>())
 	{
 		Harbour->ResetForNextLeg();
+	}
+	if (UHarbourVarietyComponent* Variety = S->FindComponentByClass<UHarbourVarietyComponent>())
+	{
+		Variety->UseDepartureRoute();   // v0.27: leaving a styled harbour: berth -> gates -> sea
 	}
 }
 
@@ -557,6 +567,16 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		return;
 	}
+	if (!bRestoreDone && (RestoreTimer -= DeltaTime) <= 0.f)
+	{
+		bRestoreDone = true;
+		RestoreLocation();
+	}
+	if (bRestoreDone && (LocationSaveTimer -= DeltaTime) <= 0.f)
+	{
+		LocationSaveTimer = 60.f;
+		SaveLocationNow();
+	}
 	const FVector Loc = Mover()->GetActorLocation();
 	switch (Stage)
 	{
@@ -602,7 +622,12 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 				Casino->Refill(TEXT("departure"));   // the casino's chips: +500 on leaving port (Phase 19b)
 			}
 			const FString ToName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
-			if (V->Legs.Num() > 1)
+			if (V->bFreeSail)
+			{
+				Notice = FString::Printf(TEXT("前回の場所から始めます：外洋 %.2f°%s %.2f°%s（自由航行。O：世界地図）"),
+					FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"));
+			}
+			else if (V->Legs.Num() > 1)
 			{
 				Notice = FString::Printf(TEXT("航海を再開しました（第 %d/%d 区間）：%s へ 残り %.0f 海里"),
 					V->CurrentLeg + 1, V->Legs.Num(), *ToName, V->RemainingKm() / 1.852);
@@ -675,6 +700,7 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			if (V->HasNextLeg())
 			{
 				PortCallPortName = V->GetPorts().IsValidIndex(V->Route.ToPort) ? V->GetPorts()[V->Route.ToPort].Name : TEXT("");
+				V->SetShipAtPort(V->Route.ToPort, false);
 				PortCallCompletedLeg = V->CurrentLeg + 1;
 				PortCallTotalLegs = FMath::Max(1, V->Legs.Num());
 				PortCallTimer = PortCallPauseSec;
@@ -689,6 +715,7 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			{
 				V->State = EVoyageState::Arrived;
 				V->ClearSavedVoyage();
+				V->SetShipAtPort(V->Route.ToPort);   // v0.27: the ship lies here now
 				Stage = EVoyageStage::Done;
 				const double Days = (V->UtcNow - V->UtcDeparted).GetTotalDays();
 				const double TotalKm = V->Legs.Num() > 1 ? V->TotalItineraryKm() : V->Route.TotalKm;
@@ -805,6 +832,200 @@ void UShipVoyageComponent::SubReady()
 			? FString::Printf(TEXT("母港 %s に停泊中（O：世界地図で航海を決める）"), *Home)
 			: FString::Printf(TEXT("%s に停泊中（母港 %s）（O：世界地図で航海を決める）"), *P[At].Name, *Home), 12.f);
 	}
+}
+
+// development: Voyage.Jump <port> | Voyage.Jump <lat> <lon> (the submarine to a point at sea) -- the world map's J without the mouse
+static FAutoConsoleCommandWithWorldAndArgs GVoyageJumpCmd(TEXT("Voyage.Jump"), TEXT("Voyage.Jump <port> | <lat> <lon>: move there like the world map's J"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* W)
+	{
+		UShipVoyageComponent* VC = nullptr;
+		for (TActorIterator<AActor> It(W); It && !VC; ++It)
+		{
+			VC = It->FindComponentByClass<UShipVoyageComponent>();
+		}
+		const UVoyageSubsystem* V = UVoyageSubsystem::Get(W);
+		if (!VC || !V || Args.Num() < 1)
+		{
+			return;
+		}
+		FString Why;
+		bool bOk = false;
+		if (Args.Num() >= 2 && Args[0].IsNumeric() && Args[1].IsNumeric())
+		{
+			double Lon = 0.0, Lat = 0.0;
+			bOk = V->NearestSeaPoint(FCString::Atod(*Args[1]), FCString::Atod(*Args[0]), 150.0, Lon, Lat) && VC->JumpToSea(Lon, Lat, Why);
+		}
+		else
+		{
+			bOk = VC->JumpToPort(V->FindPort(Args[0]), Why);
+		}
+		UE_LOG(LogTemp, Log, TEXT("Voyage.Jump %s: %s %s"), *FString::Join(Args, TEXT(" ")), bOk ? TEXT("ok") : TEXT("refused"), *Why);
+	}));
+
+// ---------------------------------------------------------------- v0.27: where we left off, and the world map's jump
+FString UShipVoyageComponent::JumpTimeText(double Hours)
+{
+	const int32 D = FMath::FloorToInt(Hours / 24.0);
+	const int32 H = FMath::RoundToInt(Hours - D * 24.0);
+	return D > 0 ? FString::Printf(TEXT("%d 日 %d 時間"), D, H) : FString::Printf(TEXT("%d 時間"), FMath::Max(H, 0));
+}
+
+void UShipVoyageComponent::SaveLocationNow() const
+{
+	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this))
+	{
+		V->SaveLocation(Vessel.IsValid());
+	}
+}
+
+void UShipVoyageComponent::RestoreLocation()
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	if (!V || !V->bHasLocation || FParse::Param(FCommandLine::Get(), TEXT("NoRestore")) || FParse::Param(FCommandLine::Get(), TEXT("SubStart"))
+		|| V->State != EVoyageState::None)
+	{
+		return;
+	}
+	const TArray<FVoyagePort>& P = V->GetPorts();
+	const int32 Port = V->bSavedInSub ? V->SubAtPort : V->ShipAtPort;
+	if (P.IsValidIndex(Port))
+	{
+		if (UHarbourVarietyComponent* Variety = GetOwner()->FindComponentByClass<UHarbourVarietyComponent>())
+		{
+			Variety->ApplyPortStyle(Port);
+			Variety->UseDepartureRoute();
+		}
+	}
+	if (V->bSavedInSub && !Vessel.IsValid())
+	{
+		if (UShipKeyGuideComponent* KG = GetOwner()->FindComponentByClass<UShipKeyGuideComponent>())
+		{
+			KG->ToggleVessel();   // into the submarine, as when we left
+		}
+	}
+	FString Where = P.IsValidIndex(Port) ? P[Port].Name : FString();
+	if (V->HasSavedVoyage())
+	{
+		// a voyage left at sea: straight back to it (the Off stage takes the ship out to the open sea)
+		V->ResumeSavedVoyage();
+		UE_LOG(LogTemp, Log, TEXT("Location: resumed the saved voyage"));
+		return;
+	}
+	if (V->bSavedInSub && V->bSavedFreeSail && Vessel.IsValid() && V->StartFreeSailAt(V->SavedLon, V->SavedLat, V->SavedHeadingDeg))
+	{
+		Where = FString::Printf(TEXT("外洋 %.2f°%s %.2f°%s"), FMath::Abs(V->SavedLat), V->SavedLat >= 0 ? TEXT("N") : TEXT("S"),
+			FMath::Abs(V->SavedLon), V->SavedLon >= 0 ? TEXT("E") : TEXT("W"));
+		UE_LOG(LogTemp, Log, TEXT("Location: free sailing again at %s"), *Where);
+		return;   // the Off stage takes the boat out (its notice says where)
+	}
+	if (!Where.IsEmpty())
+	{
+		Say(FString::Printf(TEXT("前回の場所から始めます：%s（O：世界地図、港の上で J：移動）"), *Where), 12.f);
+		UE_LOG(LogTemp, Log, TEXT("Location: start in %s"), *Where);
+	}
+}
+
+bool UShipVoyageComponent::JumpToPort(int32 Port, FString& OutWhy)
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	ASubmarinePawn* Sub = Vessel.Get();
+	if (!V || !V->GetPorts().IsValidIndex(Port))
+	{
+		OutWhy = TEXT("その港には移動できません");
+		return false;
+	}
+	if (Sub)
+	{
+		OutWhy = Sub->CombatReason();
+		if (!OutWhy.IsEmpty())
+		{
+			OutWhy += TEXT("。振り切ってから移動してください");
+			return false;
+		}
+	}
+	else if (!V->GetPorts()[Port].bCivil)
+	{
+		OutWhy = TEXT("客船は軍港には入れません");
+		return false;
+	}
+	double Hours = 0.0;
+	if (!V->JumpToPort(Sub != nullptr, Port, Hours))
+	{
+		OutWhy = TEXT("移動できませんでした");
+		return false;
+	}
+	ShowHarbour(true);
+	if (UHarbourVarietyComponent* Variety = GetOwner()->FindComponentByClass<UHarbourVarietyComponent>())
+	{
+		Variety->ApplyPortStyle(Port);
+	}
+	if (Sub)
+	{
+		const FVector To = bHasSubBerth ? SubBerthLoc : DepartStartLoc;
+		const float Yaw = bHasSubBerth ? SubBerthYaw : DepartStartYaw;
+		MoveShip(To, &Yaw);
+		FVector Exact = Sub->GetActorLocation();
+		Exact.X = To.X;
+		Exact.Y = To.Y;
+		Sub->SetActorLocation(Exact, false, nullptr, ETeleportType::TeleportPhysics);
+		Sub->StopAfterJump(Yaw);
+		UpdateMooredSubs(Port);
+	}
+	else
+	{
+		if (bHasDepartStart)
+		{
+			const float Yaw = DepartStartYaw;
+			MoveShip(DepartStartLoc, &Yaw);   // the sea's reference points come home with it
+		}
+		ResetShipForDeparture();   // exactly onto the berth, the harbour game reset
+	}
+	bInsideHarbour = true;
+	bWasSkipping = false;
+	DoneText.Reset();
+	Stage = EVoyageStage::Off;
+	const FVoyagePort& P = V->GetPorts()[Port];
+	Say(Hours < 0.05
+		? FString::Printf(TEXT("%s に移動しました（O：世界地図）"), *P.Name)
+		: FString::Printf(TEXT("%s に移動しました（航海 %s分。到着 UTC %s）"), *P.Name, *JumpTimeText(Hours), *V->UtcNow.ToString(TEXT("%m-%d %H:%M"))), 14.f);
+	return true;
+}
+
+bool UShipVoyageComponent::JumpToSea(double Lon, double Lat, FString& OutWhy)
+{
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	ASubmarinePawn* Sub = Vessel.Get();
+	if (!V || !Sub)
+	{
+		OutWhy = TEXT("海の上へ移動できるのは潜水艦だけです");
+		return false;
+	}
+	OutWhy = Sub->CombatReason();
+	if (!OutWhy.IsEmpty())
+	{
+		OutWhy += TEXT("。振り切ってから移動してください");
+		return false;
+	}
+	double Hours = 0.0;
+	if (!V->JumpToPoint(Lon, Lat, Hours))
+	{
+		OutWhy = TEXT("移動できませんでした");
+		return false;
+	}
+	ShowHarbour(false);
+	const float Yaw = float(V->HeadingDeg);
+	MoveShip(SeaCentre, &Yaw);
+	UpdateMooredSubs(INDEX_NONE);
+	FuelAtSea = 100.f;
+	V->SavedFuelPct = 100.f;
+	LastAlongKm = 0.0;
+	bWasSkipping = false;
+	bInsideHarbour = false;
+	DoneText.Reset();
+	Stage = EVoyageStage::OpenSea;
+	Say(FString::Printf(TEXT("外洋 %.2f°%s %.2f°%s に移動しました（自由航行。航海 %s分）"), FMath::Abs(Lat), Lat >= 0 ? TEXT("N") : TEXT("S"),
+		FMath::Abs(Lon), Lon >= 0 ? TEXT("E") : TEXT("W"), *JumpTimeText(Hours)), 14.f);
+	return true;
 }
 
 AActor* UShipVoyageComponent::Mover() const

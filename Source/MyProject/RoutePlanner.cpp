@@ -289,8 +289,8 @@ void ARoutePlanner::Evaluate()
 		const bool bShallow = L.MinDepthM < Draft + UnderKeelClearance;
 		const bool bStorm = WxPlan == 4;
 		const bool bLateStorm = WxPlan == 6 && Cum + L.TimeS > ChangeAfter;
-		const bool bDanger = bShallow || bForbid;
-		const bool bCaution = bWrongWay || bSepZone || bStorm || bLateStorm;
+		const bool bDanger = (bShallow || bForbid) && !bSceneryChanged;
+		const bool bCaution = ((bWrongWay || bSepZone) && !bSceneryChanged) || bStorm || bLateStorm;
 		L.Flag = bDanger ? 2 : (bCaution ? 1 : 0);
 		if (bDanger || bCaution)
 		{

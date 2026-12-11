@@ -307,3 +307,13 @@
 - 現在地（`OwnPosition`）：航海中・出港待ち・到着はその位置、港にいる潜水艦はその港、航海の後は最後の港。針路は外洋では航海の針路（＝艦の向き）、港では艦の向き。緑の輪・白い矢印・緑の点線（針路）・「現在地 緯度 経度 針路」。
 - 確認：`SourceArt/Tools/session_tools/p26_mapzoom.ps1`（`map26a` 港、`map26b` 外洋で面舵中に 103° → 135°）。
 - 限り：1:50m なので 15 倍を超えると海岸線が角ばり、港の点が陸の上に乗ることがある（横須賀など）。もっと細かくするには Natural Earth 1:10m（ダウンロードが要る）。
+
+## 16. 前回の場所から始める・世界地図で港へ移動（2026-12-11、ユーザーの指示「起動時に場所の保存と各寄港地へ世界地図でクリックして飛ぶ仕組みを考えて」→ 案 2 を先に。v0.27.0）
+
+- 保存（`ULocationSaveGame`、スロット `Location`）：客船か潜水艦か・客船の港（`UVoyageSubsystem::ShipAtPort`）・潜水艦の自由航行の位置と針路・時計。潜水艦の港は前から `SubHome`。書くのは 1 分ごと・終了時（`UShipVoyageComponent::EndPlay`）・F2・移動・客船の到着（最終港と寄港地）。
+- 起動（`RestoreLocation`、開始 1.5 秒後に 1 回）：その港の見た目（`ApplyPortStyle`）、潜水艦だったら乗り換え、外洋の航海の保存があれば再開（前は世界地図の R だけ）、潜水艦の自由航行ならその地点から（`StartFreeSailAt`）。`-SubStart`・`-NoRestore` では戻さない（試験用）。
+- 移動（世界地図の J、開発用 `Voyage.Jump <港>`・`Voyage.Jump <緯度> <経度>`）：港の上（なければ最後に選んだ港）で J → 距離と時間を表示、もう一度 J で移動（8 秒以内）。潜水艦は海の上でも（航路網の一番近い点、150 km 以内）。距離は航路網に沿って（外洋からは `PlanFromSea`、点へは大圏×1.25）、時間は巡航 18 kt。時計はそのぶん進み、以後の航海でも戻らない（`SetItinerary`・`StartFreeSail` は `max(いまの時計, 実時間)`）。航海は終わる（保存も消す）。
+- 断る：潜水艦が敵魚雷に狙われている・護衛艦が捜索中（`ASubmarinePawn::CombatReason`）。客船は軍港だけの港へは行けない。
+- 港の見た目を変えた港を出るとき：港の航路を逆向き（岸壁 → ゲート → 外）にする（`UHarbourVarietyComponent::UseDepartureRoute`、`ResetShipForDeparture` でも）。海図の水深・禁止区域・通航分離帯は元の港のものなので、見た目を変えた港では危険・注意にしない（`ARoutePlanner::bSceneryChanged`）。前は寄港地を出るときにも「航路に危険があります：出港できません」が出ていたはず。
+- 確認：`SourceArt/Tools/session_tools/p27_location.ps1`（`-Run A`〜`D` を続けて：潜水艦で呉 → 外洋、起動で外洋から再開・地図・釜山、起動で釜山・護衛艦の捜索中は断る・客船でシンガポール、起動でシンガポール。`-Run E`：客船がシンガポールへ移動して航路がきれい）。画像 `loc27bA_sheet.png`・`loc27bB_sheet.png`・`loc27bCD_sheet.png`・`loc27dE_0jumped.png`。
+- 限り：客船の最初の港（元の港）は実在の港ではないので、そこからの移動は 0 時間。航路網の点は粗いので、海の上の地点は最大 150 km ずれる。

@@ -11,6 +11,8 @@
 #include "Misc/Paths.h"
 #include "Rendering/SlateRenderer.h"
 #include "GameFramework/Pawn.h"
+#include "ShipVoyageComponent.h"
+#include "EngineUtils.h"
 
 namespace
 {
@@ -575,6 +577,7 @@ FReply UWorldMapWidget::NativeOnMouseMove(const FGeometry& Geo, const FPointerEv
 		return FReply::Handled();
 	}
 	Hover = PortAt(L, LastSize);
+	LastMouse = L;
 	return FReply::Handled();
 }
 
@@ -608,6 +611,11 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 	if (K == EKeys::O || K == EKeys::Escape)
 	{
 		OnClose.ExecuteIfBound();
+		return FReply::Handled();
+	}
+	if (K == EKeys::J)
+	{
+		OnJumpKey(V);
 		return FReply::Handled();
 	}
 	if (K == EKeys::H && bSubMode && V)
@@ -719,6 +727,75 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		return FReply::Handled();
 	}
 	return Super::NativeOnKeyDown(Geo, E);
+}
+
+// ---------------------------------------------------------------- v0.27: J = move to a port (or, the submarine, a point at sea)
+void UWorldMapWidget::OnJumpKey(UVoyageSubsystem* V)
+{
+	if (!V)
+	{
+		return;
+	}
+	// the target: the port under the cursor, else the last port chosen, else (submarine) the sea under the cursor
+	int32 Port = Hover;
+	if (Port == INDEX_NONE && SelPorts.Num() > 0)
+	{
+		Port = SelPorts.Last();
+	}
+	bool bSea = false;
+	double SLon = 0.0, SLat = 0.0;
+	if (Port == INDEX_NONE)
+	{
+		if (!bSubMode || LastMouse.X < 0.0)
+		{
+			Message = TEXT("移動先の港にマウスを合わせて J を押してください");
+			return;
+		}
+		const FVector2D LL = LocalToLonLat(LastMouse, LastSize);
+		if (!V->NearestSeaPoint(LL.X, LL.Y, 150.0, SLon, SLat))
+		{
+			Message = TEXT("そこは陸か、航路から遠すぎます（海の上で J を押してください）");
+			return;
+		}
+		bSea = true;
+	}
+	const double Now = FPlatformTime::Seconds();
+	const bool bSame = bSea ? (bJumpSea && FMath::Abs(SLon - JumpLon) < 1e-6 && FMath::Abs(SLat - JumpLat) < 1e-6) : (!bJumpSea && Port == JumpPort);
+	if (!bSame || Now - JumpAskedAt > 8.0)
+	{
+		// first J: show the estimate and ask again
+		JumpPort = bSea ? INDEX_NONE : Port;
+		bJumpSea = bSea;
+		JumpLon = SLon;
+		JumpLat = SLat;
+		JumpAskedAt = Now;
+		const double Km = bSea ? V->JumpKmToPoint(true, SLon, SLat) : V->JumpKmToPort(bSubMode, Port);
+		const double Hours = Km / (FMath::Max(V->CruiseKn, 1.0) * 1.852);
+		const int32 D = FMath::FloorToInt(Hours / 24.0), H = FMath::RoundToInt(Hours - D * 24.0);
+		const FString Name = bSea
+			? FString::Printf(TEXT("外洋 %.2f°%s %.2f°%s"), FMath::Abs(SLat), SLat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(SLon), SLon >= 0 ? TEXT("E") : TEXT("W"))
+			: V->GetPorts()[Port].Name;
+		Message = FString::Printf(TEXT("J をもう一度：%s へ移動（約 %.0f 海里・%s分、時計を進めます。いまの航海は終わります）"), *Name, Km / 1.852,
+			D > 0 ? *FString::Printf(TEXT("%d 日 %d 時間"), D, H) : *FString::Printf(TEXT("%d 時間"), H));
+		return;
+	}
+	JumpAskedAt = -100.0;
+	UShipVoyageComponent* VC = nullptr;
+	for (TActorIterator<AActor> It(GetWorld()); It && !VC; ++It)
+	{
+		VC = It->FindComponentByClass<UShipVoyageComponent>();
+	}
+	FString Why;
+	const bool bOk = VC && (bSea ? VC->JumpToSea(SLon, SLat, Why) : VC->JumpToPort(Port, Why));
+	if (!bOk)
+	{
+		Message = Why.IsEmpty() ? FString(TEXT("移動できませんでした")) : Why;
+		return;
+	}
+	SelPorts.Reset();
+	PreviewLegs.Reset();
+	PreviewTotalKm = 0.0;
+	OnClose.ExecuteIfBound();
 }
 
 // ------------------------------------------------------------------ drawing
@@ -1146,8 +1223,8 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 
 	// key help and attribution
 	const FString Help = bSubMode
-		? TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：やり直す  Enter：決定  H：軍港を母港にする  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる")
-		: TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
+		? TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：やり直す  Enter：決定  J：港・海へ移動  H：軍港を母港にする  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる")
+		: TEXT("左クリック：港を追加（最大7港）  右クリック／BackSpace：1港戻す  Del：全解除  Enter：決定  J：港へ移動  ホイール・＋／−：拡大・縮小  ドラッグ：移動  Home：現在地  O／Esc：閉じる");
 	FSlateDrawElement::MakeBox(Out, L + 5, Geo.ToPaintGeometry(FVector2f(Size.X, 58), FSlateLayoutTransform(FVector2f(0, Size.Y - 58))), White,
 		ESlateDrawEffect::None, ColPanel);
 	FSlateDrawElement::MakeText(Out, L + 6, Geo.ToPaintGeometry(FVector2f(Size.X - 40, 24), FSlateLayoutTransform(FVector2f(24, Size.Y - 52))),

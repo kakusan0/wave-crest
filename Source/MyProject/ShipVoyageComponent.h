@@ -94,8 +94,24 @@ public:
 	void UpdateMooredSubs(int32 Port);
 	/** Phase 20h: the submarine was just put in the water in port (F2): where it lies and the boats moored there. */
 	void SubReady();
+	/** v0.27: where F2 put the submarine in this harbour (a jump to a port puts it back there). */
+	void SetSubBerth(const FVector& Loc, float Yaw) { SubBerthLoc = Loc; SubBerthYaw = Yaw; bHasSubBerth = true; }
+	/** v0.27: the world map's jump. False with the reason in OutWhy when it cannot (in combat). */
+	bool JumpToPort(int32 Port, FString& OutWhy);
+	bool JumpToSea(double Lon, double Lat, FString& OutWhy);
+	/** v0.27: save where we are (the vessel, the port, a free-sailing position). */
+	void SaveLocationNow() const;
 
 private:
+	FVector SubBerthLoc = FVector::ZeroVector;
+	float SubBerthYaw = 0.f;
+	bool bHasSubBerth = false;
+	/** v0.27: back where we left off, once, shortly after the start */
+	void RestoreLocation();
+	float RestoreTimer = 1.5f;
+	bool bRestoreDone = false;
+	float LocationSaveTimer = 60.f;
+	static FString JumpTimeText(double Hours);
 	/** Phase 20f: the submarine reached the harbour (it counts as arrived): evaluate the leg, then the next leg or the end. */
 	void FinishSubLeg();
 	UPROPERTY(Transient) TWeakObjectPtr<class ASubmarinePawn> Vessel;

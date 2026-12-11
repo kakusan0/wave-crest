@@ -119,6 +119,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Route") void FinishVoyage();
 	/** Phase 18: rebuild active Waypoints/sea guides immediately from the updated SuggestHarbor points. */
 	void ResetToSuggestedHarborRoute();
+	/** v0.27: a styled harbour (Phase 18) is shown: the depth grid and the no-go box describe the harbour as built, so they
+	 *  are not used to flag the route (its gates are laid out clear of the styled scenery). */
+	bool bSceneryChanged = false;
 	UFUNCTION(BlueprintPure, Category = "Route") bool CanDepart() const;
 	UFUNCTION(BlueprintPure, Category = "Route") float DepthAt(FVector2D PosCm) const;
 	/** Seconds since departure (0 before departure). */

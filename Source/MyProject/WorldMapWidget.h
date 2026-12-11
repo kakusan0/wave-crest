@@ -82,4 +82,12 @@ private:
 	TArray<FVoyageRoute> PreviewLegs;
 	double PreviewTotalKm = 0.0;
 	FString Message;
+
+	// v0.27: J moves the vessel to a port (the submarine also to a point at sea); J twice to confirm
+	FVector2D LastMouse = FVector2D(-1, -1);
+	int32 JumpPort = INDEX_NONE;
+	bool bJumpSea = false;
+	double JumpLon = 0.0, JumpLat = 0.0;
+	double JumpAskedAt = -100.0;
+	void OnJumpKey(class UVoyageSubsystem* V);
 };

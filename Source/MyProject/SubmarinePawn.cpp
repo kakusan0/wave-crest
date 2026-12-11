@@ -1553,6 +1553,36 @@ void ASubmarinePawn::VoyageSkipSteer(float Dt, float WantHeadingDeg, float MaxTu
 	HeadingDeg = FRotator::NormalizeAxis(HeadingDeg + FMath::Clamp(Delta, -MaxTurnDegS * Dt, MaxTurnDegS * Dt));
 }
 
+void ASubmarinePawn::StopAfterJump(float Yaw)
+{
+	HeadingDeg = Yaw;
+	SurfaceForHarbour();
+	Order = 0;
+	SpeedMs = 0.f;
+	TimeWarp = 1.f;
+	UGameplayStatics::SetGlobalTimeDilation(this, 1.f);
+}
+
+FString ASubmarinePawn::CombatReason() const
+{
+	UWorld* W = GetWorld();
+	for (TActorIterator<ASubWeaponActor> It(W); It; ++It)
+	{
+		if (It->IsEnemy())
+		{
+			return TEXT("敵魚雷が向かっています");
+		}
+	}
+	for (TActorIterator<ASubEscortActor> It(W); It; ++It)
+	{
+		if (!It->IsSinking() && It->IsAlert())
+		{
+			return TEXT("護衛艦に捜索されています");
+		}
+	}
+	return FString();
+}
+
 void ASubmarinePawn::SurfaceForHarbour()
 {
 	DepthM = 0.f;
