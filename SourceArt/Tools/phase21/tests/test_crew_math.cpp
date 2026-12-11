@@ -224,6 +224,20 @@ int main()
 		bool W = false;
 		CHECK(ParseQuick(Fix(L"オオシンイッパイ").c_str(), C, 8, &W) == 1 && W && C[0].Value == -3.f);
 		CHECK(ParseQuick((Fix(L"トリカジイッパイ")).c_str(), C, 8, &W) == 1 && W && C[0].Type == ECmd::Rudder && C[0].Value == -30.f);
+
+		// input speech harness regression: never corrupt natural bridge phrases into false order words
+		bCh = false;
+		const std::wstring DiveClause = FixByReading(L"センコオカノオナスイイキマデイッテ", false, &bCh);
+		CHECK(!bCh);
+		CHECK(DiveClause.find(L"潜望鏡") == std::wstring::npos);
+		CHECK(DiveClause.find(L"可能") != std::wstring::npos && DiveClause.find(L"水域") != std::wstring::npos);
+		CHECK(!AddsOrderWord(L"潜行可能な水域まで行って", DiveClause));
+		CHECK(Fix(L"シンロヲヘンコオシロ").find(L"潜航") == std::wstring::npos && Fix(L"シンロヲヘンコオシロ").find(L"変更") != std::wstring::npos);
+		CHECK(Fix(L"ソノママシンコオシロ").find(L"潜航") == std::wstring::npos && Fix(L"ソノママシンコオシロ").find(L"進行") != std::wstring::npos);
+		CHECK(Fix(L"ヒガシノホオコオヘススメ").find(L"報告") == std::wstring::npos && Fix(L"ヒガシノホオコオヘススメ").find(L"方向") != std::wstring::npos);
+		CHECK(Fix(L"ヒジョオジタイ").find(L"浮上") == std::wstring::npos && Fix(L"ヒジョオジタイ").find(L"非常") != std::wstring::npos);
+		CHECK(Fix(L"コオソクデハシレ").find(L"強速") == std::wstring::npos && Fix(L"コオソクデハシレ").find(L"高速") != std::wstring::npos);
+		CHECK(Fix(L"ゴエイカンヲネラエ") == L"護衛艦を狙え");
 	}
 
 	// fire at a point: bearing and range
@@ -315,6 +329,21 @@ int main()
 		N = ParseQuick(L"Busan へ行け", C, 8, &W);
 		CHECK(N == 1 && W && C[0].Type == ECmd::Voyage && C[0].PortName == L"Busan");
 		CHECK(Validate(C[0], S) == EVerdict::Ok);
+
+		// conditional dive (dive_when_deep) & voice mode switch
+		N = ParseQuick(L"潜行", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Depth && C[0].Value == 40.f);
+		N = ParseQuick(L"潜行可能な水域まで行って、潜行して、", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Task && C[0].Task == ETask::DiveWhenDeep && C[0].Value == 40.f);
+		S.ReachM = 8.f;   // shallow harbour: DiveWhenDeep is accepted where direct Depth 40 would be TooDeepForFloor
+		CHECK(Validate(C[0], S) == EVerdict::Ok);
+		N = ParseQuick(L"沖に出て深さ150まで潜航しろ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Task && C[0].Task == ETask::DiveWhenDeep && C[0].Value == 150.f);
+		CHECK(Validate(C[0], S) == EVerdict::Ok);
+		N = ParseQuick(L"艦長モード", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Mode && C[0].bOn);
+		N = ParseQuick(L"副長モード", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Mode && !C[0].bOn);
 	}
 
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);

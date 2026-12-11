@@ -15,11 +15,12 @@
  */
 namespace CrewMath
 {
-	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage };
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage, Mode };
 	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
 	/** 21f: work handed to the crew (Phase21_SubAICrew.md 8). patrol: a box of 4 km legs; follow: keep 3 km astern of a
-	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port. */
-	enum class ETask : uint8_t { None, Patrol, Follow, Evade, GoToPort };
+	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port;
+	 *  dive_when_deep: sail out to water deep enough for Value metres (default 40 m), then dive automatically. */
+	enum class ETask : uint8_t { None, Patrol, Follow, Evade, GoToPort, DiveWhenDeep };
 
 	struct FCmd
 	{
@@ -153,6 +154,7 @@ namespace CrewMath
 		case ECmd::Decoy:
 		case ECmd::Report:
 		case ECmd::Cancel:
+		case ECmd::Mode:
 			return EVerdict::Ok;
 		case ECmd::Task:
 			if (C.Task == ETask::None)
@@ -162,6 +164,17 @@ namespace CrewMath
 			if ((C.Task == ETask::Follow || C.Task == ETask::Evade) && S.NumContacts <= 0)
 			{
 				return EVerdict::NoContact;
+			}
+			if (C.Task == ETask::DiveWhenDeep)
+			{
+				if (C.Value <= 0.f)
+				{
+					C.Value = 40.f;
+				}
+				if (C.Value > CrushDepthM)
+				{
+					return EVerdict::BelowCrush;
+				}
 			}
 			return S.bEmergencyBlow ? EVerdict::Blowing : EVerdict::Ok;
 		case ECmd::Voyage:
@@ -484,6 +497,7 @@ namespace CrewMath
 		int N = 0;
 		EWeapon Weapon = EWeapon::Torpedo;
 		bool bDecoyFired = false;
+		bool bExplicitDepth = false;
 		// a point to fire at: 「方位 090、距離 5 km」「北東 3 キロ」
 		float RangeKm = -1.f, CompassDeg = -1.f;
 		int BearingAt = -1;
@@ -521,11 +535,11 @@ namespace CrewMath
 		struct FWord { const wchar_t* W; int Kind; float V; };
 		// longest first where words share a beginning
 		enum { kRudderR, kRudderL, kMid, kSteady, kHeading, kDepth, kDepthTo, kBlow, kEngine, kActive, kPassive, kNext, kContact,
-			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask };
+			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask, kMode };
 		static const FWord Words[] = {
 			{ L"緊急浮上", kBlow, 0.f }, { L"メインタンクブロー", kBlow, 0.f },
 			{ L"潜望鏡深度", kDepthTo, SubmarineMath::PeriscopeDepthM }, { L"潜望鏡", kDepthTo, SubmarineMath::PeriscopeDepthM },
-			{ L"浮上", kDepthTo, 0.f }, { L"ふじょう", kDepthTo, 0.f }, { L"潜航", kDepthTo, 40.f }, { L"せんこう", kDepthTo, 40.f },
+			{ L"浮上", kDepthTo, 0.f }, { L"ふじょう", kDepthTo, 0.f }, { L"潜航", kDepthTo, 40.f }, { L"潜行", kDepthTo, 40.f }, { L"せんこう", kDepthTo, 40.f },
 			{ L"深さ", kDepth, 0.f }, { L"深度", kDepth, 0.f }, { L"ふかさ", kDepth, 0.f },
 			{ L"面舵", kRudderR, 0.f }, { L"おもかじ", kRudderR, 0.f }, { L"オモカジ", kRudderR, 0.f },
 			{ L"取舵", kRudderL, 0.f }, { L"とりかじ", kRudderL, 0.f }, { L"トリカジ", kRudderL, 0.f },
@@ -550,6 +564,7 @@ namespace CrewMath
 			{ L"追尾", kTask, float(int(ETask::Follow)) }, { L"追跡", kTask, float(int(ETask::Follow)) }, { L"ついび", kTask, float(int(ETask::Follow)) },
 			{ L"回避", kTask, float(int(ETask::Evade)) }, { L"かいひ", kTask, float(int(ETask::Evade)) },
 			{ L"帰港", kTask, float(int(ETask::GoToPort)) }, { L"入港", kTask, float(int(ETask::GoToPort)) },
+			{ L"艦長モード", kMode, 1.f }, { L"副長モード", kMode, 0.f },
 			{ L"取り消し", kCancel, 0.f }, { L"とりけし", kCancel, 0.f }, { L"中止", kCancel, 0.f }, { L"撃ち方やめ", kCancel, 0.f }, { L"やめ", kCancel, 0.f },
 		};
 
@@ -628,9 +643,10 @@ namespace CrewMath
 				break;
 			}
 			case kDepth:
-				if (const size_t U = ReadNumber(S, I, Num)) { I += U; C.Type = ECmd::Depth; C.Value = Num; Add(C); }
+				if (const size_t U = ReadNumber(S, I, Num)) { I += U; C.Type = ECmd::Depth; C.Value = Num; bExplicitDepth = true; Add(C); }
 				break;
 			case kDepthTo:
+				if (Hit->V == 40.f && bExplicitDepth) { break; }   // 「深さ 150 まで潜航しろ」: keep 150, not 潜航's default 40
 				C.Type = ECmd::Depth;
 				C.Value = Hit->V;
 				Add(C);
@@ -698,6 +714,11 @@ namespace CrewMath
 			case kTask:
 				C.Type = ECmd::Task;
 				C.Task = ETask(int(Hit->V));
+				Add(C);
+				break;
+			case kMode:
+				C.Type = ECmd::Mode;
+				C.bOn = Hit->V > 0.5f;
 				Add(C);
 				break;
 			}
@@ -776,13 +797,47 @@ namespace CrewMath
 			const ECmd T = Merged[K].Type;
 			bool bLater = false;
 			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar
-				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task)   // 「状況報告」 is one report
+				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task || T == ECmd::Mode)   // 「状況報告」 is one report
 			{
 				for (int L = K + 1; L < M; ++L) { bLater |= Merged[L].Type == T; }
 			}
 			if (!bLater && Count < MaxOut)
 			{
 				Out[Count++] = Merged[K];
+			}
+		}
+		// conditional dive: 「潜行可能な水域まで行って潜行して」「沖に出て潜れ」 -> move to deep water first, then dive
+		{
+			bool bMoveDeep = false;
+			for (const wchar_t* Cue : { L"水域", L"海域", L"沖", L"深い所", L"深いところ", L"潜行可能", L"潜航可能", L"潜れる" })
+			{
+				if (S.find(Cue) != std::wstring::npos) { bMoveDeep = true; break; }
+			}
+			if (bMoveDeep)
+			{
+				int DepthIdx = -1;
+				for (int K = 0; K < Count; ++K)
+				{
+					if (Out[K].Type == ECmd::Depth && Out[K].Value > 0.f) { DepthIdx = K; break; }
+				}
+				const bool bDiveVerb = S.find(L"潜れ") != std::wstring::npos || S.find(L"もぐれ") != std::wstring::npos
+					|| S.find(L"潜って") != std::wstring::npos || S.find(L"もぐって") != std::wstring::npos;
+				if (DepthIdx >= 0)
+				{
+					FCmd D;
+					D.Type = ECmd::Task;
+					D.Task = ETask::DiveWhenDeep;
+					D.Value = Out[DepthIdx].Value;
+					Out[DepthIdx] = D;
+				}
+				else if (bDiveVerb && Count < MaxOut)
+				{
+					FCmd D;
+					D.Type = ECmd::Task;
+					D.Task = ETask::DiveWhenDeep;
+					D.Value = 40.f;
+					Out[Count++] = D;
+				}
 			}
 		}
 		if ((Count == 0 || (Count == 1 && Out[0].Type == ECmd::Task && Out[0].Task == ETask::GoToPort)) && MaxOut > 0)
@@ -930,16 +985,28 @@ namespace CrewMath
 				{ L"ゲンソク", L"減速", false }, { L"カソク", L"加速", false }, { L"タンシン", L"探信", false }, { L"ハンタイ", L"反対", false },
 				{ L"ジュンコオ", L"巡航", false }, { L"スイチョク", L"垂直", false },   // 巡航ミサイル is not 潜航 (heard with a real microphone)
 				{ L"タンカア", L"タンカー", false }, { L"キャクセン", L"客船", false }, { L"コンテナセン", L"コンテナ船", false },
+				{ L"ゴエイカン", L"護衛艦", false }, { L"クチクカン", L"駆逐艦", false }, { L"センスイカン", L"潜水艦", false },
+				{ L"ショオカイ", L"哨戒", false }, { L"ツイビ", L"追尾", false }, { L"カイヒ", L"回避", false },
+				// common bridge / navigation words kept exact so near-homophones are never mutated into order words
+				// (変更/進行/成功 != 潜航, 方向 != 報告, 非常/通常 != 浮上, 高速 != 強速, 潜行可能 != 潜望鏡)
+				{ L"ヘンコオ", L"変更", false, true }, { L"シンコオ", L"進行", false, true }, { L"セイコオ", L"成功", false, true },
+				{ L"ホオコオ", L"方向", false, true }, { L"ヒジョオ", L"非常", false, true }, { L"ツウジョオ", L"通常", false, true },
+				{ L"コオソク", L"高速", false, true }, { L"カノオ", L"可能", false, true }, { L"スイイキ", L"水域", false, true },
+				{ L"カイイキ", L"海域", false, true }, { L"オキ", L"沖", false, true }, { L"ミナト", L"港", false, true },
+				{ L"シュッコオ", L"出港", false, true }, { L"ニュウコオ", L"入港", false, true }, { L"キコオ", L"帰港", false, true },
+				{ L"コオカイ", L"航海", false, true }, { L"ゼンポオ", L"前方", false, true }, { L"コオホオ", L"後方", false, true },
+				{ L"ソンショオ", L"損傷", false, true }, { L"シンスイ", L"浸水", false, true },
+				{ L"マカセル", L"任せる", false, true }, { L"シキ", L"指揮", false, true }, { L"シュドオ", L"手動", false, true },
 				// particles and the verbs of the orders: heard right, they stay (を追い is not 方位)
 				{ L"ヲ", L"を", false, true }, { L"オイ", L"追い", false, true }, { L"オエ", L"追え", false, true }, { L"ネラエ", L"狙え", false, true }, { L"ウテ", L"撃て", false, true },
 			};
 			return W;
 		}
 
-		/** how far a word of N morae may be from what was heard */
+		/** how far a word of N morae may be from what was heard (capped at 1.0 so 6+ mora words like 潜望鏡 never swallow 潜航＋可能) */
 		inline float Allowed(size_t N)
 		{
-			return N <= 1 ? 0.f : (N <= 3 ? 0.5f : (N <= 5 ? 1.f : 1.5f));
+			return N <= 1 ? 0.f : (N <= 3 ? 0.5f : 1.f);
 		}
 	}
 
@@ -998,6 +1065,11 @@ namespace CrewMath
 					}
 					// a mora heard before the word is not part of it (ンジュンコオ is ん＋巡航): the next start takes it
 					if (L > 1 && Distance(In, I + 1, L - 1, W[K]) < D - 1e-4f)
+					{
+						continue;
+					}
+					// a mora heard after the word is not part of it (潜航＋か is not swallowed into a longer stretch)
+					if (L > 1 && Distance(In, I, L - 1, W[K]) < D - 1e-4f)
 					{
 						continue;
 					}
@@ -1070,11 +1142,17 @@ namespace CrewMath
 		static const wchar_t* Orders[] = {
 			L"面舵", L"取舵", L"舵中央", L"ヨーソロー", L"針路", L"方位", L"変針", L"反転", L"深さ", L"潜望鏡深度", L"潜望鏡",
 			L"緊急浮上", L"浮上", L"潜航", L"前進", L"後進", L"全速", L"強速", L"半速", L"微速", L"停止", L"魚雷", L"機雷",
-			L"発射", L"敷設", L"目標", L"状況", L"報告", L"取り消し", L"距離", L"北東", L"南東", L"南西", L"北西" };
+			L"発射", L"敷設", L"目標", L"状況", L"報告", L"取り消し", L"距離", L"北東", L"南東", L"南西", L"北西",
+			L"護衛艦", L"駆逐艦", L"哨戒", L"追尾", L"回避" };
 		for (const wchar_t* W : Orders)
 		{
 			if (Fixed.find(W) != std::wstring::npos && Original.find(W) == std::wstring::npos)
 			{
+				// 潜行 is already understood as 潜航 everywhere; do not flatten the rest of the clause's kanji just for 潜行->潜航
+				if (std::wcscmp(W, L"潜航") == 0 && Original.find(L"潜行") != std::wstring::npos)
+				{
+					continue;
+				}
 				return true;
 			}
 		}

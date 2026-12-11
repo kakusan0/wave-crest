@@ -388,7 +388,8 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		{
 		case EVerdict::TooDeepForFloor:
 			Who = TEXT("潜舵員");
-			Line = FString::Printf(TEXT("艦長、ここは海底が浅く、深さ %.0f m までしか潜れません"), FMath::Max(0.f, FMath::FloorToFloat(S.ReachM)));
+			Line = FString::Printf(TEXT("艦長、ここは海底が浅く、深さ %.0f m までしか潜れません（沖へ出て潜るなら「潜行可能な水域まで行って潜航」と命じてください）"),
+				FMath::Max(0.f, FMath::FloorToFloat(S.ReachM)));
 			break;
 		case EVerdict::BelowCrush:
 			Who = TEXT("潜舵員");
@@ -533,6 +534,20 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		{
 			CaptainPauseT = 120.f;   // the player handed out this task: the AI captain lets it run
 		}
+		if (C.Task == ETask::DiveWhenDeep)
+		{
+			TaskDiveDepthM = C.Value > 0.f ? C.Value : 40.f;
+			if (S.ReachM >= TaskDiveDepthM + 3.f)
+			{
+				StopCrewTask(nullptr);
+				Who = TEXT("潜舵員");
+				bEmergencyBlow = false;
+				DepthOrderM = TaskDiveDepthM;
+				if (Order <= 0) { Order = 2; }
+				Line = FString::Printf(TEXT("ここは潜行可能な水深です。深さ %.0f m へ潜航します"), TaskDiveDepthM);
+				break;
+			}
+		}
 		StartCrewTask(C.Task, TargetPick, false);
 		switch (C.Task)
 		{
@@ -540,7 +555,23 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		case ETask::Follow: Line = FString::Printf(TEXT("%s を追尾します。後方 3 km、深さ 100"), *ContactLabel(TargetPick)); break;
 		case ETask::Evade: Line = FString::Printf(TEXT("%s から離れます。全速、深く"), *ContactLabel(TargetPick)); break;
 		case ETask::GoToPort: Line = TEXT("行き先の港へ向かいます。前進全速"); break;
+		case ETask::DiveWhenDeep:
+			Line = FString::Printf(TEXT("ここは浅いため（可潜 %.0f m）、針路 %03.0f で沖の潜行可能な水域まで前進全速で移動し、深さ %.0f m へ潜航します"),
+				FMath::Max(0.f, FMath::FloorToFloat(S.ReachM)), DiveOutHeadingDeg, TaskDiveDepthM);
+			break;
 		default: break;
+		}
+		break;
+	case ECmd::Mode:
+		if (bCaptainMode == C.bOn)
+		{
+			Line = C.bOn ? TEXT("すでに艦長モード（AI 指揮）です") : TEXT("すでに副長モード（艦長指揮）です");
+		}
+		else
+		{
+			bSaid = true;
+			SetCaptainMode(C.bOn);
+			Line = C.bOn ? TEXT("艦長モード") : TEXT("副長モード");
 		}
 		break;
 	case ECmd::Voyage:
@@ -571,6 +602,13 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 			break;
 		}
 		const FString DestName = VS->GetPorts()[ToPort].Name;
+		if ((VS->State == EVoyageState::AtSea || VS->State == EVoyageState::Planned) && !VS->bFreeSail && VS->Route.ToPort == ToPort)
+		{
+			if (bCaptainMode) { CaptainPauseT = 120.f; }
+			StartCrewTask(ETask::GoToPort, nullptr, false);
+			Line = FString::Printf(TEXT("目的地 %s へ航行します（残り %.0f km）。前進全速"), *DestName, VS->RemainingKm());
+			break;
+		}
 		if (VS->State == EVoyageState::AtSea)
 		{
 			if (VS->SetItineraryFromSea({ ToPort }))
@@ -647,6 +685,7 @@ namespace
 		case CrewMath::ETask::Follow: return TEXT("追尾");
 		case CrewMath::ETask::Evade: return TEXT("回避");
 		case CrewMath::ETask::GoToPort: return TEXT("帰港");
+		case CrewMath::ETask::DiveWhenDeep: return TEXT("沖へ移動・潜航");
 		default: return TEXT("");
 		}
 	}
@@ -727,6 +766,41 @@ void ASubmarinePawn::PlayerTakesOver()
 	}
 }
 
+float ASubmarinePawn::ChooseOpenWaterHeading() const
+{
+	const FVector Me = GetActorLocation();
+	const float Cur = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+	static const float Offsets[] = { 0.f, 30.f, -30.f, 60.f, -60.f, 90.f, -90.f, 120.f, -120.f, 150.f, -150.f, 180.f };
+	float BestDeg = Cur;
+	int32 BestScore = -1;
+	for (float Off : Offsets)
+	{
+		const float Deg = FMath::Fmod(Cur + Off + 360.f, 360.f);
+		const FVector Dir = FRotator(0.f, Deg, 0.f).Vector();
+		int32 Score = 0;
+		for (float DistM : { 200.f, 500.f, 900.f, 1400.f })
+		{
+			if (!IsOpenWater(Me + Dir * (DistM * 100.f)))
+			{
+				break;
+			}
+			++Score;
+		}
+		const bool bOutward = FVector2D(Me + Dir * 100000.f).SizeSquared() > FVector2D(Me).SizeSquared() + 1e8f;
+		const int32 Total = Score * 2 + (bOutward ? 1 : 0);
+		if (Total > BestScore)
+		{
+			BestScore = Total;
+			BestDeg = Deg;
+			if (Score == 4 && bOutward)
+			{
+				break;
+			}
+		}
+	}
+	return BestDeg;
+}
+
 void ASubmarinePawn::StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bByCaptain)
 {
 	using CrewMath::ETask;
@@ -738,6 +812,11 @@ void ASubmarinePawn::StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bB
 	PatrolLeg = 0;
 	PatrolLegStart = GetActorLocation();
 	PatrolFirstDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+	if (Task == ETask::DiveWhenDeep)
+	{
+		DiveOutHeadingDeg = ChooseOpenWaterHeading();
+		DiveOutCheckT = 2.f;
+	}
 	if (Target && (Task == ETask::Follow || Task == ETask::Evade))
 	{
 		Selected = Target;
@@ -856,6 +935,33 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 			DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
 			Steer(float(V->HeadingDeg));
 		}
+		break;
+	}
+	case ETask::DiveWhenDeep:
+	{
+		const float WantM = FMath::Max(TaskDiveDepthM, SubmarineMath::PeriscopeDepthM);
+		if (S.ReachM >= FMath::Max(WantM + 3.f, 30.f))
+		{
+			bEmergencyBlow = false;
+			DepthOrderM = FMath::Min(TaskDiveDepthM, S.ReachM);
+			Order = 2;
+			StopCrewTask(nullptr);
+			CrewSay(TEXT("潜舵員"), FString::Printf(TEXT("潜行可能な水域に出ました。深さ %.0f m へ潜航します"), DepthOrderM));
+			return;
+		}
+		Order = 3;
+		DepthOrderM = 0.f;
+		DiveOutCheckT -= Dt;
+		if (DiveOutCheckT <= 0.f)
+		{
+			DiveOutCheckT = 2.f;
+			const FVector Dir = FRotator(0.f, DiveOutHeadingDeg, 0.f).Vector();
+			if (!IsOpenWater(Me + Dir * 35000.f))
+			{
+				DiveOutHeadingDeg = ChooseOpenWaterHeading();
+			}
+		}
+		Steer(DiveOutHeadingDeg);
 		break;
 	}
 	default:
@@ -1127,12 +1233,24 @@ namespace
 			C.Type = ECmd::Task;
 			O->TryGetStringField(TEXT("task"), Str);
 			C.Task = Str == TEXT("patrol") ? ETask::Patrol : (Str == TEXT("follow") ? ETask::Follow
-				: (Str == TEXT("evade") ? ETask::Evade : (Str == TEXT("go_to_port") ? ETask::GoToPort : ETask::None)));
+				: (Str == TEXT("evade") ? ETask::Evade : (Str == TEXT("go_to_port") ? ETask::GoToPort
+				: (Str == TEXT("dive_when_deep") ? ETask::DiveWhenDeep : ETask::None))));
 			C.Index = ContactField(O) - 1;
+			if (C.Task == ETask::DiveWhenDeep)
+			{
+				C.Value = O->TryGetNumberField(TEXT("m"), N) && N > 0.0 ? float(N)
+					: (O->TryGetStringField(TEXT("m"), Str) && Str == TEXT("periscope") ? SubmarineMath::PeriscopeDepthM : 40.f);
+			}
 			if (C.Task == ETask::None)
 			{
 				return false;
 			}
+		}
+		else if (Type == TEXT("mode"))
+		{
+			C.Type = ECmd::Mode;
+			O->TryGetStringField(TEXT("mode"), Str);
+			C.bOn = Str == TEXT("captain") || Str == TEXT("captain_ai");
 		}
 		else if (Type == TEXT("voyage"))
 		{
@@ -1299,8 +1417,10 @@ namespace
 		TEXT("- fire：weapon は torpedo（魚雷）／missile（ミサイル）／mine（機雷）。目標を言われたら先に target を入れる。")
 		TEXT("地点を方位と距離で言われたら fire に bearing（0〜359。北東 45 など）と km（キロメートル。メートルは 1000 で割る）を付け、target は入れない。距離だけなら km だけ（まっすぐ前）\n")
 		TEXT("- decoy：デコイ　- report：状況報告（報告しろと言われたら report を入れる）　- cancel：いまの命令を取り消して今の針路・深さを保つ\n")
-		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れのときに使う。艦の状態に destination_port があるときに「任せる」「航行を頼む」等と言われたら、追尾や哨戒ではなく go_to_port を優先する\n")
-		TEXT("- voyage：世界地図を開かずに地名（港）へ航路を引く。port に英語の港名を入れる（例：Yokohama、Yokosuka、Busan、Shanghai、Singapore、Honolulu、Pearl Harbor、Piraeus 等）\n")
+		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）／dive_when_deep（浅い港内などから潜行可能な深海域・沖まで自動で移動し、潜れる水深に達したら m メートル〔省略時 40〕へ潜航する）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れ・潜れる水域まで行って潜航のときに使う。艦の状態に destination_port がすでにあるときに「任せる」「目的地への航行を頼む」等と言われたら、voyage を引き直したり追尾・哨戒したりせず task の go_to_port を使う\n")
+		TEXT("- voyage：世界地図を開かずに新しい地名（港）へ航路を引く。port に英語の港名を入れる（例：Yokohama、Yokosuka、Busan、Shanghai、Singapore、Honolulu、Pearl Harbor、Piraeus 等）\n")
+		TEXT("- mode：指揮モードを切り替える。mode は captain（AI 艦長に指揮をすべて任せる：艦長モード）か xo（プレイヤー艦長が自分で指揮する：副長モード・手動に戻す）\n")
+		TEXT("艦の状態フィールドの見方：hull_pct は船体耐久（%）、hull_damaged が true なら船体に損傷あり（false なら損傷なし）、flooding が true なら浸水・速力低下中、in_port は港内かどうか、deepest_here_m は現在地で潜れる最大深度（m）、destination_port は設定中の目的地港名、enemy_torp_m は接近中の敵魚雷距離（m）。質問（損傷・潜れるか・敵魚雷など）にはこれらを見て commands を空にして say で正確に答える。\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
 		TEXT("- contacts にない番号は使わない（そのときは commands を空にして say で言う）。\n")
@@ -1331,12 +1451,17 @@ namespace
 		TEXT("「S3 をつけろ、見失うな」→ {\"say\":\"S3 を追尾します\",\"commands\":[{\"type\":\"task\",\"task\":\"follow\",\"contact\":\"S3\"}]}\n")
 		TEXT("「あいつから逃げろ」→ {\"say\":\"S4 を回避します\",\"commands\":[{\"type\":\"task\",\"task\":\"evade\",\"contact\":\"S4\"}]}（selected が S4 のとき）\n")
 		TEXT("「港へ帰れ」→ {\"say\":\"行き先の港へ向かいます\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n")
-		TEXT("「横浜に向かえ」→ {\"say\":\"横浜への航路を引きます\",\"commands\":[{\"type\":\"voyage\",\"port\":\"Yokohama\"}]}\n");
+		TEXT("「目的地への航行を頼む」→ {\"say\":\"目的地へ航行します\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}（destination_port があるとき）\n")
+		TEXT("「横浜に向かえ」→ {\"say\":\"横浜への航路を引きます\",\"commands\":[{\"type\":\"voyage\",\"port\":\"Yokohama\"}]}\n")
+		TEXT("「潜行可能な水域まで行って、潜行して」→ {\"say\":\"沖の潜行可能な水域まで出てから潜航します\",\"commands\":[{\"type\":\"task\",\"task\":\"dive_when_deep\",\"m\":40}]}\n")
+		TEXT("「深い海まで出て深さ 150 に潜れ」→ {\"say\":\"深海域まで移動してから深さ 150 m へ潜航します\",\"commands\":[{\"type\":\"task\",\"task\":\"dive_when_deep\",\"m\":150}]}\n")
+		TEXT("「指揮を任せる、艦長モードにしろ」→ {\"say\":\"艦長モードに切り替えます\",\"commands\":[{\"type\":\"mode\",\"mode\":\"captain\"}]}\n")
+		TEXT("「手動に戻す、指揮を返せ」→ {\"say\":\"副長モードに戻します\",\"commands\":[{\"type\":\"mode\",\"mode\":\"xo\"}]}\n");
 
 	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
-		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port"]},"port":{"type":"string"},)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage","mode"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},"port":{"type":"string"},)")
 		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
-		TEXT(R"("mode":{"type":"string","enum":["active","passive"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
+		TEXT(R"("mode":{"type":"string","enum":["active","passive","captain","xo"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
 		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
 
 	bool SaysFire(const FString& T)
@@ -1366,13 +1491,44 @@ FString ASubmarinePawn::CrewStateJson() const
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }
 	O->SetNumberField(TEXT("tubes_loaded"), Loaded);
+	O->SetNumberField(TEXT("hull_pct"), FMath::RoundToInt(HullIntegrity));
+	O->SetBoolField(TEXT("hull_damaged"), HullIntegrity < 99.5f);
+	if (HullIntegrity < 50.f)
+	{
+		O->SetBoolField(TEXT("flooding"), true);
+	}
 	O->SetStringField(TEXT("mode"), bCaptainMode ? TEXT("captain_ai") : TEXT("xo"));
 	O->SetStringField(TEXT("task"), CrewTaskText());
 	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this))
 	{
-		if ((V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail && V->GetPorts().IsValidIndex(V->Route.ToPort))
+		const bool bAtSea = V->State == EVoyageState::AtSea;
+		O->SetBoolField(TEXT("in_port"), !bAtSea);
+		if (bAtSea && V->bFreeSail)
+		{
+			O->SetBoolField(TEXT("free_sail"), true);
+		}
+		if ((bAtSea || V->State == EVoyageState::Planned) && !V->bFreeSail && V->GetPorts().IsValidIndex(V->Route.ToPort))
 		{
 			O->SetStringField(TEXT("destination_port"), V->GetPorts()[V->Route.ToPort].Name);
+			O->SetNumberField(TEXT("remaining_km"), FMath::RoundToInt(V->RemainingKm()));
+		}
+	}
+	{
+		float TorpM = 1e9f;
+		const FVector Me = GetActorLocation();
+		if (GetWorld())
+		{
+			for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+			{
+				if (It->IsEnemy())
+				{
+					TorpM = FMath::Min(TorpM, float(FVector::Dist(It->GetActorLocation(), Me)) / 100.f);
+				}
+			}
+		}
+		if (TorpM < 15000.f)
+		{
+			O->SetNumberField(TEXT("enemy_torp_m"), FMath::RoundToInt(TorpM));
 		}
 	}
 	TArray<TSharedPtr<FJsonValue>> List;

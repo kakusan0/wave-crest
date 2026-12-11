@@ -484,6 +484,10 @@ private:
 	bool bCaptainTorpEvading = false;
 	float AutoFireCooldown = 0.f;
 	TWeakObjectPtr<AActor> AskedFireAt;
+	float TaskDiveDepthM = 40.f;
+	float DiveOutHeadingDeg = 0.f;
+	float DiveOutCheckT = 0.f;
+	float ChooseOpenWaterHeading() const;
 	void StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bByCaptain);
 	void StopCrewTask(const TCHAR* Why);
 	void UpdateCrewTask(float Dt);
