@@ -465,7 +465,7 @@ private:
 	bool bSpeedReported = true;
 	// Phase 21c: the local AI (UCrewAISubsystem) reads what the set phrases cannot
 	/** the boat's state as compact JSON for the AI (heading, speed, depth, numbered contacts...) */
-	FString CrewStateJson() const;
+	FString CrewStateJson(bool bTactical = false) const;
 	int32 LastCrewAIState = -1;
 	// Phase 21f
 	bool bCaptainMode = false;
@@ -497,4 +497,42 @@ private:
 	AActor* NearestContact(float* OutKm = nullptr, bool* bOutClosing = nullptr) const;
 	void OnCaptainModeKey(const FInputActionValue& V);
 	UPROPERTY(Transient) TObjectPtr<UInputAction> ModeAction;
+
+	// v0.24: the tactical layer (SubmarineCrew.cpp). Captain mode with standing orders: the local AI decides on events and
+	// every 30 s, C++ checks each order and the reflexes (torpedo, crush depth, collisions, no unauthorised firing) always
+	// win; without the AI, or after it fails, the rule captain above runs. XO mode: on events the XO proposes one plan
+	// (checked orders, never free text) and waits ~20 s for 「よし、やれ」/「却下」; any key or new order withdraws it.
+public:
+	/** the captain's standing orders for the AI captain (「見つからないよう隠密で釜山へ」); empty = none */
+	void SetMissionIntent(const FString& Text);
+	/** something happened that the tactical layer should look at (also Crew.Event) */
+	void RaiseTacticalEvent(const FString& What);
+	bool HasProposal() const { return ProposalT > 0.f && ProposalCmds.Num() > 0; }
+private:
+	FString MissionIntent;
+	TArray<CrewMath::FCmd> ProposalCmds;
+	FString ProposalText;
+	float ProposalT = 0.f;
+	float ProposalCooldown = 0.f;
+	float TacticalSinceS = 0.f;
+	float TacticalFailT = 0.f;
+	float TacticalScanT = 0.f;
+	FString TacticalEvent;
+	bool bTacticalBusy = false;
+	bool bAICaptainIssuing = false;
+	bool bExecutingProposal = false;
+	bool bTorpProposed = false;
+	bool bWasShallow = true;
+	bool bTacticalScanInit = false;
+	TSet<int32> EscortEventSaid;
+	TSet<int32> InRangeEventSaid;
+	TArray<FString> TacticalHistory;
+	/** captain mode, standing orders, the AI ready and not in its pause after a failure */
+	bool TacticalCaptainActive() const;
+	void UpdateTactical(float Dt);
+	void AskTactical(const FString& Event);
+	void OnTacticalReply(const FString& Event, const FString& Content, bool bCaptainRole);
+	void SetProposal(const FString& Text, const TArray<CrewMath::FCmd>& Cmds);
+	void ClearProposal(const TCHAR* Why);
+	void AnswerProposal(bool bYes);
 };

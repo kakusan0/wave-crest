@@ -15,7 +15,9 @@
  */
 namespace CrewMath
 {
-	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage, Mode };
+	/** Intent: the captain's standing orders for the AI captain (Text). Approve: bOn = the captain approves the XO's
+	 *  proposal (「よし、やれ」), false = rejects it (「却下」). */
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage, Mode, Intent, Approve };
 	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
 	/** 21f: work handed to the crew (Phase21_SubAICrew.md 8). patrol: a box of 4 km legs; follow: keep 3 km astern of a
 	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port;
@@ -43,6 +45,8 @@ namespace CrewMath
 		ETask Task = ETask::None;
 		/** Voyage: destination port name (English port name from ports.csv, resolved from Japanese/English speech). */
 		std::wstring PortName;
+		/** Intent: the standing orders in a few words (「隠密で釜山へ」). */
+		std::wstring Text;
 	};
 
 	/** How far each weapon may be sent to a point (km): the torpedo's run, the missile's fuel, the mine's own motor. */
@@ -155,7 +159,10 @@ namespace CrewMath
 		case ECmd::Report:
 		case ECmd::Cancel:
 		case ECmd::Mode:
+		case ECmd::Approve:
 			return EVerdict::Ok;
+		case ECmd::Intent:
+			return C.Text.empty() ? EVerdict::Unknown : EVerdict::Ok;
 		case ECmd::Task:
 			if (C.Task == ETask::None)
 			{
@@ -266,6 +273,66 @@ namespace CrewMath
 			return ETask::Patrol;
 		}
 		return ETask::Follow;
+	}
+
+	// ------------------------------------------------------------------------------------------ v0.24: XO proposals and the LLM captain
+
+	constexpr float TacticalPeriodS = 30.f;     // the LLM captain looks round at least this often while it has standing orders
+	constexpr float ProposalLifeS = 20.f;       // an XO proposal not approved by then is withdrawn
+	constexpr float ProposalCooldownS = 30.f;   // no new proposal this soon after the last one (rate limit)
+	constexpr float TacticalFailPauseS = 60.f;  // after the LLM fails or times out, the rule captain runs this long
+
+	/** The reflex layer's check on a depth the tactical layer wants: never past the test depth, and never deeper than now
+	 *  ordered while the hull is flooding. */
+	inline float TacticalDepthGuard(float WantM, float OrderedM, bool bFlooding)
+	{
+		float M = WantM < 0.f ? 0.f : WantM;
+		M = M > SubmarineMath::TestDepthM ? SubmarineMath::TestDepthM : M;
+		if (bFlooding && M > OrderedM)
+		{
+			M = OrderedM;
+		}
+		return M;
+	}
+
+	/** Whether to ask the local AI for a tactical decision now. Captain mode with standing orders: on any event, or every
+	 *  TacticalPeriodS. XO mode: only on an event, when nothing is waiting for the captain's answer and the cooldown is over. */
+	inline bool TacticalShouldAsk(bool bCaptainMode, bool bHasIntent, bool bEvent, float SinceLastS, bool bProposalPending, float CooldownS)
+	{
+		if (bCaptainMode)
+		{
+			return bHasIntent && (bEvent || SinceLastS >= TacticalPeriodS);
+		}
+		return bEvent && !bProposalPending && CooldownS <= 0.f;
+	}
+
+	/** What the LLM captain may do with one of its own orders: run it, turn it into a proposal for the captain (weapons
+	 *  always need the player's leave), or drop it (the AI captain cannot change the mode or its own orders). */
+	enum class ETierUse : uint8_t { Run, Propose, Drop };
+	inline ETierUse CaptainTierUse(const FCmd& C)
+	{
+		switch (C.Type)
+		{
+		case ECmd::Fire: return ETierUse::Propose;
+		case ECmd::Mode:
+		case ECmd::Intent:
+		case ECmd::Approve:
+		case ECmd::Cancel:
+		case ECmd::None: return ETierUse::Drop;
+		default: return ETierUse::Run;
+		}
+	}
+
+	/** The XO's ready-made answer to an incoming enemy torpedo (no time to ask the AI): decoy, beam the torpedo, full ahead,
+	 *  deep. Returns how many orders were written (4). */
+	inline int TorpProposal(float TorpBearingDeg, float ReachM, FCmd* Out)
+	{
+		Out[0] = FCmd(); Out[0].Type = ECmd::Decoy;
+		Out[1] = FCmd(); Out[1].Type = ECmd::Heading; Out[1].Value = std::fmod(std::fmod(TorpBearingDeg + 90.f, 360.f) + 360.f, 360.f);
+		Out[2] = FCmd(); Out[2].Type = ECmd::Engine; Out[2].Value = 3.f;
+		const float Deep = ReachM - 10.f;
+		Out[3] = FCmd(); Out[3].Type = ECmd::Depth; Out[3].Value = Deep < 380.f ? (Deep > 0.f ? Deep : 0.f) : 380.f;
+		return 4;
 	}
 
 	/** whether the AI captain should launch an acoustic decoy against an incoming enemy torpedo */
@@ -535,7 +602,7 @@ namespace CrewMath
 		struct FWord { const wchar_t* W; int Kind; float V; };
 		// longest first where words share a beginning
 		enum { kRudderR, kRudderL, kMid, kSteady, kHeading, kDepth, kDepthTo, kBlow, kEngine, kActive, kPassive, kNext, kContact,
-			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask, kMode };
+			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask, kMode, kApprove };
 		static const FWord Words[] = {
 			{ L"緊急浮上", kBlow, 0.f }, { L"メインタンクブロー", kBlow, 0.f },
 			{ L"潜望鏡深度", kDepthTo, SubmarineMath::PeriscopeDepthM }, { L"潜望鏡", kDepthTo, SubmarineMath::PeriscopeDepthM },
@@ -565,6 +632,10 @@ namespace CrewMath
 			{ L"回避", kTask, float(int(ETask::Evade)) }, { L"かいひ", kTask, float(int(ETask::Evade)) },
 			{ L"帰港", kTask, float(int(ETask::GoToPort)) }, { L"入港", kTask, float(int(ETask::GoToPort)) },
 			{ L"艦長モード", kMode, 1.f }, { L"副長モード", kMode, 0.f },
+			{ L"よし、やれ", kApprove, 1.f }, { L"よしやれ", kApprove, 1.f }, { L"許可する", kApprove, 1.f }, { L"許可", kApprove, 1.f },
+			{ L"承認", kApprove, 1.f }, { L"実行せよ", kApprove, 1.f }, { L"実行しろ", kApprove, 1.f }, { L"やってくれ", kApprove, 1.f },
+			{ L"実行", kApprove, 1.f }, { L"その案で", kApprove, 1.f },
+			{ L"却下", kApprove, 0.f }, { L"不許可", kApprove, 0.f }, { L"待て", kApprove, 0.f }, { L"まて", kApprove, 0.f },
 			{ L"取り消し", kCancel, 0.f }, { L"とりけし", kCancel, 0.f }, { L"中止", kCancel, 0.f }, { L"撃ち方やめ", kCancel, 0.f }, { L"やめ", kCancel, 0.f },
 		};
 
@@ -721,6 +792,11 @@ namespace CrewMath
 				C.bOn = Hit->V > 0.5f;
 				Add(C);
 				break;
+			case kApprove:
+				C.Type = ECmd::Approve;
+				C.bOn = Hit->V > 0.5f;
+				Add(C);
+				break;
 			}
 			for (size_t K = Start; K < I && K < S.size(); ++K)
 			{
@@ -797,7 +873,7 @@ namespace CrewMath
 			const ECmd T = Merged[K].Type;
 			bool bLater = false;
 			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar
-				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task || T == ECmd::Mode)   // 「状況報告」 is one report
+				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task || T == ECmd::Mode || T == ECmd::Approve)   // 「状況報告」 is one report
 			{
 				for (int L = K + 1; L < M; ++L) { bLater |= Merged[L].Type == T; }
 			}

@@ -923,6 +923,14 @@ void ASubmarinePawn::UpdateHud()
 		{
 			Mode += FString::Printf(TEXT("\n手動優先（あと %.0f 秒）"), CaptainPauseT);
 		}
+		if (!MissionIntent.IsEmpty())
+		{
+			Mode += TEXT("\n方針：") + MissionIntent + (bCaptainMode && !TacticalCaptainActive() ? TEXT("（AI なし：決まりで指揮）") : TEXT(""));
+		}
+		if (HasProposal())
+		{
+			Mode += FString::Printf(TEXT("\n提案の返事待ち %.0f 秒（よし、やれ／却下）"), ProposalT);
+		}
 		Hud->SetModeLine(Mode + TEXT("\nK：モード切替"), bCaptainMode);
 	}
 
@@ -958,6 +966,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	Float(Dt);
 	UpdateCrewReports(Dt);
 	UpdateCaptain(Dt);
+	UpdateTactical(Dt);
 	UpdateCrewTask(Dt);
 	AnimateParts(Dt);
 	UpdateHullWetness(Dt);
@@ -1720,6 +1729,10 @@ void ASubmarinePawn::ApplyHullDamage(float Pct, const TCHAR* Reason, bool bQuiet
 	}
 	else if (!bQuiet)
 	{
+		if (Pct >= 3.f)
+		{
+			RaiseTacticalEvent(FString::Printf(TEXT("被弾（%s）。船体 %.0f%%%s"), Reason, HullIntegrity, HullIntegrity < 50.f ? TEXT("、浸水") : TEXT("")));
+		}
 		CrewSay(TEXT("副長"), FString::Printf(TEXT("%s！損傷 %.0f%%、船体耐久 %.0f%%！"), Reason, Pct, HullIntegrity));
 		Say(FString::Printf(TEXT("%s！船体耐久 %.0f%%"), Reason, HullIntegrity));
 	}

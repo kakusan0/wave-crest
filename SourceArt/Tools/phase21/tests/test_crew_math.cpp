@@ -346,6 +346,64 @@ int main()
 		CHECK(N == 1 && W && C[0].Type == ECmd::Mode && !C[0].bOn);
 	}
 
+	// v0.24: the captain's answer to the XO's proposal, and the tactical layer's rules
+	{
+		FCmd C[8];
+		bool W = false;
+		for (const wchar_t* Yes : { L"よし、やれ", L"よしやれ", L"許可する", L"実行", L"実行せよ", L"承認" })
+		{
+			const int N = ParseQuick(Yes, C, 8, &W);
+			CHECK(N == 1 && W && C[0].Type == ECmd::Approve && C[0].bOn);
+		}
+		for (const wchar_t* No : { L"却下", L"待て", L"不許可" })
+		{
+			const int N = ParseQuick(No, C, 8, &W);
+			CHECK(N == 1 && W && C[0].Type == ECmd::Approve && !C[0].bOn);
+		}
+		FBoatState S;
+		FCmd A; A.Type = ECmd::Approve;
+		CHECK(Validate(A, S) == EVerdict::Ok);
+		FCmd I; I.Type = ECmd::Intent;
+		CHECK(Validate(I, S) == EVerdict::Unknown);
+		I.Text = L"隠密で釜山へ";
+		CHECK(Validate(I, S) == EVerdict::Ok);
+
+		// when to ask the LLM: captain mode needs standing orders (event or every 30 s); XO mode only on events, one at a time
+		CHECK(!TacticalShouldAsk(true, false, true, 100.f, false, 0.f));
+		CHECK(TacticalShouldAsk(true, true, true, 0.f, false, 0.f));
+		CHECK(!TacticalShouldAsk(true, true, false, 10.f, false, 0.f));
+		CHECK(TacticalShouldAsk(true, true, false, TacticalPeriodS, false, 0.f));
+		CHECK(TacticalShouldAsk(false, false, true, 0.f, false, 0.f));
+		CHECK(!TacticalShouldAsk(false, false, true, 0.f, true, 0.f));
+		CHECK(!TacticalShouldAsk(false, false, true, 0.f, false, 5.f));
+		CHECK(!TacticalShouldAsk(false, true, false, 100.f, false, 0.f));
+
+		// the LLM captain may steer, but weapons are proposed to the player and it cannot change its own mode or orders
+		FCmd F; F.Type = ECmd::Fire;
+		CHECK(CaptainTierUse(F) == ETierUse::Propose);
+		FCmd D; D.Type = ECmd::Depth;
+		CHECK(CaptainTierUse(D) == ETierUse::Run);
+		FCmd M; M.Type = ECmd::Mode;
+		CHECK(CaptainTierUse(M) == ETierUse::Drop);
+		CHECK(CaptainTierUse(I) == ETierUse::Drop);
+		FCmd T; T.Type = ECmd::Task; T.Task = ETask::Evade;
+		CHECK(CaptainTierUse(T) == ETierUse::Run);
+
+		// the ready-made answer to an incoming torpedo: decoy, beam it, full ahead, deep (not past the floor)
+		FCmd P[4];
+		CHECK(TorpProposal(350.f, 3000.f, P) == 4);
+		CHECK(P[0].Type == ECmd::Decoy && P[1].Type == ECmd::Heading && P[1].Value == 80.f);
+		CHECK(P[2].Type == ECmd::Engine && P[2].Value == 3.f && P[3].Type == ECmd::Depth && P[3].Value == 380.f);
+		TorpProposal(0.f, 120.f, P);
+		CHECK(P[3].Value == 110.f);
+
+		// the reflex guard on the LLM's depth
+		CHECK(TacticalDepthGuard(1800.f, 100.f, false) == 490.f);
+		CHECK(TacticalDepthGuard(300.f, 150.f, true) == 150.f);
+		CHECK(TacticalDepthGuard(80.f, 150.f, true) == 80.f);
+		CHECK(TacticalDepthGuard(-5.f, 50.f, false) == 0.f);
+	}
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

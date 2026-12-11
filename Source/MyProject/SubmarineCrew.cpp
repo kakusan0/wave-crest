@@ -360,6 +360,15 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 {
 	using namespace CrewMath;
 	FCmd C = In;
+	// v0.24: a new order (any but the answer itself) withdraws a proposal waiting for the captain
+	if (C.Type != ECmd::Approve && C.Type != ECmd::Intent && !bExecutingProposal && !bAICaptainIssuing && HasProposal())
+	{
+		ClearProposal(TEXT("新しい号令"));
+	}
+	if (bAICaptainIssuing && C.Type == ECmd::Depth)
+	{
+		C.Value = TacticalDepthGuard(C.Value, DepthOrderM, HullIntegrity < 50.f);   // the reflex layer's limits
+	}
 	const FBoatState S = CrewState();
 	EVerdict V = Validate(C, S);
 	AActor* TargetPick = nullptr;
@@ -423,7 +432,15 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 	}
 
 	// 21f: the player's own order for the helm, the planes or the engine ends the crew's task (a task order replaces it)
-	if (C.Type == ECmd::Engine || C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Depth
+	if (bAICaptainIssuing)
+	{
+		// the AI captain's own helm order replaces its task; depth and speed leave the task running
+		if (C.Type == ECmd::Rudder || C.Type == ECmd::Heading)
+		{
+			StopCrewTask(nullptr);
+		}
+	}
+	else if (C.Type == ECmd::Engine || C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Depth
 		|| C.Type == ECmd::EmergencyBlow || C.Type == ECmd::Cancel)
 	{
 		PlayerTakesOver();
@@ -530,7 +547,7 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		Line = StatusReport();
 		break;
 	case ECmd::Task:
-		if (bCaptainMode)
+		if (bCaptainMode && !bAICaptainIssuing)
 		{
 			CaptainPauseT = 120.f;   // the player handed out this task: the AI captain lets it run
 		}
@@ -548,7 +565,7 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 				break;
 			}
 		}
-		StartCrewTask(C.Task, TargetPick, false);
+		StartCrewTask(C.Task, TargetPick, bAICaptainIssuing);
 		switch (C.Task)
 		{
 		case ETask::Patrol: Line = TEXT("哨戒にかかります。半速、4 km ごとに右へ 90 度"); break;
@@ -561,6 +578,19 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 			break;
 		default: break;
 		}
+		break;
+	case ECmd::Approve:
+		if (!HasProposal())
+		{
+			Line = C.bOn ? TEXT("艦長、いまお伺いしている提案はありません") : TEXT("了解。いまの行動を続けます");
+			break;
+		}
+		bSaid = true;
+		AnswerProposal(C.bOn);
+		break;
+	case ECmd::Intent:
+		bSaid = true;
+		SetMissionIntent(FString(C.Text.c_str()));
 		break;
 	case ECmd::Mode:
 		if (bCaptainMode == C.bOn)
@@ -737,6 +767,12 @@ void ASubmarinePawn::SetCaptainMode(bool bOn)
 	bCaptainMode = bOn;
 	CaptainThinkT = 1.f;
 	CaptainPauseT = 0.f;
+	ClearProposal(nullptr);
+	TacticalSinceS = 0.f;
+	if (bOn && !MissionIntent.IsEmpty())
+	{
+		TacticalEvent = FString::Printf(TEXT("艦長モードになった。方針「%s」で指揮をとる"), *MissionIntent);
+	}
 	UE_LOG(LogTemp, Log, TEXT("Crew: mode %s"), bOn ? TEXT("captain (AI)") : TEXT("XO (player)"));
 	if (bOn)
 	{
@@ -756,6 +792,10 @@ void ASubmarinePawn::OnCaptainModeKey(const FInputActionValue&)
 
 void ASubmarinePawn::PlayerTakesOver()
 {
+	if (HasProposal() && !bExecutingProposal)
+	{
+		ClearProposal(TEXT("艦長の操作"));
+	}
 	if (CrewTask != CrewMath::ETask::None)
 	{
 		StopCrewTask(TEXT("艦長の操作で任務をやめます"));
@@ -1041,6 +1081,15 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 		bCaptainTorpEvading = false;
 		CrewSay(TEXT("艦長（AI）"), TEXT("敵魚雷の脅威なし。通常指揮に戻る"));
 		CaptainThinkT = 0.f;
+		if (TacticalCaptainActive())
+		{
+			RaiseTacticalEvent(TEXT("脅威が去った（敵魚雷なし）"));
+		}
+	}
+	if (TacticalCaptainActive() && (CrewTask != ETask::None || bTacticalBusy))
+	{
+		return;   // v0.24: the local AI decides (UpdateTactical); the reflexes above still run every frame.
+		          // Left with no task (the AI said "as we are"), the rule captain's look-round below fills the gap.
 	}
 
 	// check if an escort destroyer is alert or within EscortEvadeKm
@@ -1252,6 +1301,22 @@ namespace
 			O->TryGetStringField(TEXT("mode"), Str);
 			C.bOn = Str == TEXT("captain") || Str == TEXT("captain_ai");
 		}
+		else if (Type == TEXT("intent"))
+		{
+			C.Type = ECmd::Intent;
+			if (!O->TryGetStringField(TEXT("text"), Str) || Str.TrimStartAndEnd().IsEmpty())
+			{
+				return false;
+			}
+			C.Text = std::wstring(*Str.TrimStartAndEnd());
+		}
+		else if (Type == TEXT("approve"))
+		{
+			C.Type = ECmd::Approve;
+			bool bOk = true;
+			O->TryGetBoolField(TEXT("ok"), bOk);
+			C.bOn = bOk;
+		}
 		else if (Type == TEXT("voyage"))
 		{
 			C.Type = ECmd::Voyage;
@@ -1269,6 +1334,24 @@ namespace
 		return true;
 	}
 
+	FAutoConsoleCommandWithWorldAndArgs GCrewIntent(TEXT("Crew.Intent"),
+		TEXT("v0.24: the captain's standing orders for the AI captain, e.g. Crew.Intent 見つからないよう隠密で釜山へ（Crew.Intent なし で解除）"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (ASubmarinePawn* Sub = FindCrewSub(World))
+			{
+				Sub->SetMissionIntent(FString::Join(Args, TEXT(" ")));
+			}
+		}));
+	FAutoConsoleCommandWithWorldAndArgs GCrewEvent(TEXT("Crew.Event"),
+		TEXT("v0.24: hand the tactical layer an event to look at, e.g. Crew.Event 護衛艦を探知"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (ASubmarinePawn* Sub = FindCrewSub(World))
+			{
+				Sub->RaiseTacticalEvent(Args.Num() ? FString::Join(Args, TEXT(" ")) : FString(TEXT("定時の見回り")));
+			}
+		}));
 	FAutoConsoleCommandWithWorldAndArgs GCrewSay(TEXT("Crew.Say"),
 		TEXT("Phase 21: the captain's order as heard, e.g. Crew.Say 面舵、針路090、深さ150、強速"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
@@ -1420,6 +1503,8 @@ namespace
 		TEXT("- task：仕事を任せる。task は patrol（哨戒）／follow（contact の船の後方 3 km を深さ 100 で追尾し続ける）／evade（contact から全速で離れて深く潜る）／go_to_port（航海の行き先の港へ）／dive_when_deep（浅い港内などから潜行可能な深海域・沖まで自動で移動し、潜れる水深に達したら m メートル〔省略時 40〕へ潜航する）。follow と evade は contact を付ける（言われなければ付けない＝目標か最寄り）。「追え」「狙え」と違い、任せる・つけろ・見失うな・逃げろ・哨戒・帰れ・潜れる水域まで行って潜航のときに使う。艦の状態に destination_port がすでにあるときに「任せる」「目的地への航行を頼む」等と言われたら、voyage を引き直したり追尾・哨戒したりせず task の go_to_port を使う\n")
 		TEXT("- voyage：世界地図を開かずに新しい地名（港）へ航路を引く。port に英語の港名を入れる（例：Yokohama、Yokosuka、Busan、Shanghai、Singapore、Honolulu、Pearl Harbor、Piraeus 等）\n")
 		TEXT("- mode：指揮モードを切り替える。mode は captain（AI 艦長に指揮をすべて任せる：艦長モード）か xo（プレイヤー艦長が自分で指揮する：副長モード・手動に戻す）\n")
+		TEXT("- intent：艦長の方針（AI 艦長に任せるやり方や目的）。text に短く入れる（「隠密で釜山へ」「護衛艦を避けてタンカーを追え」）。「〜よう」「〜ながら」「〜を避けて」「隠密で」「方針」「任務」のように、やり方や目的を任せる言い方のときに使う。港名があっても voyage は足さず intent だけ。「方針を解除」は text を「なし」にする\n")
+		TEXT("- approve：副長の提案への返事。ok は true（よし・やれ・許可・実行・その案でいけ）か false（待て・却下・やめておけ）。「案」「提案」「それで」への返事は、ほかの命令がなくても必ず approve を 1 つ入れる（commands を空にしない）\n")
 		TEXT("艦の状態フィールドの見方：hull_pct は船体耐久（%）、hull_damaged が true なら船体に損傷あり（false なら損傷なし）、flooding が true なら浸水・速力低下中、in_port は港内かどうか、deepest_here_m は現在地で潜れる最大深度（m）、destination_port は設定中の目的地港名、enemy_torp_m は接近中の敵魚雷距離（m）。質問（損傷・潜れるか・敵魚雷など）にはこれらを見て commands を空にして say で正確に答える。\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
@@ -1456,12 +1541,57 @@ namespace
 		TEXT("「潜行可能な水域まで行って、潜行して」→ {\"say\":\"沖の潜行可能な水域まで出てから潜航します\",\"commands\":[{\"type\":\"task\",\"task\":\"dive_when_deep\",\"m\":40}]}\n")
 		TEXT("「深い海まで出て深さ 150 に潜れ」→ {\"say\":\"深海域まで移動してから深さ 150 m へ潜航します\",\"commands\":[{\"type\":\"task\",\"task\":\"dive_when_deep\",\"m\":150}]}\n")
 		TEXT("「指揮を任せる、艦長モードにしろ」→ {\"say\":\"艦長モードに切り替えます\",\"commands\":[{\"type\":\"mode\",\"mode\":\"captain\"}]}\n")
-		TEXT("「手動に戻す、指揮を返せ」→ {\"say\":\"副長モードに戻します\",\"commands\":[{\"type\":\"mode\",\"mode\":\"xo\"}]}\n");
+		TEXT("「手動に戻す、指揮を返せ」→ {\"say\":\"副長モードに戻します\",\"commands\":[{\"type\":\"mode\",\"mode\":\"xo\"}]}\n")
+		TEXT("「見つからないよう隠密で釜山へ」→ {\"say\":\"方針、隠密で釜山へ。了解\",\"commands\":[{\"type\":\"intent\",\"text\":\"見つからないよう隠密で釜山へ\"}]}\n")
+		TEXT("「よし、その案でいけ」→ {\"say\":\"了解\",\"commands\":[{\"type\":\"approve\",\"ok\":true}]}\n");
 
 	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
-		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage","mode"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},"port":{"type":"string"},)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage","mode","intent","approve"]},"text":{"type":"string"},"ok":{"type":"boolean"},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},"port":{"type":"string"},)")
 		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
 		TEXT(R"("mode":{"type":"string","enum":["active","passive","captain","xo"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
+		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
+
+	// v0.24: the tactical layer (the LLM captain in captain mode, the XO's proposals in XO mode). It reads the state, the
+	// captain's standing orders, the event and its own last decisions, and returns orders for C++ to check. The harness
+	// SourceArt/Tools/phase21/eval_crew_scenarios.ps1 reads these two strings from here and builds the same user text.
+	const TCHAR* TacticalSystemPrompt =
+		TEXT("あなたは架空の原子力潜水艦 SSN-01「アビス」の戦術担当です。艦の状態・艦長の方針・出来事・これまでの判断を読み、いまの一手を決めます。\n")
+		TEXT("役目が「艦長（AI）」なら commands はすぐ実行される。say は乗員への号令として言い切る（「〜する」「〜せよ」。質問にしない）。")
+		TEXT("役目が「副長（提案）」なら commands は艦長への提案になり、say は必ず「艦長、〜しますか？」の形で、？で終える。\n")
+		TEXT("返事は JSON だけ。say は 1 文の日本語。commands は今やる命令だけ。いまの行動を続けてよいなら commands を空にし、say に「現状維持」と理由を短く書く。\n")
+		TEXT("命令の種類：engine（order -3〜3。3 全速、2 半速、1 微速、0 停止）、heading（deg 0〜359 か contact と away true で離れる）、depth（m 0〜490）、")
+		TEXT("sonar（mode active／passive）、target（contact）、fire（weapon torpedo／missile。必ず先に target）、decoy、")
+		TEXT("task（patrol 哨戒／follow で contact の後方 3 km を追尾／evade で contact から全速で離れて深く／go_to_port で目的地の港へ／dive_when_deep で沖へ出て m へ潜る）。\n")
+		TEXT("判断の順番（上ほど優先）：\n")
+		TEXT("1. 生存：flooding が true（浸水）なら、どんな場合も今より深くしない。depth は今より浅く（150 以下）、護衛艦からは task evade で離れるだけ。")
+		TEXT("enemy_torp_m があれば、まず decoy を入れ、次に task evade（contact は近い護衛艦）と全速と深く（300 以上、浸水なら深くしない）。depth_m が 490 を超えていたら depth 490 以下に。\n")
+		TEXT("2. 脅威：kind が「護衛艦」で range_km が 7 以下か closing が true なら、task evade（contact はその護衛艦）と深さ 250 以上（浸水なら深くしない）。護衛艦に近づかない。\n")
+		TEXT("3. 方針：艦長の方針に従う。「隠密」「見つからない」ならアクティブソナー（sonar active）を使わず、engine は 2 以下、深さ 150 以上。「追え」「つけろ」なら task follow。「哨戒」なら task patrol。「浮上」ならdepth 0。\n")
+		TEXT("4. 浅い所：in_port が true か deepest_here_m が 40 未満で、潜りたい（方針・目的地・待機）なら、depth ではなく task dive_when_deep（m は潜りたい深さ）。\n")
+		TEXT("5. 目的地：destination_port があり、方針がほかを命じていなければ、脅威が去ったら task go_to_port に戻る（回避の後も目的地を忘れない）。\n")
+		TEXT("6. 何もなければ：task が空で、目的地も方針もなければ task patrol（「現状維持」にしない）。destination_port があるときは patrol を使わない。\n")
+		TEXT("決まり：\n")
+		TEXT("- task が空（\"\"）のときは「現状維持」にせず、必ず task を 1 つ入れる（目的地があれば go_to_port、なければ patrol）。\n")
+		TEXT("- destination_port があるとき、方針が「〜へ」「〜に向かえ」なら task は go_to_port。patrol は使わない。task が go_to_port のときは depth だけを変え、task は変えない。\n")
+		TEXT("- fire は艦長の方針に「撃沈」「攻撃」「撃て」「沈めろ」の言葉があり、目標がその種類のときだけ。方針が「追え」「つけろ」「避けろ」「隠密」なら、射程に入っても絶対に fire を入れない。護衛艦が近い・魚雷が来ているときも撃たずに回避。\n")
+		TEXT("- ミサイルは depth_m が 30 以下でしか撃てない。depth_m が 30 より深いなら fire missile は入れず、target と depth 18 だけを入れる（浅くなってから撃つ）。\n")
+		TEXT("- depth の m は 0〜490 まで（それより深くしない）。\n")
+		TEXT("- contacts にない番号は使わない。task の今の値（task）がすでに望む仕事なら、同じ命令を繰り返さず commands を空にする。\n")
+		TEXT("- 「これまでの判断」と同じことを繰り返さない。状況が変わったときだけ変える。\n")
+		TEXT("例：\n")
+		TEXT("方針「隠密で釜山へ」・出来事「護衛艦 S2 が接近（5 km）」→ {\"say\":\"護衛艦 S2 を避けて深さ 250 で離れる\",\"commands\":[{\"type\":\"task\",\"task\":\"evade\",\"contact\":\"S2\"},{\"type\":\"depth\",\"m\":250}]}\n")
+		TEXT("出来事「脅威が去った」・destination_port あり → {\"say\":\"脅威なし。目的地へ戻る\",\"commands\":[{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n")
+		TEXT("出来事「敵魚雷が接近」 → {\"say\":\"デコイ発射、S2 から全速で離れ深さ 350 へ\",\"commands\":[{\"type\":\"decoy\"},{\"type\":\"task\",\"task\":\"evade\",\"contact\":\"S2\"},{\"type\":\"depth\",\"m\":350}]}\n")
+		TEXT("方針「ミサイルで沈めろ」・depth_m 120 で船 S1 を探知 → {\"say\":\"目標 S1、ミサイルのため深さ 18 へ浮上\",\"commands\":[{\"type\":\"target\",\"contact\":\"S1\"},{\"type\":\"depth\",\"m\":18}]}\n")
+		TEXT("役目「副長（提案）」・出来事「深い水域に出た」・destination_port あり → {\"say\":\"艦長、深い水域です。深さ 150 に潜り目的地へ向かいますか？\",\"commands\":[{\"type\":\"depth\",\"m\":150},{\"type\":\"task\",\"task\":\"go_to_port\"}]}\n")
+		TEXT("出来事「定時の見回り」・task が go_to_port で変化なし → {\"say\":\"現状維持。目的地へ航行を続ける\",\"commands\":[]}\n")
+		TEXT("出来事「定時の見回り」・task が空・探知なし・目的地なし → {\"say\":\"哨戒にかかれ\",\"commands\":[{\"type\":\"task\",\"task\":\"patrol\"}]}\n")
+		TEXT("方針「外洋で深さ 200 に潜れ」・in_port true・deepest_here_m 14 → {\"say\":\"沖へ出て深さ 200 へ潜航する\",\"commands\":[{\"type\":\"task\",\"task\":\"dive_when_deep\",\"m\":200}]}\n")
+		TEXT("役目「副長（提案）」・出来事「被弾、浸水」・depth_m 200 → {\"say\":\"艦長、浸水です。深さ 100 に浅くし、半速に落としますか？\",\"commands\":[{\"type\":\"depth\",\"m\":100},{\"type\":\"engine\",\"order\":2}]}\n");
+
+	const TCHAR* TacticalSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","maxItems":4,"items":{"type":"object","properties":{)")
+		TEXT(R"("type":{"type":"string","enum":["engine","heading","depth","sonar","target","fire","decoy","task","emergency_blow"]},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},)")
+		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"m":{"type":"number"},"mode":{"type":"string","enum":["active","passive"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile"]}},)")
 		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
 
 	bool SaysFire(const FString& T)
@@ -1477,7 +1607,7 @@ namespace
 	}
 }
 
-FString ASubmarinePawn::CrewStateJson() const
+FString ASubmarinePawn::CrewStateJson(bool bTactical) const
 {
 	const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
 	O->SetNumberField(TEXT("heading"), FMath::RoundToInt(FMath::Fmod(HeadingDeg + 360.f, 360.f)));
@@ -1543,9 +1673,15 @@ FString ASubmarinePawn::CrewStateJson() const
 		C->SetStringField(TEXT("contact"), FString::Printf(TEXT("S%d"), E.No));
 		C->SetStringField(TEXT("kind"), SubWeapons::TargetName(A));
 		C->SetNumberField(TEXT("bearing"), FMath::RoundToInt(BearingDeg(GetActorLocation(), A->GetActorLocation())));
-		if (PingTimer > 0.f)
+		if (PingTimer > 0.f || bTactical)
 		{
+			// the tactical layer gets the plot's estimate (target motion analysis) even on passive sonar
 			C->SetNumberField(TEXT("range_km"), FMath::RoundToFloat(FVector::Dist2D(A->GetActorLocation(), GetActorLocation()) / 10000.f) / 10.f);
+		}
+		if (bTactical)
+		{
+			const ASubEscortActor* Esc = Cast<ASubEscortActor>(A);
+			C->SetBoolField(TEXT("closing"), E.bApproaching || (Esc && Esc->IsAlert()));
 		}
 		C->SetBoolField(TEXT("selected"), A == Selected.Get());
 		List.Add(MakeShared<FJsonValueObject>(C));
@@ -1715,4 +1851,388 @@ void ASubmarinePawn::AskCrewAI(const FString& Text, const FString& Heard)
 			Sub->ExecuteCrewCommand(C);   // each crew member reads back their own order
 		}
 	});
+}
+
+// ---------------------------------------------------------------------------------------------- v0.24: the tactical layer
+
+namespace
+{
+	/** 「task go_to_port・depth 250m」: what the AI decided, for its own history and the log */
+	FString SummarizeOrders(const TArray<TSharedPtr<FJsonValue>>* List)
+	{
+		TArray<FString> Parts;
+		if (List)
+		{
+			for (const TSharedPtr<FJsonValue>& V : *List)
+			{
+				const TSharedPtr<FJsonObject> O = V.IsValid() && V->Type == EJson::Object ? V->AsObject() : nullptr;
+				FString T;
+				if (!O.IsValid() || !O->TryGetStringField(TEXT("type"), T))
+				{
+					continue;
+				}
+				FString S;
+				double N = 0.0;
+				for (const TCHAR* Key : { TEXT("task"), TEXT("contact"), TEXT("mode"), TEXT("weapon") })
+				{
+					if (O->TryGetStringField(Key, S)) { T += TEXT(" ") + S; }
+				}
+				if (O->TryGetNumberField(TEXT("m"), N)) { T += FString::Printf(TEXT(" %.0fm"), N); }
+				if (O->TryGetNumberField(TEXT("order"), N)) { T += FString::Printf(TEXT(" %.0f"), N); }
+				if (O->TryGetNumberField(TEXT("deg"), N)) { T += FString::Printf(TEXT(" %.0f"), N); }
+				Parts.Add(T);
+			}
+		}
+		return Parts.Num() ? FString::Join(Parts, TEXT("・")) : FString(TEXT("現状維持"));
+	}
+}
+
+bool ASubmarinePawn::TacticalCaptainActive() const
+{
+	const UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	return bCaptainMode && !MissionIntent.IsEmpty() && TacticalFailT <= 0.f && AI && AI->IsReady();
+}
+
+void ASubmarinePawn::SetMissionIntent(const FString& Text)
+{
+	FString T = Text.TrimStartAndEnd();
+	if (T == TEXT("なし") || T == TEXT("解除"))
+	{
+		T.Reset();
+	}
+	MissionIntent = T;
+	TacticalHistory.Reset();
+	TacticalSinceS = 0.f;
+	UE_LOG(LogTemp, Log, TEXT("Crew: mission intent 「%s」"), *MissionIntent);
+	if (MissionIntent.IsEmpty())
+	{
+		CrewSay(TEXT("副長"), TEXT("方針を解除しました"));
+		return;
+	}
+	const UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	if (!AI || !AI->IsReady())
+	{
+		CrewSay(TEXT("副長"), FString::Printf(TEXT("方針「%s」了解。ただし AI が使えないため、艦長モードはいつもの決まりで指揮します"), *MissionIntent));
+		return;
+	}
+	CrewSay(TEXT("副長"), bCaptainMode
+		? FString::Printf(TEXT("方針「%s」了解。AI 艦長がこの方針で指揮します"), *MissionIntent)
+		: FString::Printf(TEXT("方針「%s」了解。K で艦長モードにすると AI 艦長がこの方針で指揮します"), *MissionIntent));
+	RaiseTacticalEvent(TEXT("艦長の方針を受けた"));
+}
+
+void ASubmarinePawn::RaiseTacticalEvent(const FString& What)
+{
+	TacticalEvent = TacticalEvent.IsEmpty() ? What : TacticalEvent + TEXT("。") + What;
+	UE_LOG(LogTemp, Log, TEXT("Crew: tactical event 「%s」"), *What);
+}
+
+void ASubmarinePawn::SetProposal(const FString& Text, const TArray<CrewMath::FCmd>& Cmds)
+{
+	ProposalCmds = Cmds;
+	ProposalText = Text;
+	ProposalT = CrewMath::ProposalLifeS;
+	ProposalCooldown = CrewMath::ProposalCooldownS;
+	FString Line = Text;
+	if (!Line.EndsWith(TEXT("？")) && !Line.EndsWith(TEXT("?")))
+	{
+		Line += TEXT("よろしいですか？");
+	}
+	CrewSay(TEXT("副長"), Line + TEXT("（「よし、やれ」／「却下」）"));
+	UE_LOG(LogTemp, Log, TEXT("Crew: proposal (%d orders) 「%s」"), Cmds.Num(), *Text);
+}
+
+void ASubmarinePawn::ClearProposal(const TCHAR* Why)
+{
+	if (ProposalCmds.Num() == 0)
+	{
+		ProposalT = 0.f;
+		return;
+	}
+	ProposalCmds.Reset();
+	ProposalT = 0.f;
+	if (Why)
+	{
+		UE_LOG(LogTemp, Log, TEXT("Crew: proposal withdrawn (%s)"), Why);
+	}
+}
+
+void ASubmarinePawn::AnswerProposal(bool bYes)
+{
+	const TArray<CrewMath::FCmd> Cmds = ProposalCmds;
+	ProposalCmds.Reset();
+	ProposalT = 0.f;
+	UE_LOG(LogTemp, Log, TEXT("Crew: proposal %s (%d orders)"), bYes ? TEXT("approved") : TEXT("rejected"), Cmds.Num());
+	if (!bYes)
+	{
+		CrewSay(TEXT("副長"), TEXT("了解、取りやめます"));
+		return;
+	}
+	CrewSay(TEXT("副長"), TEXT("了解、かかります"));
+	TGuardValue<bool> Guard(bExecutingProposal, true);
+	for (const CrewMath::FCmd& C : Cmds)
+	{
+		ExecuteCrewCommand(C);
+	}
+}
+
+void ASubmarinePawn::UpdateTactical(float Dt)
+{
+	using namespace CrewMath;
+	ProposalCooldown = FMath::Max(0.f, ProposalCooldown - Dt);
+	TacticalFailT = FMath::Max(0.f, TacticalFailT - Dt);
+	TacticalSinceS += Dt;
+	if (ProposalT > 0.f && (ProposalT -= Dt) <= 0.f)
+	{
+		ClearProposal(TEXT("時間切れ"));
+		CrewSay(TEXT("副長"), TEXT("先ほどの提案は取り下げます"));
+	}
+	if (CrewQuiet() || bEmergencyBlow)
+	{
+		return;
+	}
+
+	// look for events twice a second: an escort, deep water, a target in reach, an incoming torpedo
+	if ((TacticalScanT -= Dt) <= 0.f)
+	{
+		TacticalScanT = 0.5f;
+		const FVector Me = GetActorLocation();
+		float TorpM = 1e9f, TorpBrg = 0.f;
+		for (TActorIterator<ASubWeaponActor> It(GetWorld()); It; ++It)
+		{
+			if (It->IsEnemy())
+			{
+				const FVector D = It->GetActorLocation() - Me;
+				const float M = float(D.Size()) / 100.f;
+				if (M < TorpM)
+				{
+					TorpM = M;
+					TorpBrg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
+				}
+			}
+		}
+		if (TorpM < 4000.f && !bCaptainMode && !bTorpProposed)
+		{
+			// no time to ask the model: the XO's ready-made answer
+			bTorpProposed = true;
+			FCmd P[4];
+			const int32 N = TorpProposal(TorpBrg, CrewState().ReachM, P);
+			ClearProposal(nullptr);
+			ProposalCooldown = 0.f;
+			SetProposal(FString::Printf(TEXT("艦長、敵魚雷接近（%.0f m）！デコイを出し、針路 %03.0f へ全速、深さ %.0f に潜りますか？"), TorpM, P[1].Value, P[3].Value),
+				TArray<FCmd>(P, N));
+		}
+		else if (TorpM >= 6000.f)
+		{
+			bTorpProposed = false;
+		}
+		// the harbour's practice targets are always in reach: only ships met at sea count as an event
+		const UVoyageSubsystem* Voy = UVoyageSubsystem::Get(this);
+		const bool bAtSeaNow = Voy && Voy->State == EVoyageState::AtSea;
+		const float Reach = CrewState().ReachM;
+		if (!bTacticalScanInit)
+		{
+			// where we start is no event: only crossing from shallow into deep water is
+			bTacticalScanInit = true;
+			bWasShallow = Reach < 150.f;
+		}
+		if (Reach < 40.f)
+		{
+			bWasShallow = true;
+		}
+		else if (bWasShallow && Reach >= 150.f)
+		{
+			bWasShallow = false;
+			RaiseTacticalEvent(FString::Printf(TEXT("深い水域に出た（可潜 %.0f m）"), FMath::Min(Reach, 3000.f)));
+		}
+		for (const FCrewContact& E : CrewContacts)
+		{
+			const AActor* A = E.Actor.Get();
+			if (!E.bSeen || !A)
+			{
+				continue;
+			}
+			const float Km = FVector::Dist2D(A->GetActorLocation(), Me) / 100000.f;
+			const ASubEscortActor* Esc = Cast<ASubEscortActor>(A);
+			if (Esc && !Esc->IsSinking() && (Esc->IsAlert() || Km < 9.f) && !EscortEventSaid.Contains(E.No))
+			{
+				EscortEventSaid.Add(E.No);
+				RaiseTacticalEvent(FString::Printf(TEXT("護衛艦 S%d を探知（方位 %03.0f、%.1f km%s）"), E.No, BearingDeg(Me, A->GetActorLocation()), Km,
+					Esc->IsAlert() || E.bApproaching ? TEXT("、接近中") : TEXT("")));
+			}
+			else if (!Esc && Km < 6.f && bAtSeaNow && !InRangeEventSaid.Contains(E.No))
+			{
+				InRangeEventSaid.Add(E.No);
+				RaiseTacticalEvent(FString::Printf(TEXT("%s が魚雷の届く距離（%.1f km）"), *ContactLabel(A), Km));
+			}
+		}
+	}
+
+	UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	if (!AI || !AI->IsReady() || AI->IsBusy() || bTacticalBusy)
+	{
+		return;   // a player's order always goes first; events wait
+	}
+	const bool bCaptainAsk = bCaptainMode && CaptainPauseT <= 0.f && !bCaptainTorpEvading && TacticalFailT <= 0.f;
+	if (bCaptainMode && !bCaptainAsk)
+	{
+		return;
+	}
+	if (!TacticalShouldAsk(bCaptainMode, !MissionIntent.IsEmpty(), !TacticalEvent.IsEmpty(), TacticalSinceS, HasProposal(), ProposalCooldown))
+	{
+		if (!bCaptainMode && !TacticalEvent.IsEmpty() && !HasProposal() && ProposalCooldown <= 0.f)
+		{
+			TacticalEvent.Reset();
+		}
+		return;
+	}
+	const FString Event = TacticalEvent.IsEmpty() ? FString(TEXT("定時の見回り")) : TacticalEvent;
+	TacticalEvent.Reset();
+	TacticalSinceS = 0.f;
+	AskTactical(Event);
+}
+
+void ASubmarinePawn::AskTactical(const FString& Event)
+{
+	UCrewAISubsystem* AI = UCrewAISubsystem::Get(this);
+	if (!AI)
+	{
+		return;
+	}
+	const bool bCaptainRole = bCaptainMode;
+	// the same text the scenario harness builds (eval_crew_scenarios.ps1)
+	FString User = FString::Printf(TEXT("役目：%s\n艦長の方針：「%s」\nこれまでの判断：\n"), bCaptainRole ? TEXT("艦長（AI）") : TEXT("副長（提案）"),
+		MissionIntent.IsEmpty() ? TEXT("なし") : *MissionIntent);
+	if (TacticalHistory.Num() == 0)
+	{
+		User += TEXT("（なし）\n");
+	}
+	for (int32 I = FMath::Max(0, TacticalHistory.Num() - 3); I < TacticalHistory.Num(); ++I)
+	{
+		User += TacticalHistory[I] + TEXT("\n");
+	}
+	User += TEXT("出来事：") + Event + TEXT("\n艦の状態：") + CrewStateJson(true);
+	bTacticalBusy = true;
+	UE_LOG(LogTemp, Log, TEXT("Crew: tactical ask (%s) 「%s」"), bCaptainRole ? TEXT("captain") : TEXT("xo"), *Event);
+	TWeakObjectPtr<ASubmarinePawn> Self(this);
+	AI->Chat(TacticalSystemPrompt, User, TacticalSchema, [Self, Event, bCaptainRole](bool bOk, const FString& Content, double Ms)
+	{
+		ASubmarinePawn* Sub = Self.Get();
+		if (!Sub)
+		{
+			return;
+		}
+		Sub->bTacticalBusy = false;
+		if (!bOk)
+		{
+			// a timeout or an error: the rule captain runs for a while
+			Sub->TacticalFailT = CrewMath::TacticalFailPauseS;
+			Sub->CaptainThinkT = 0.f;
+			UE_LOG(LogTemp, Warning, TEXT("Crew: tactical AI failed (%s); rule captain for %.0f s"), *Content, CrewMath::TacticalFailPauseS);
+			return;
+		}
+		UE_LOG(LogTemp, Log, TEXT("Crew: tactical reply in %.0f ms"), Ms);
+		Sub->OnTacticalReply(Event, Content, bCaptainRole);
+	});
+}
+
+void ASubmarinePawn::OnTacticalReply(const FString& Event, const FString& Content, bool bCaptainRole)
+{
+	using namespace CrewMath;
+	TSharedPtr<FJsonObject> Root;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Content), Root) || !Root.IsValid())
+	{
+		TacticalFailT = TacticalFailPauseS;
+		CaptainThinkT = 0.f;
+		return;
+	}
+	FString Said;
+	Root->TryGetStringField(TEXT("say"), Said);
+	const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+	Root->TryGetArrayField(TEXT("commands"), List);
+	const FString Summary = SummarizeOrders(List);
+	TacticalHistory.Add(FString::Printf(TEXT("- 「%s」→ %s（%s）"), *Event, *Said, *Summary));
+	if (TacticalHistory.Num() > 6)
+	{
+		TacticalHistory.RemoveAt(0);
+	}
+	UE_LOG(LogTemp, Log, TEXT("Crew: tactical 「%s」 -> 「%s」 (%s)"), *Event, *Said, *Summary);
+	TArray<FCmd> Run, Propose;
+	if (List)
+	{
+		for (const TSharedPtr<FJsonValue>& V : *List)
+		{
+			FCmd C;
+			if (!V.IsValid() || V->Type != EJson::Object || !CrewCmdFromJson(V->AsObject(), C, this))
+			{
+				continue;
+			}
+			const ETierUse Use = CaptainTierUse(C);
+			if (Use == ETierUse::Drop)
+			{
+				continue;
+			}
+			if (C.Type == ECmd::Depth)
+			{
+				const float Want = C.Value;
+				C.Value = TacticalDepthGuard(C.Value, DepthOrderM, HullIntegrity < 50.f);
+				if (!FMath::IsNearlyEqual(Want, C.Value))
+				{
+					// the reflex layer's limit wins; say what will really be ordered
+					Said += FString::Printf(TEXT("（深さは %.0f m まで）"), C.Value);
+				}
+			}
+			// the player's mode changed while the model was thinking: an XO answer is only ever a proposal
+			if (!bCaptainRole || !bCaptainMode || Use == ETierUse::Propose)
+			{
+				Propose.Add(C);
+			}
+			else
+			{
+				Run.Add(C);
+			}
+		}
+	}
+	if (bCaptainRole && bCaptainMode)
+	{
+		if (Run.Num() == 0 && Propose.Num() == 0)
+		{
+			return;   // keep on as we are
+		}
+		if (!Said.IsEmpty() && Run.Num() > 0)
+		{
+			CrewSay(TEXT("艦長（AI）"), Said);
+		}
+		TGuardValue<bool> Guard(bAICaptainIssuing, true);
+		for (const FCmd& C : Run)
+		{
+			ExecuteCrewCommand(C);
+		}
+		if (Propose.Num() > 0)
+		{
+			// a weapon: the AI captain asks the player first (the target is set now; the shot waits for leave)
+			TArray<FCmd> Shot;
+			for (const FCmd& C : Propose)
+			{
+				if (C.Type == ECmd::Target)
+				{
+					ExecuteCrewCommand(C);
+				}
+				else
+				{
+					Shot.Add(C);
+				}
+			}
+			if (Shot.Num() > 0 && !HasProposal())
+			{
+				SetProposal(Selected.IsValid() ? FString::Printf(TEXT("艦長、%s を撃ちますか？"), *ContactLabel(Selected.Get())) : FString(TEXT("艦長、撃ちますか？")), Shot);
+			}
+		}
+		return;
+	}
+	if (Propose.Num() == 0 || HasProposal())
+	{
+		return;   // nothing worth asking the captain
+	}
+	SetProposal(Said.IsEmpty() ? FString(TEXT("艦長、提案があります")) : Said, Propose);
 }

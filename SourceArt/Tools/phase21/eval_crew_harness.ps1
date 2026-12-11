@@ -47,7 +47,7 @@ foreach ($M in [regex]::Matches($SysMatch.Groups[1].Value, 'TEXT\("((?:[^"\\]|\\
 }
 $SystemPrompt = $SysBuilder.ToString()
 
-$SchemaMatch = [regex]::Match($Cpp, '(?s)const TCHAR\* CrewSchema =(.*?);\s*bool SaysFire')
+$SchemaMatch = [regex]::Match($Cpp, '(?s)const TCHAR\* CrewSchema =(.*?);\s*// v0.24')
 if (-not $SchemaMatch.Success) { throw "Could not extract CrewSchema from SubmarineCrew.cpp" }
 $SchemaBuilder = [System.Text.StringBuilder]::new()
 foreach ($M in [regex]::Matches($SchemaMatch.Groups[1].Value, 'TEXT\(R"\((.*?)\)"\)')) {
@@ -101,7 +101,15 @@ $Cases = @(
 	@{ Name="19. 緊急浮上"; State=$StateOpenSeaCombat; Order="緊急浮上！メインタンク全ブロー！";
 		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "emergency_blow" }) } },
 	@{ Name="20. 命令取り消し"; State=$StateOpenSeaCombat; Order="取り消せ、今のままでいい";
-		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "cancel" }) } }
+		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "cancel" }) } },
+	@{ Name="21. 方針（隠密で釜山へ）→ intent のみ"; State=$StateOpenSeaCombat; Order="見つからないよう隠密で釜山へ向かえ";
+		Check={ param($R) ($null -ne ($R.commands | Where-Object { $_.type -eq "intent" -and $_.text -match "釜山" })) -and ($null -eq ($R.commands | Where-Object { $_.type -eq "fire" })) } },
+	@{ Name="22. 方針（護衛艦を避けてタンカーを追え）→ intent"; State=$StateOpenSeaCombat; Order="護衛艦を避けながらタンカーを追う方針でいけ";
+		Check={ param($R) ($null -ne ($R.commands | Where-Object { $_.type -eq "intent" })) -and ($null -eq ($R.commands | Where-Object { $_.type -eq "fire" })) } },
+	@{ Name="23. 提案の許可（その案でいけ）→ approve ok"; State=$StateOpenSeaCombat; Order="よし、その案でいけ";
+		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "approve" -and $_.ok -eq $true }) } },
+	@{ Name="24. 提案の却下（やめておけ）→ approve ng"; State=$StateOpenSeaCombat; Order="いや、それはやめておけ";
+		Check={ param($R) $null -ne ($R.commands | Where-Object { ($_.type -eq "approve" -and $_.ok -eq $false) -or $_.type -eq "cancel" }) } }
 )
 
 $LogPath = Join-Path $RepoRoot "Saved\Logs\eval_crew_harness.log"
