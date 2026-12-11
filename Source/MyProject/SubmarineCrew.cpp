@@ -927,7 +927,7 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 			StopCrewTask(TEXT("目標を見失いました。任務をやめます"));
 			return;
 		}
-		const float Km = FVector::Dist2D(T->GetActorLocation(), Me) / 100000.f;
+		float Km = FVector::Dist2D(T->GetActorLocation(), Me) / 100000.f;
 		const float Brg = BearingDeg(Me, T->GetActorLocation());
 		if (CrewTask == ETask::Evade)
 		{
@@ -937,15 +937,39 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 			Order = bQuiet ? 1 : 3;
 			DepthOrderM = TaskDepth(FMath::Max(EvadeDepthM, LayerDepthM + 50.f), S.ReachM, DepthOrderM);
 			Steer(Brg + 180.f);
-			if (Km > EvadeDoneKm)
+			// an escort hunting us is shaken off only when it gives up or is far astern (the captain chooses evade
+			// against any alert escort, so ending at 8 km would start the task again at once)
+			if (Km > (Esc && Esc->IsAlert() ? EvadeAlertDoneKm : EvadeDoneKm))
 			{
 				StopCrewTask(*FString::Printf(TEXT("%s から %.0f km 離れました。回避おわり"), *ContactLabel(T), Km));
 			}
 			break;
 		}
-		Order = FollowEngineOrder(Km);
 		DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
-		Steer(Brg);
+		// 20l: no range from bearings alone - legs across the line of sight until the plot is good enough
+		float LegDeg = 0.f;
+		if (TmaLegHeadingFor(T, Brg, 50.f, Dt, LegDeg))
+		{
+			Order = 2;   // slow: quiet, and the towed array hears
+			Steer(LegDeg);
+			break;
+		}
+		FVector2D Rel, Vel;
+		int32 Q = 0;
+		if (PingTimer <= 0.f && TmaPlot(T, Rel, Vel, Q) && TmaGoodEnough(Q))
+		{
+			// steer by the plot: to the point 3 km astern of its track, then along it
+			Km = float(Rel.Size()) / 1000.f;
+			const FVector2D Astern = Vel.Size() > 1.f ? Rel - Vel.GetSafeNormal() * FollowKm * 1000.f : Rel;
+			Steer(Astern.Size() < 1000.f && Vel.Size() > 1.f
+				? FMath::RadiansToDegrees(FMath::Atan2(float(Vel.Y), float(Vel.X)))
+				: TrailHeadingDeg(float(Rel.X), float(Rel.Y), float(Vel.X), float(Vel.Y)));
+		}
+		else
+		{
+			Steer(Brg);
+		}
+		Order = FollowEngineOrder(Km);
 		if (!bFollowReported && Km < FollowKm + 0.6f)
 		{
 			bFollowReported = true;
@@ -983,6 +1007,56 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 		if (V->State == EVoyageState::AtSea)
 		{
 			DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+			// 20l: a warship on the sonar without a plot: weave off the route (40 deg, up to 4 legs) for its range
+			AActor* Sel = TmaLegFor.Get();
+			if (!Sel)
+			{
+				float BestKm = 1e9f;
+				for (const FCrewContact& E : CrewContacts)
+				{
+					AActor* A = E.Actor.Get();
+					float AKn = 0.f;
+					if (E.bSeen && A && E.Stage >= 1 && !TmaWeaveDone.Contains(E.No)
+						&& SonarClassOf(A, AKn) == SubmarineMath::ESonarClass::Warship && E.LastRangeCm / 100000.f < BestKm)
+					{
+						BestKm = E.LastRangeCm / 100000.f;
+						Sel = A;
+					}
+				}
+			}
+			float LegDeg = 0.f;
+			const int32 SelNo = Sel ? ContactNo(Sel) : 0;
+			if (Sel && !TmaWeaveDone.Contains(SelNo))
+			{
+				const bool bLeg = TmaLegHeadingFor(Sel, float(V->HeadingDeg), 40.f, Dt, LegDeg);
+				if (bLeg && TmaLegFor.Get() == Sel && TmaLegNo >= 4)
+				{
+					// four legs and still no plot: give it up and keep to the passage
+					TmaWeaveDone.Add(SelNo);
+					TmaLegFor = nullptr;
+					CrewSay(TEXT("艦長（AI）"), FString::Printf(TEXT("S%d の距離は出ない。航路に戻る"), SelNo));
+				}
+				else if (bLeg)
+				{
+					Order = 1;   // a warship: slow ahead, so our own noise does not drown it (or give us away)
+					if (LayerDepthM > 50.f)
+					{
+						// a surface ship is heard on our side of the thermal layer: stay above it for the legs
+						DepthOrderM = TaskDepth(FMath::Max(30.f, LayerDepthM - 20.f), S.ReachM, DepthOrderM);
+					}
+					Steer(LegDeg);
+					break;
+				}
+				else
+				{
+					int32 Q = 0;
+					FVector2D Rel, Vel;
+					if (TmaPlot(Sel, Rel, Vel, Q) && TmaGoodEnough(Q))
+					{
+						TmaWeaveDone.Add(SelNo);
+					}
+				}
+			}
 			Steer(float(V->HeadingDeg));
 		}
 		break;
@@ -1107,12 +1181,13 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 	float EscortKm = 1e9f;
 	for (const FCrewContact& E : CrewContacts)
 	{
-		if (ASubEscortActor* Esc = Cast<ASubEscortActor>(E.Actor.Get()))
+		// only an escort we still hear: the evade task drops a lost contact, and choosing it again every frame looped
+		if (ASubEscortActor* Esc = E.bSeen ? Cast<ASubEscortActor>(E.Actor.Get()) : nullptr)
 		{
 			if (!Esc->IsSinking())
 			{
 				const float DKm = FVector::Dist2D(Esc->GetActorLocation(), Me) / 100000.f;
-				if ((Esc->IsAlert() || DKm < EscortEvadeKm) && DKm < EscortKm)
+				if (((Esc->IsAlert() && DKm < EvadeAlertDoneKm) || DKm < EscortEvadeKm) && DKm < EscortKm)
 				{
 					EscortKm = DKm;
 					ThreatEscort = Esc;

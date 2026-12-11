@@ -221,6 +221,7 @@ namespace CrewMath
 	constexpr float TaskDepthM = 100.f;
 	constexpr float EvadeDepthM = 250.f;
 	constexpr float EvadeDoneKm = 8.f;
+	constexpr float EvadeAlertDoneKm = 16.f;   // an escort still hunting us
 	constexpr float CloseKm = 2.f;       // a contact this close and closing: the AI captain evades
 	constexpr float EscortEvadeKm = 6.5f;   // an escort destroyer this close (or alert): the AI captain evades
 	constexpr float TorpDecoyTriggerM = 2400.f;
@@ -237,6 +238,33 @@ namespace CrewMath
 	inline float PatrolLegHeading(float FirstDeg, int32_t Leg)
 	{
 		return std::fmod(std::fmod(FirstDeg + 90.f * float(Leg % 4), 360.f) + 360.f, 360.f);
+	}
+
+	/** 20l: TMA legs. Bearings alone give no range until the boat changes course, so a captain without a plot
+	 *  on the contact runs legs across the line of sight: 50 deg off the bearing (40 off the route when making
+	 *  for a port), alternating sides, 3 minutes each, slow and quiet. */
+	constexpr float TmaLegS = 180.f;
+	inline float TmaLegHeading(float BaseDeg, int32_t Leg, float OffsetDeg)
+	{
+		const float Side = (Leg % 2 == 0) ? 1.f : -1.f;
+		return std::fmod(std::fmod(BaseDeg + Side * OffsetDeg, 360.f) + 360.f, 360.f);
+	}
+	/** a plot good enough to steer by: TMA quality fair (2) or good (3) */
+	inline bool TmaGoodEnough(int32_t Quality) { return Quality >= 2; }
+
+	/** where to steer to sit FollowKm astern of a plotted track (positions in m relative to us, velocity m/s);
+	 *  a target hardly moving is closed straight */
+	inline float TrailHeadingDeg(float RelX, float RelY, float Vx, float Vy)
+	{
+		const float V = std::sqrt(Vx * Vx + Vy * Vy);
+		float Tx = RelX, Ty = RelY;
+		if (V > 1.f)
+		{
+			Tx -= Vx / V * FollowKm * 1000.f;
+			Ty -= Vy / V * FollowKm * 1000.f;
+		}
+		const float D = std::atan2(Ty, Tx) * 57.2957795f;
+		return std::fmod(D + 360.f, 360.f);
 	}
 
 	/** depth for a task: TaskDeg where the sea is deep enough, else stay where the boat is told to be */

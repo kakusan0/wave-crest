@@ -425,7 +425,7 @@ void ASubmarinePawn::UpdateTma(float IntervalS)
 			}
 		}
 		// one straight leg cannot give the range: the XO asks for a leg change on the chosen contact
-		if (!E.bLegHintSaid && E.TmaQ == 0 && E.HeldS > 150.f && A == Selected.Get() && !bQuiet)
+		if (!E.bLegHintSaid && E.TmaQ == 0 && E.HeldS > 150.f && A == Selected.Get() && !bQuiet && CrewTask != CrewMath::ETask::Follow && TmaLegFor.Get() != A)
 		{
 			E.bLegHintSaid = true;
 			CrewSay(TEXT("副長"), FString::Printf(TEXT("艦長、S%d の距離を出すには変針が要ります（40° 以上変えて、数分走る）"), E.No));
@@ -467,4 +467,76 @@ FString ASubmarinePawn::PassiveRangeText(const AActor* A) const
 	const int32 No = ContactNo(A);
 	const FCrewContact* E = CrewContacts.FindByPredicate([No](const FCrewContact& C) { return C.No == No; });
 	return E && E->Tma.Num() >= 12 ? FString(TEXT("距離 ―（変針で TMA）")) : FString(TEXT("距離 ―（TMA 中）"));
+}
+
+bool ASubmarinePawn::TmaPlot(const AActor* A, FVector2D& OutRel, FVector2D& OutVel, int32& OutQ) const
+{
+	if (!A)
+	{
+		return false;
+	}
+	const int32 No = ContactNo(A);
+	const FCrewContact* E = CrewContacts.FindByPredicate([No](const FCrewContact& C) { return C.No == No; });
+	if (!E || E->TmaQ < 1)
+	{
+		return false;
+	}
+	const float Dt = TmaClock - E->TmaSolT;
+	OutRel = FVector2D(E->TmaSol.X + E->TmaSol.Vx * Dt, E->TmaSol.Y + E->TmaSol.Vy * Dt) - TrackPos;
+	OutVel = FVector2D(E->TmaSol.Vx, E->TmaSol.Vy);
+	OutQ = E->TmaQ;
+	return true;
+}
+
+bool ASubmarinePawn::TmaLegHeadingFor(AActor* A, float BaseDeg, float OffsetDeg, float Dt, float& OutDeg)
+{
+	const int32 No = A ? ContactNo(A) : 0;
+	const FCrewContact* E = No ? CrewContacts.FindByPredicate([No](const FCrewContact& C) { return C.No == No; }) : nullptr;
+	if (!E || !E->bSeen || PingTimer > 0.f)
+	{
+		if (A && TmaLegFor.Get() == A)
+		{
+			TmaLegFor = nullptr;   // lost it: no legs for a contact we cannot hear
+		}
+		return false;   // no contact, or the active sonar gives the range anyway
+	}
+	if (CrewMath::TmaGoodEnough(E->TmaQ))
+	{
+		if (TmaLegFor.Get() == A)
+		{
+			TmaLegFor = nullptr;
+			float M = 0.f;
+			TmaRangeM(A, M);
+			CrewSay(bCaptainMode ? TEXT("艦長（AI）") : TEXT("副長"), FString::Printf(TEXT("S%d の TMA 解よし（約 %.1f km）。変針おわり"), E->No, M / 1000.f));
+			UE_LOG(LogTemp, Log, TEXT("SubTma: captain legs done for S%d after %d legs"), E->No, TmaLegNo + 1);
+		}
+		return false;
+	}
+	if (E->HeldS < 30.f)
+	{
+		return false;   // the first bearings first
+	}
+	if (TmaLegFor.Get() != A)
+	{
+		TmaLegFor = A;
+		TmaLegNo = 0;
+		TmaLegLeftS = CrewMath::TmaLegS;
+		TmaLegBaseDeg = BaseDeg;
+		OutDeg = CrewMath::TmaLegHeading(TmaLegBaseDeg, TmaLegNo, OffsetDeg);
+		CrewSay(bCaptainMode ? TEXT("艦長（AI）") : TEXT("副長"), FString::Printf(TEXT("S%d の距離を出す。TMA のため変針、針路 %03.0f、3 分"), E->No, OutDeg));
+		UE_LOG(LogTemp, Log, TEXT("SubTma: captain leg 1 for S%d, heading %.0f"), E->No, OutDeg);
+		return true;
+	}
+	if ((TmaLegLeftS -= Dt) <= 0.f)
+	{
+		++TmaLegNo;
+		TmaLegLeftS = CrewMath::TmaLegS;
+		TmaLegBaseDeg = BaseDeg;   // the next leg is laid off the bearing (or the route) as it is now
+		OutDeg = CrewMath::TmaLegHeading(TmaLegBaseDeg, TmaLegNo, OffsetDeg);
+		CrewSay(TEXT("操舵員"), FString::Printf(TEXT("TMA、次のレグ。針路 %03.0f"), OutDeg));
+		UE_LOG(LogTemp, Log, TEXT("SubTma: captain leg %d for S%d, heading %.0f"), TmaLegNo + 1, E->No, OutDeg);
+		return true;
+	}
+	OutDeg = CrewMath::TmaLegHeading(TmaLegBaseDeg, TmaLegNo, OffsetDeg);
+	return true;
 }

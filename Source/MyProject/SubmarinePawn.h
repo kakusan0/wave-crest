@@ -322,6 +322,16 @@ private:
 	FString PassiveRangeText(const AActor* A) const;
 	/** the TMA estimate of A's range (m) now; false when not solved */
 	bool TmaRangeM(const AActor* A, float& OutM, float* OutErr = nullptr) const;
+	/** the plotted track of A now: position relative to us (m), velocity (m/s), quality; false when no plot */
+	bool TmaPlot(const AActor* A, FVector2D& OutRel, FVector2D& OutVel, int32& OutQ) const;
+	/** 20l: the captain's TMA legs - true (and the heading) while a leg across the line of sight is wanted for A */
+	bool TmaLegHeadingFor(AActor* A, float BaseDeg, float OffsetDeg, float Dt, float& OutDeg);
+	TWeakObjectPtr<AActor> TmaLegFor;
+	int32 TmaLegNo = 0;
+	float TmaLegLeftS = 0.f;
+	float TmaLegBaseDeg = 0.f;
+	/** contacts the boat has already weaved for on the way to port (it gives up after 4 legs) */
+	TSet<int32> TmaWeaveDone;
 	FVector2D TrackPos = FVector2D::ZeroVector;   // our own track (m) that does not jump with the voyage's re-centring
 	FVector LastTrackLoc = FVector::ZeroVector;
 	bool bHaveTrack = false;

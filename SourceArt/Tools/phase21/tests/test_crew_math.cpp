@@ -302,6 +302,12 @@ int main()
 		CHECK(Validate(T, S) == EVerdict::Ok);
 		CHECK(FollowEngineOrder(10.f) == 3 && FollowEngineOrder(4.f) == 2 && FollowEngineOrder(3.f) == 1 && FollowEngineOrder(1.f) == 0);
 		CHECK(PatrolLegHeading(300.f, 1) == 30.f && PatrolLegHeading(0.f, 4) == 0.f);
+		// 20l: TMA legs alternate across the bearing; a plotted track is trailed 3 km astern
+		CHECK(TmaLegHeading(350.f, 0, 50.f) == 40.f && TmaLegHeading(10.f, 1, 50.f) == 320.f && TmaLegHeading(90.f, 2, 40.f) == 130.f);
+		CHECK(!TmaGoodEnough(1) && TmaGoodEnough(2));
+		CHECK(std::fabs(TrailHeadingDeg(10000.f, 0.f, 0.f, 0.f)) < 0.01f);                    // still target: straight at it
+		CHECK(std::fabs(TrailHeadingDeg(10000.f, 3000.f, 0.f, 7.f) - 0.f) < 0.01f);           // heading east: aim 3 km west of it
+		CHECK(std::fabs(TrailHeadingDeg(0.f, 10000.f, 7.f, 0.f) - 106.7f) < 0.2f);
 		CHECK(TaskDepth(100.f, 20.f, 0.f) == 0.f && TaskDepth(100.f, 500.f, 0.f) == 100.f && TaskDepth(100.f, 60.f, 0.f) == 50.f);
 		CHECK(CaptainChoice(0, 1e9f, false) == ETask::Patrol && CaptainChoice(2, 1.5f, true) == ETask::Evade
 			&& CaptainChoice(2, 1.5f, false) == ETask::Follow && CaptainChoice(1, 9.f, true) == ETask::Follow);
