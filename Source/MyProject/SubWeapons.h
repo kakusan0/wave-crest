@@ -105,6 +105,9 @@ public:
 	 *  the missile flies there (and takes a ship near the point), the mine swims there and lies in wait. */
 	void SetAimPoint(const FVector& P) { AimPoint = P; bAim = true; }
 	bool HasAim() const { return bAim; }
+	const FVector& GetAimPoint() const { return AimPoint; }
+	/** fired at a point and no ship taken there yet: the guide line, marker and readout point at the aim point */
+	bool IsGoingToPoint() const { return bAim && !Target.IsValid(); }
 	/** The voyage moved the world (and this weapon) by Move: move the aim point with it. */
 	void ShiftAim(const FVector& Move) { AimPoint += Move; }
 

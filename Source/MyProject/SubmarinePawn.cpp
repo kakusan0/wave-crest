@@ -2655,18 +2655,20 @@ void ASubmarinePawn::UpdateGuideLine()
 		}
 	}
 	const ASubWeaponActor* W = Cast<ASubWeaponActor>(bFollowing && FollowWeapon.IsValid() ? FollowWeapon.Get() : LastWeapon.Get());
-	if (W && !W->Target.IsValid())
+	if (W && !W->Target.IsValid() && !W->HasAim())
 	{
-		W = nullptr;
+		W = nullptr;   // running straight with nothing to go to
 	}
+	// a weapon fired by bearing and range runs to its aim point (not to the selected contact) until it takes a ship there
+	const bool bToPoint = W && W->IsGoingToPoint();
 	AActor* T = W ? W->Target.Get() : Selected.Get();
 	APlayerController* PC = Cast<APlayerController>(GetController());
-	if (!bGuide || !T || !PC || !PC->PlayerCameraManager)
+	if (!bGuide || (!T && !bToPoint) || !PC || !PC->PlayerCameraManager)
 	{
 		for (UStaticMeshComponent* C : GuideSegs) { C->SetVisibility(false); }
 		return;
 	}
-	FVector From, To = T->GetActorLocation();
+	FVector From, To = bToPoint ? W->GetAimPoint() : T->GetActorLocation();
 	if (W)
 	{
 		// the weapon's course to the target: torpedoes along the surface above their run, missiles in the air
@@ -2739,6 +2741,15 @@ void ASubmarinePawn::UpdateTargetMarker()
 				Line += FString::Printf(TEXT("　着弾まで %.0f 秒"), D / V);
 			}
 		}
+		else if (W->IsGoingToPoint())
+		{
+			const float D = FVector::Dist2D(P, W->GetAimPoint());
+			Line += FString::Printf(TEXT(" → 指定地点　残り %s"), *RangeText(D, true));
+			if (V > 100.f)
+			{
+				Line += FString::Printf(TEXT("　到達まで %.0f 秒"), D / V);
+			}
+		}
 		else
 		{
 			Line += TEXT("（直進）");
@@ -2750,6 +2761,23 @@ void ASubmarinePawn::UpdateTargetMarker()
 	else
 	{
 		Hud->SetWeaponLine(FString());
+	}
+	// a weapon fired at a point: the marker sits on the aim point
+	if (W && W->IsGoingToPoint())
+	{
+		FVector2D AimPos;
+		FVector Aim = W->GetAimPoint();
+		Aim.Z = SubWeapons::WaterZAt(this, Aim) + 2500.f;
+		if (PC && UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, Aim, AimPos, false))
+		{
+			Hud->SetMarker(true, AimPos, FString::Printf(TEXT("指定地点\n%s から %s\n▼"), W->Kind == ESubWeapon::Mine ? TEXT("機雷") : W->Kind == ESubWeapon::Missile ? TEXT("ミサイル") : TEXT("魚雷"),
+				*RangeText(FVector::Dist2D(W->GetActorLocation(), W->GetAimPoint()), true)));
+		}
+		else
+		{
+			Hud->SetMarker(false, FVector2D::ZeroVector, FString());
+		}
+		return;
 	}
 	// marker over the target: the weapon's target while one runs, else the selected contact
 	AActor* T = W && W->Target.IsValid() ? W->Target.Get() : Selected.Get();
