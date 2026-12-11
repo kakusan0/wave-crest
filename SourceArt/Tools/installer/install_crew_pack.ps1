@@ -26,6 +26,8 @@ function Register-PackDir($path) {
 	$enc = New-Object System.Text.UTF8Encoding($false)
 	[System.IO.File]::WriteAllText((Join-Path $cfgDir "CrewAIDir.txt"), $path, $enc)
 	[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot "CrewAIDir.txt"), $path, $enc)
+	# Ensure itch.io app sandbox user can read and execute all pack binaries/models
+	& icacls $path /grant "*S-1-1-0:(OI)(CI)RX" /T /C /Q | Out-Null
 }
 
 if ($choice -eq "2") {
@@ -85,6 +87,7 @@ foreach ($it in $Items) {
 	}
 }
 
+& icacls $Dest /grant "*S-1-1-0:(OI)(CI)RX" /T /C /Q | Out-Null
 Write-Host ""
 Write-Host "AI 乗員パックの導入が完了しました！" -ForegroundColor Green
 Write-Host "ゲームを起動して Q キーを押しながら話しかけてみてください。"
