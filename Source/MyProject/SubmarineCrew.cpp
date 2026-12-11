@@ -1698,10 +1698,16 @@ FString ASubmarinePawn::CrewStateJson(bool bTactical) const
 		C->SetStringField(TEXT("kind"), ContactClassText(A));
 		C->SetNumberField(TEXT("signal_db"), FMath::RoundToInt(E.ExcessDb));
 		C->SetNumberField(TEXT("bearing"), FMath::RoundToInt(BearingDeg(GetActorLocation(), A->GetActorLocation())));
-		if (PingTimer > 0.f || bTactical)
+		float TmaM = 0.f, TmaErr = 0.f;
+		if (PingTimer > 0.f)
 		{
-			// the tactical layer gets the plot's estimate (target motion analysis) even on passive sonar
 			C->SetNumberField(TEXT("range_km"), FMath::RoundToFloat(FVector::Dist2D(A->GetActorLocation(), GetActorLocation()) / 10000.f) / 10.f);
+		}
+		else if (TmaRangeM(A, TmaM, &TmaErr))
+		{
+			// passive sonar: only the plot's estimate (target motion analysis) and how good it is
+			C->SetNumberField(TEXT("range_km"), FMath::RoundToFloat(TmaM / 100.f) / 10.f);
+			C->SetNumberField(TEXT("range_err_pct"), FMath::RoundToInt(TmaErr * 100.f));
 		}
 		if (bTactical)
 		{

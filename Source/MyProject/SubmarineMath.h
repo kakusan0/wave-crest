@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <cmath>
 #include <cstdint>
@@ -394,6 +394,189 @@ namespace SubmarineMath
 		if (S < 1 && ProgressS >= 8.f) { S = 1; }
 		if (S < 2 && ProgressS >= 24.f && ExcessDb >= 5.f) { S = 2; }
 		return S;
+	}
+
+	// --------------------------------------------------------------------------------- 20l: target motion analysis
+	// Passive sonar gives only bearings. If the target holds course and speed, its track is 4 numbers (position now,
+	// velocity); each bearing from where we were says the target lay on that line then. With us on one straight leg
+	// the range cannot be told apart (a near slow track and a far fast one give the same bearings), so the boat
+	// changes course for a second leg ("leg change"), and the lines cross. Solved here by the pseudo-linear
+	// least-squares estimator (Lindgren & Gong 1978) to start, then the maximum-likelihood fit (Nardone, Lindgren & Gong
+	// 1984); the range error comes from the covariance along the line of sight.
+
+	struct FTmaObs
+	{
+		float T = 0.f;          // s
+		float Ox = 0.f;         // our position (m) in a frame that does not jump
+		float Oy = 0.f;
+		float BrgRad = 0.f;     // atan2(dy, dx) from us to the target
+		float SigmaRad = 0.01f; // bearing noise
+	};
+
+	struct FTmaSolution
+	{
+		bool bOk = false;
+		float X = 0.f, Y = 0.f;    // target now
+		float Vx = 0.f, Vy = 0.f;  // m/s
+		float RangeM = 0.f;
+		float RangeSigmaM = 0.f;
+		float Chi2PerObs = 0.f;    // misfit of the bearings (about 1 when the track fits)
+		/** the range error the operator quotes: the fit's own error widened by half again, because real tracks
+		 *  are never quite straight (in the game test the fits' 1-sigma was too small by about that much) */
+		float RelErr() const { return RangeM > 1.f ? 1.5f * RangeSigmaM / RangeM : 99.f; }
+	};
+
+	/** Solve the 4x4 system M x = b (Gaussian elimination, partial pivoting); false when singular. */
+	inline bool Solve4(double M[4][4], double B[4], double X[4])
+	{
+		double A[4][5];
+		for (int i = 0; i < 4; ++i) { for (int j = 0; j < 4; ++j) { A[i][j] = M[i][j]; } A[i][4] = B[i]; }
+		double Scale = 0.0;
+		for (int i = 0; i < 4; ++i) { for (int j = 0; j < 4; ++j) { Scale = std::fmax(Scale, std::fabs(A[i][j])); } }
+		for (int c = 0; c < 4; ++c)
+		{
+			int P = c;
+			for (int r = c + 1; r < 4; ++r) { if (std::fabs(A[r][c]) > std::fabs(A[P][c])) { P = r; } }
+			if (std::fabs(A[P][c]) < Scale * 1e-12 || Scale == 0.0) { return false; }
+			if (P != c) { for (int j = 0; j < 5; ++j) { const double t = A[c][j]; A[c][j] = A[P][j]; A[P][j] = t; } }
+			for (int r = 0; r < 4; ++r)
+			{
+				if (r == c) { continue; }
+				const double f = A[r][c] / A[c][c];
+				for (int j = c; j < 5; ++j) { A[r][j] -= f * A[c][j]; }
+			}
+		}
+		for (int i = 0; i < 4; ++i) { X[i] = A[i][4] / A[i][i]; }
+		return true;
+	}
+
+	/** Target track from bearings (times relative to Tnow, so X, Y is where it is now) and its range from (OwnX, OwnY).
+	 *  Started from the pseudo-linear solution, then the maximum-likelihood fit (Gauss-Newton on the bearing errors;
+	 *  the pseudo-linear one alone is biased short when the bearings are noisy). */
+	inline FTmaSolution SolveTma(const FTmaObs* Obs, int N, float Tnow, float OwnX, float OwnY)
+	{
+		FTmaSolution S;
+		if (N < 6) { return S; }
+		double P[4] = { 0, 0, 0, 0 };
+		{
+			double M[4][4] = {}, B[4] = {};
+			for (int k = 0; k < N; ++k)
+			{
+				const FTmaObs& O = Obs[k];
+				const double t = double(O.T) - Tnow;
+				const double s = std::sin(O.BrgRad), c = std::cos(O.BrgRad);
+				const double a[4] = { -s, c, -s * t, c * t };   // cross(u, P(t) - O) = 0
+				const double b = -s * O.Ox + c * O.Oy;
+				for (int i = 0; i < 4; ++i) { B[i] += a[i] * b; for (int j = 0; j < 4; ++j) { M[i][j] += a[i] * a[j]; } }
+			}
+			if (!Solve4(M, B, P)) { return S; }
+		}
+		auto Cost = [&](const double* Q) {
+			double C = 0.0;
+			for (int k = 0; k < N; ++k)
+			{
+				const FTmaObs& O = Obs[k];
+				const double t = double(O.T) - Tnow;
+				const double dx = Q[0] + Q[2] * t - O.Ox, dy = Q[1] + Q[3] * t - O.Oy;
+				double r = double(O.BrgRad) - std::atan2(dy, dx);
+				r = std::remainder(r, 6.283185307179586);
+				const double Sg = std::fmax(double(O.SigmaRad), 1e-4);
+				C += r * r / (Sg * Sg);
+			}
+			return C;
+		};
+		double M[4][4] = {};
+		double Lambda = 1e-3;
+		double C0 = Cost(P);
+		for (int It = 0; It < 30; ++It)
+		{
+			double G[4] = {};
+			for (int i = 0; i < 4; ++i) { for (int j = 0; j < 4; ++j) { M[i][j] = 0.0; } }
+			for (int k = 0; k < N; ++k)
+			{
+				const FTmaObs& O = Obs[k];
+				const double t = double(O.T) - Tnow;
+				const double dx = P[0] + P[2] * t - O.Ox, dy = P[1] + P[3] * t - O.Oy;
+				const double R2 = std::fmax(dx * dx + dy * dy, 1.0);
+				const double J[4] = { -dy / R2, dx / R2, -dy / R2 * t, dx / R2 * t };   // d(bearing)/d(param)
+				const double r = std::remainder(double(O.BrgRad) - std::atan2(dy, dx), 6.283185307179586);
+				const double Sg = std::fmax(double(O.SigmaRad), 1e-4);
+				const double W = 1.0 / (Sg * Sg);
+				for (int i = 0; i < 4; ++i) { G[i] += W * J[i] * r; for (int j = 0; j < 4; ++j) { M[i][j] += W * J[i] * J[j]; } }
+			}
+			// Levenberg-Marquardt: a damped step, kept only when it lowers the misfit
+			bool bStepped = false;
+			for (int Try = 0; Try < 8 && !bStepped; ++Try)
+			{
+				double A[4][4], D[4];
+				for (int i = 0; i < 4; ++i) { for (int j = 0; j < 4; ++j) { A[i][j] = M[i][j]; } A[i][i] *= 1.0 + Lambda; }
+				if (!Solve4(A, G, D)) { Lambda *= 10.0; continue; }
+				double Q[4];
+				for (int i = 0; i < 4; ++i) { Q[i] = P[i] + D[i]; }
+				const double C1 = Cost(Q);
+				if (C1 <= C0)
+				{
+					const bool bSmall = C0 - C1 < 1e-9 * (1.0 + C0);
+					for (int i = 0; i < 4; ++i) { P[i] = Q[i]; }
+					C0 = C1;
+					Lambda = std::fmax(Lambda * 0.3, 1e-7);
+					bStepped = true;
+					if (bSmall) { It = 1000; }
+				}
+				else
+				{
+					Lambda *= 10.0;
+				}
+			}
+			if (!bStepped) { break; }
+		}
+		double Inv[4][4];
+		for (int col = 0; col < 4; ++col)
+		{
+			double E[4] = { 0, 0, 0, 0 }, X[4], Mc[4][4];
+			E[col] = 1.0;
+			for (int i = 0; i < 4; ++i) { for (int j = 0; j < 4; ++j) { Mc[i][j] = M[i][j]; } }
+			if (!Solve4(Mc, E, X)) { return S; }
+			for (int i = 0; i < 4; ++i) { Inv[i][col] = X[i]; }
+		}
+		S.X = float(P[0]); S.Y = float(P[1]); S.Vx = float(P[2]); S.Vy = float(P[3]);
+		const double dx = P[0] - OwnX, dy = P[1] - OwnY;
+		const double R = std::sqrt(dx * dx + dy * dy);
+		// the solution must lie along the latest bearing, not behind us
+		const FTmaObs& L = Obs[N - 1];
+		const double Along = dx * std::cos(L.BrgRad) + dy * std::sin(L.BrgRad);
+		if (R < 1.0 || Along <= 0.0) { return S; }
+		// degenerate fits: a track that runs through our own (the bearings say nothing then), faster than 35 kn, or
+		// one that does not fit the bearings (the target turned, or the fit slid to a track shadowing ours)
+		S.Chi2PerObs = float(C0 / N);
+		if (P[2] * P[2] + P[3] * P[3] > 18.0 * 18.0 || C0 / N > 4.0) { return S; }
+		for (int k = 0; k < N; ++k)
+		{
+			const double t = double(Obs[k].T) - Tnow;
+			const double ex = P[0] + P[2] * t - Obs[k].Ox, ey = P[1] + P[3] * t - Obs[k].Oy;
+			if (ex * ex + ey * ey < 500.0 * 500.0) { return S; }
+		}
+		const double ux = dx / R, uy = dy / R;
+		const double Var = ux * ux * Inv[0][0] + 2.0 * ux * uy * Inv[0][1] + uy * uy * Inv[1][1];
+		S.RangeM = float(R);
+		S.RangeSigmaM = float(std::sqrt(std::fmax(Var, 0.0)));
+		S.bOk = std::isfinite(S.RangeSigmaM) && std::isfinite(S.RangeM) && Var > 0.0;
+		return S;
+	}
+
+	/** How good the plot is for the operator: 0 none, 1 rough (<40 %), 2 fair (<20 %), 3 good (<10 %). */
+	inline int32_t TmaQuality(const FTmaSolution& S)
+	{
+		if (!S.bOk) { return 0; }
+		const float E = S.RelErr();
+		return E < 0.1f ? 3 : (E < 0.2f ? 2 : (E < 0.4f ? 1 : 0));
+	}
+
+	/** Bearing noise of our sonar (deg): 2 deg for a faint contact, down to 0.3 deg for a clear one. */
+	inline float BearingSigmaDeg(float ExcessDb)
+	{
+		const float S = 2.f - ExcessDb * 0.1f;
+		return S < 0.3f ? 0.3f : (S > 2.f ? 2.f : S);
 	}
 
 	inline const char* OrderNameUtf8(int32_t Order)

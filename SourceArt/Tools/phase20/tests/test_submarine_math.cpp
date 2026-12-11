@@ -1,4 +1,4 @@
-// Phase 20c: unit tests for the diving maths in Source/MyProject/SubmarineMath.h (no engine needed).
+﻿// Phase 20c: unit tests for the diving maths in Source/MyProject/SubmarineMath.h (no engine needed).
 // Build (Windows, VS developer prompt): cl /EHsc /std:c++17 /I ..\..\..\..\Source\MyProject test_submarine_math.cpp
 #include "SubmarineMath.h"
 #include <cmath>
@@ -118,6 +118,66 @@ int main()
 	CHECK(ShipCollisionDamagePct(25.f) == 30.f);
 	CHECK(DamageSpeedScale(100.f) == 1.f && DamageSpeedScale(50.f) == 1.f);
 	CHECK(DamageSpeedScale(25.f) > 0.85f && DamageSpeedScale(0.f) == 0.75f);
+
+	// 20k: listening
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Tanker, 14.f), 30000.f, 5.f, 50.f, 120.f, 0.f, 0.f) > 4.f);
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Tanker, 14.f), 30000.f, 5.f, 50.f, 120.f, 1.f, 1.f) < 0.f);   // a storm masks it
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Warship, 11.f), 18000.f, 5.f, 50.f, 120.f, 0.f, 0.f) > 0.f);
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Warship, 11.f), 28000.f, 5.f, 50.f, 120.f, 0.f, 0.f) < 0.f);
+	CHECK(ShipSourceDb(ESonarClass::Warship, 25.f) > ShipSourceDb(ESonarClass::Warship, 11.f) + 20.f);
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Container, 20.f), 15000.f, 28.f, 50.f, 120.f, 0.f, 0.f) < 0.f);   // deaf at flank speed
+	CHECK(OwnSonarExcessDb(ShipSourceDb(ESonarClass::Tanker, 14.f), 20000.f, 5.f, 200.f, 120.f, 0.f, 0.f)
+		< OwnSonarExcessDb(ShipSourceDb(ESonarClass::Tanker, 14.f), 20000.f, 5.f, 50.f, 120.f, 0.f, 0.f) - 14.f);   // under the layer
+	CHECK(OwnSelfNoiseDb(5.f) == 0.f && OwnSelfNoiseDb(-12.f) > 7.f);
+	CHECK(ClassifyRate(1.f, true) == 0.f && ClassifyRate(12.f, false) == 1.f && ClassifyRate(12.f, true) == 2.5f);
+	CHECK(ClassifyStage(7.f, 20.f, 0) == 0 && ClassifyStage(8.f, 3.f, 0) == 1);
+	CHECK(ClassifyStage(30.f, 4.f, 1) == 1 && ClassifyStage(30.f, 6.f, 1) == 2 && ClassifyStage(0.f, 0.f, 2) == 2);
+
+	// 20l: TMA. Target starts 12 km north (x), heads east (y) at 7 m/s. We go north at 4 m/s, then turn.
+	{
+		auto Make = [](bool bTurn, float NoiseDeg, int Seed, FTmaObs* Out, float& OwnX, float& OwnY, float Dt) {
+			unsigned R = unsigned(Seed) * 2654435761u + 1u;
+			float ox = 0.f, oy = 0.f;
+			int N = 0;
+			for (int k = 0; k <= 60; ++k)
+			{
+				const float t = k * Dt;
+				if (k > 0)
+				{
+					const bool Leg2 = bTurn && t > 30.f * Dt;
+					ox += (Leg2 ? 0.f : 4.f) * Dt;
+					oy += (Leg2 ? -4.f : 0.f) * Dt;
+				}
+				const float tx = 12000.f, ty = 7.f * t;
+				R = R * 1103515245u + 12345u;
+				const float n = (float((R >> 8) & 0xFFFF) / 65535.f - 0.5f) * 2.f * NoiseDeg * 0.0174533f;
+				Out[N].T = t; Out[N].Ox = ox; Out[N].Oy = oy;
+				Out[N].BrgRad = std::atan2(ty - oy, tx - ox) + n;
+				Out[N].SigmaRad = (NoiseDeg > 0.f ? NoiseDeg : 0.1f) * 0.0174533f;
+				++N;
+			}
+			OwnX = ox; OwnY = oy;
+			return N;
+		};
+		FTmaObs O[64];
+		float ox, oy;
+		int N = Make(true, 0.f, 1, O, ox, oy, 5.f);
+		FTmaSolution S = SolveTma(O, N, 300.f, ox, oy);
+		float TrueR = std::sqrt((12000.f - ox) * (12000.f - ox) + (2100.f - oy) * (2100.f - oy));
+		CHECK(S.bOk && std::fabs(S.RangeM - TrueR) < 0.01f * TrueR);
+		CHECK(std::fabs(S.Vy - 7.f) < 0.2f && std::fabs(S.Vx) < 0.2f);
+		CHECK(TmaQuality(S) >= 2);
+		// 0.5 deg noise, two 5-minute legs: a rough but unbiased range
+		N = Make(true, 0.5f, 7, O, ox, oy, 10.f);
+		S = SolveTma(O, N, 600.f, ox, oy);
+		TrueR = std::sqrt((12000.f - ox) * (12000.f - ox) + (4200.f - oy) * (4200.f - oy));
+		CHECK(S.bOk && std::fabs(S.RangeM - TrueR) < 0.2f * TrueR && TmaQuality(S) >= 1);
+		N = Make(false, 0.5f, 7, O, ox, oy, 10.f);   // one straight leg: range not observable
+		S = SolveTma(O, N, 600.f, ox, oy);
+		CHECK(TmaQuality(S) == 0);
+		CHECK(!SolveTma(O, 4, 20.f, ox, oy).bOk);
+		CHECK(BearingSigmaDeg(0.f) == 2.f && BearingSigmaDeg(30.f) == 0.3f);
+	}
 
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;

@@ -316,6 +316,16 @@ private:
 	/** the contact's name as far as the sonar knows it: 不明 / 商船 / タンカー ... */
 	FString ContactClassText(const AActor* A) const;
 	void UpdateClassification(float IntervalS);
+	/** 20l: bearings every 5 s, solved for range, course and speed (SubmarineMath::SolveTma) */
+	void UpdateTma(float IntervalS);
+	/** passive range: the TMA estimate, or "―" until our own leg change makes it solvable */
+	FString PassiveRangeText(const AActor* A) const;
+	/** the TMA estimate of A's range (m) now; false when not solved */
+	bool TmaRangeM(const AActor* A, float& OutM, float* OutErr = nullptr) const;
+	FVector2D TrackPos = FVector2D::ZeroVector;   // our own track (m) that does not jump with the voyage's re-centring
+	FVector LastTrackLoc = FVector::ZeroVector;
+	bool bHaveTrack = false;
+	float TmaClock = 0.f;
 	void UpdateListening(float Dt);
 	void StopListening();
 	bool bListening = false;
@@ -488,6 +498,18 @@ private:
 		float ExcessDb = 0.f;
 		float ClassS = 0.f;
 		int32 Stage = 0;
+		/** 20l: bearings for target motion analysis, the latest solution and what has been reported */
+		TArray<SubmarineMath::FTmaObs> Tma;
+		float TmaNextT = 0.f;
+		SubmarineMath::FTmaSolution TmaSol;
+		float TmaSolT = 0.f;
+		int32 TmaQ = 0;
+		int32 TmaQSaid = 0;
+		float HeldS = 0.f;
+		bool bLegHintSaid = false;
+		FVector2D LastRel = FVector2D::ZeroVector;   // where it was from us at the last bearing (a jump resets the plot)
+		float PrevRawRangeM = 0.f;
+		int32 LowCount = 0;
 	};
 	struct FCrewLine
 	{

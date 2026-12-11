@@ -907,7 +907,7 @@ void ASubmarinePawn::UpdateHud()
 		const FVector D = C->GetActorLocation() - GetActorLocation();
 		const float Brg = FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X)) + 360.f, 360.f);
 		ContactLines.Add(FString::Printf(TEXT("%s %s   方位 %03.0f°   %s   %+.0f dB%s"),
-			C == Selected ? TEXT("▶") : TEXT("  "), *ContactLabel(C.Get()), Brg, *RangeText(D.Size2D(), PingTimer > 0.f),
+			C == Selected ? TEXT("▶") : TEXT("  "), *ContactLabel(C.Get()), Brg, PingTimer > 0.f ? *RangeText(D.Size2D(), true) : *PassiveRangeText(C.Get()),
 			SonarExcess.FindRef(C.Get()), bListening && C == Selected ? TEXT("  ♪") : TEXT("")));
 	}
 	Hud->SetSonar(SonarHeader, PingTimer > 0.f, ContactLines, SelectedIdx);
@@ -1802,9 +1802,12 @@ void ASubmarinePawn::UpdateTimeWarp()
 	UGameplayStatics::SetGlobalTimeDilation(this, Why.IsEmpty() ? TimeWarp : 1.f);
 }
 
+static TAutoConsoleVariable<int32> CVarSubNoPatrol(TEXT("Sub.NoPatrol"), 0,
+	TEXT("1 = no escort patrols on the open sea (tests that need a quiet sea)"));
+
 void ASubmarinePawn::UpdateEscortPatrols(float Dt)
 {
-	if (!bPatrolSea || !IsPlayerControlled())
+	if (!bPatrolSea || !IsPlayerControlled() || CVarSubNoPatrol.GetValueOnGameThread() != 0)
 	{
 		return;
 	}
@@ -2581,6 +2584,7 @@ void ASubmarinePawn::UpdateWeapons(float Dt)
 		UpdateSonar();
 		UpdateCrewContacts(0.5f);
 		UpdateClassification(0.5f);
+		UpdateTma(0.5f);
 	}
 	// tube reloads from the torpedo room
 	for (int32 K = 0; K < 4; ++K)
@@ -3002,7 +3006,7 @@ void ASubmarinePawn::UpdateTargetMarker()
 	const FVector From = W ? W->GetActorLocation() : GetActorLocation();
 	const bool bExact = W || PingTimer > 0.f;   // a running weapon's own seeker, or an active ping
 	Hud->SetMarker(true, Pos, FString::Printf(TEXT("%s\n%s%s\n▼"),*ContactLabel(T), W ? TEXT("魚雷・ミサイルから ") : TEXT(""),
-		*RangeText(FVector::Dist2D(From, T->GetActorLocation()), bExact)));
+		bExact ? *RangeText(FVector::Dist2D(From, T->GetActorLocation()), true) : *PassiveRangeText(T)));
 }
 
 void ASubmarinePawn::SetUnderwaterLook(bool bOn)

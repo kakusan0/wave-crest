@@ -1,6 +1,8 @@
 ﻿// Phase 20k: what the submarine's passive sonar hears - each ship's noise against the sea's and our own, contacts held
 // only while they stand above it, identified by their sound over time (unknown -> merchant / warship -> the type), and
 // the sonar operator's headphones (L) that play the chosen contact, the sea and our own boat.
+// 20l: target motion analysis - bearings every 5 s solved for range, course and speed once our own leg change
+// makes the range observable.
 
 #include "SubmarinePawn.h"
 #include "SubmarineMath.h"
@@ -295,4 +297,174 @@ void ASubmarinePawn::UpdateListening(float Dt)
 			CrewSay(TEXT("ソナー員"), TEXT("生物音、クジラです。目標ではありません"));
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------------------- 20l: target motion analysis
+namespace
+{
+	/** a standard normal draw (Box-Muller) */
+	float Gauss()
+	{
+		const float U1 = FMath::Max(FMath::FRand(), 1e-6f);
+		const float U2 = FMath::FRand();
+		return FMath::Sqrt(-2.f * FMath::Loge(U1)) * FMath::Cos(2.f * PI * U2);
+	}
+
+	/** course in the game's bearing convention (atan2(y, x), 0..360) */
+	float CourseOf(float Vx, float Vy)
+	{
+		return FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(Vy, Vx)) + 360.f, 360.f);
+	}
+}
+
+void ASubmarinePawn::UpdateTma(float IntervalS)
+{
+	// our own track in metres: the voyage's 2 km re-centring jumps the actor, so a jump is replaced by dead reckoning
+	const FVector Loc = GetActorLocation();
+	if (bHaveTrack)
+	{
+		FVector2D D = FVector2D(Loc - LastTrackLoc) / 100.f;
+		const float MaxM = FMath::Max(FMath::Abs(SpeedMs) * IntervalS * 3.f, 50.f);
+		if (D.Size() > MaxM)
+		{
+			const float H = FMath::DegreesToRadians(HeadingDeg);
+			D = FVector2D(FMath::Cos(H), FMath::Sin(H)) * SpeedMs * IntervalS;
+		}
+		TrackPos += D;
+	}
+	LastTrackLoc = Loc;
+	bHaveTrack = true;
+	TmaClock += IntervalS;
+
+	const bool bQuiet = CrewQuiet();
+	for (FCrewContact& E : CrewContacts)
+	{
+		const AActor* A = E.Actor.Get();
+		if (!E.bSeen || !A)
+		{
+			continue;
+		}
+		E.HeldS += IntervalS;
+		if (TmaClock < E.TmaNextT)
+		{
+			continue;
+		}
+		E.TmaNextT = TmaClock + 5.f;
+		const FVector D = A->GetActorLocation() - Loc;
+		const FVector2D Rel = FVector2D(D) / 100.f;
+		if (E.Tma.Num() > 0 && (Rel - E.LastRel).Size() > 1500.f)
+		{
+			// the contact jumped (a different ship took its place): start the plot again
+			E.Tma.Reset();
+			E.TmaQ = 0;
+			E.LowCount = 0;
+			E.PrevRawRangeM = 0.f;
+		}
+		E.LastRel = Rel;
+		const bool bEars = bListening && A == Selected.Get();
+		const float SigDeg = SubmarineMath::BearingSigmaDeg(E.ExcessDb) * (bEars ? 0.7f : 1.f);
+		SubmarineMath::FTmaObs O;
+		O.T = TmaClock;
+		O.Ox = float(TrackPos.X);
+		O.Oy = float(TrackPos.Y);
+		O.BrgRad = FMath::Atan2(float(D.Y), float(D.X)) + FMath::DegreesToRadians(SigDeg) * Gauss();
+		O.SigmaRad = FMath::DegreesToRadians(SigDeg);
+		E.Tma.Add(O);
+		if (E.Tma.Num() > 120)   // the last 10 minutes
+		{
+			E.Tma.RemoveAt(0, E.Tma.Num() - 120);
+		}
+		if (E.Tma.Num() < 12 || E.Tma.Last().T - E.Tma[0].T < 60.f)
+		{
+			continue;
+		}
+		const SubmarineMath::FTmaSolution Raw = SubmarineMath::SolveTma(E.Tma.GetData(), E.Tma.Num(), TmaClock, float(TrackPos.X), float(TrackPos.Y));
+		int32 RawQ = SubmarineMath::TmaQuality(Raw);
+		// a solution that still jumps about (more than 25 % since the last bearing) is only "rough"
+		if (RawQ > 1 && E.PrevRawRangeM > 0.f && FMath::Abs(Raw.RangeM - E.PrevRawRangeM) > 0.25f * Raw.RangeM)
+		{
+			RawQ = 1;
+		}
+		E.PrevRawRangeM = Raw.bOk ? Raw.RangeM : 0.f;
+		const int32 WasQ = E.TmaQ;
+		if (RawQ >= E.TmaQ && RawQ >= 1)
+		{
+			E.TmaQ = RawQ;
+			E.TmaSol = Raw;
+			E.TmaSolT = TmaClock;
+			E.LowCount = 0;
+		}
+		else if (++E.LowCount >= 3)
+		{
+			// three worse fits in a row: take the worse one (or drop the range)
+			E.TmaQ = RawQ;
+			E.LowCount = 0;
+			if (RawQ >= 1)
+			{
+				E.TmaSol = Raw;
+				E.TmaSolT = TmaClock;
+			}
+		}
+		if (E.TmaQ != WasQ)
+		{
+			const float TrueKm = float(D.Size2D()) / 100000.f;
+			UE_LOG(LogTemp, Log, TEXT("SubTma: S%d quality %d, %.1f km +-%.0f%% (true %.1f km), course %.0f, %.1f kn, %d bearings"),
+				E.No, E.TmaQ, E.TmaSol.RangeM / 1000.f, E.TmaSol.RelErr() * 100.f, TrueKm,
+				CourseOf(E.TmaSol.Vx, E.TmaSol.Vy), FVector2D(E.TmaSol.Vx, E.TmaSol.Vy).Size() / SubmarineMath::KnToMs, E.Tma.Num());
+		}
+		if (E.TmaQ >= 1 && E.TmaQ > E.TmaQSaid && (E.TmaQ >= 2 || E.TmaQSaid == 0))
+		{
+			E.TmaQSaid = E.TmaQ;
+			if (!bQuiet)
+			{
+				const float Kn = FVector2D(E.TmaSol.Vx, E.TmaSol.Vy).Size() / SubmarineMath::KnToMs;
+				CrewSay(TEXT("副長"), E.TmaQ >= 2
+					? FString::Printf(TEXT("S%d の TMA 解、距離 約 %.1f km（誤差 %.0f%%）、針路 %03.0f、速力 %.0f ノット"), E.No,
+						E.TmaSol.RangeM / 1000.f, E.TmaSol.RelErr() * 100.f, CourseOf(E.TmaSol.Vx, E.TmaSol.Vy), Kn)
+					: FString::Printf(TEXT("S%d の TMA、距離 約 %.0f km。まだ粗い（誤差 %.0f%%）"), E.No, E.TmaSol.RangeM / 1000.f, E.TmaSol.RelErr() * 100.f));
+			}
+		}
+		// one straight leg cannot give the range: the XO asks for a leg change on the chosen contact
+		if (!E.bLegHintSaid && E.TmaQ == 0 && E.HeldS > 150.f && A == Selected.Get() && !bQuiet)
+		{
+			E.bLegHintSaid = true;
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("艦長、S%d の距離を出すには変針が要ります（40° 以上変えて、数分走る）"), E.No));
+		}
+	}
+}
+
+bool ASubmarinePawn::TmaRangeM(const AActor* A, float& OutM, float* OutErr) const
+{
+	if (!A)
+	{
+		return false;
+	}
+	const int32 No = ContactNo(A);
+	const FCrewContact* E = CrewContacts.FindByPredicate([No](const FCrewContact& C) { return C.No == No; });
+	if (!E || E->TmaQ < 1)
+	{
+		return false;
+	}
+	// the solution moved on along its track since it was solved
+	const float Dt = TmaClock - E->TmaSolT;
+	const FVector2D P(E->TmaSol.X + E->TmaSol.Vx * Dt, E->TmaSol.Y + E->TmaSol.Vy * Dt);
+	OutM = float((P - TrackPos).Size());
+	if (OutErr)
+	{
+		*OutErr = E->TmaSol.RelErr();
+	}
+	return true;
+}
+
+FString ASubmarinePawn::PassiveRangeText(const AActor* A) const
+{
+	float M = 0.f, Err = 0.f;
+	if (TmaRangeM(A, M, &Err))
+	{
+		return M < 1000.f ? FString::Printf(TEXT("約 %.0f m（TMA ±%.0f%%）"), FMath::RoundToFloat(M / 100.f) * 100.f, Err * 100.f)
+			: FString::Printf(TEXT("約 %.1f km（TMA ±%.0f%%）"), M / 1000.f, Err * 100.f);
+	}
+	const int32 No = ContactNo(A);
+	const FCrewContact* E = CrewContacts.FindByPredicate([No](const FCrewContact& C) { return C.No == No; });
+	return E && E->Tma.Num() >= 12 ? FString(TEXT("距離 ―（変針で TMA）")) : FString(TEXT("距離 ―（TMA 中）"));
 }
