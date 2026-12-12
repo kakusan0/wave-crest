@@ -37,6 +37,7 @@
 - 起動するたびに最初から（最初の港・所持金・快晴の夕方・チップ 1,000・母港 横須賀）。ゲームを終えるまでは続く。
 - C++：前回の場所（v0.27.0、`Location`）・航海の自動セーブと世界地図の R・母港（`SubHome`）・カジノのチップ（`Casino`）は書かない・読まない。港のミッションの航路 1〜3 はメモリだけ（`RouteSlots`）。客船の BP（`SG_ShipLoadout`：天気・時刻・所持金など）はゲーム中だけスロットに書くので、`MyProject.cpp` が起動と終了のときに `Saved/SaveGames/*.sav*` を消す（ログ `NoSaves:`）。航海の記録（`VoyageLogs`）は残す。
 - 詳しくは `Phase16_RealVoyage.md` 17 節。確認：エディタ版 -game（`ns34a`：起動で 4 個消え、遊んだ後は ShipLoadout.sav だけ）。
+- **共有版の取扱説明書**（12-12）：Claude Docs 版（https://claude.ai/artifact/XBHDJ6j4MWNKtywzFauJhA 、rev 71）をローカル版 `Docs/WAVE_CREST_取扱説明書.md` と同じ内容に全章置き換えた（セーブなし・v0.32〜0.34 の潜水艦の回避・航海の記録まで）。ローカル版の残りのセーブの記述 2 か所も直した。
 - **公開（v0.34.0）**：main `3c27da0`、itch.io ポータブル版（`windows`、ビルド `#2681552`、66.81 MiB 差分パッチ・88.07% 削減）。exe の 42 秒起動、起動と終了（閉じる）で SaveGames が空になる、`check_pack.ps1` all downloads OK。
 
 **12-12（Claude）：v0.33.0 副長モードでも船を避ける（ユーザーの指示「副長モードでも船を避けるようにして」）**
