@@ -1204,6 +1204,60 @@ bool UVoyageSubsystem::AdvanceAlongRoute(double Hours)
 	return false;
 }
 
+double UVoyageSubsystem::MarkRemainingKm() const
+{
+	if (!bFreeSail || !bHasSeaMark || !MarkPath.IsValidIndex(MarkPathIdx))
+	{
+		return -1.0;
+	}
+	double Km = GreatCircleKm(Lon, Lat, MarkPath[MarkPathIdx].X, MarkPath[MarkPathIdx].Y);
+	for (int32 K = MarkPathIdx + 1; K < MarkPath.Num(); ++K)
+	{
+		Km += GreatCircleKm(MarkPath[K - 1].X, MarkPath[K - 1].Y, MarkPath[K].X, MarkPath[K].Y);
+	}
+	return Km;
+}
+
+bool UVoyageSubsystem::AdvanceAlongMark(double Hours)
+{
+	if (State != EVoyageState::AtSea || !bFreeSail || !bHasSeaMark || !MarkPath.IsValidIndex(MarkPathIdx))
+	{
+		return true;
+	}
+	// the cruise speed along the waypoints, but no closer to the point than the warp's stop
+	double Km = FMath::Min(CruiseKn * KmPerNm * Hours, FMath::Max(0.0, MarkRemainingKm() - MarkSkipStopKm));
+	UtcNow += FTimespan::FromHours(Hours);
+	while (Km > 1e-6 && MarkPath.IsValidIndex(MarkPathIdx))
+	{
+		const FVector2D& W = MarkPath[MarkPathIdx];
+		const double ToW = GreatCircleKm(Lon, Lat, W.X, W.Y);
+		HeadingDeg = FMath::Fmod(InitialBearingDeg(Lon, Lat, W.X, W.Y) + 360.0, 360.0);
+		if (Km < ToW)
+		{
+			Destination(Lon, Lat, HeadingDeg, Km, Lon, Lat);
+			break;
+		}
+		Lon = W.X;
+		Lat = W.Y;
+		Km -= ToW;
+		if (MarkPathIdx < MarkPath.Num() - 1)
+		{
+			++MarkPathIdx;
+		}
+		else
+		{
+			break;
+		}
+	}
+	if (MarkPath.IsValidIndex(MarkPathIdx))
+	{
+		const FVector2D& W = MarkPath[MarkPathIdx];
+		HeadingDeg = FMath::Fmod(InitialBearingDeg(Lon, Lat, W.X, W.Y) + 360.0, 360.0);
+	}
+	MarkCheckKm = 0.0;
+	return MarkRemainingKm() <= MarkSkipStopKm + 0.05;
+}
+
 void UVoyageSubsystem::IntegrateLive(float GameSeconds, float SpeedKn, float YawDeg)
 {
 	if (State != EVoyageState::AtSea)
@@ -1241,7 +1295,16 @@ void UVoyageSubsystem::Tick(float DeltaTime)
 	}
 	if (State == EVoyageState::AtSea && bFreeSail)
 	{
-		Warp = 1.f;   // no route to skip along
+		if (!bHasSeaMark || MarkPath.Num() == 0)
+		{
+			Warp = 1.f;   // no route to skip along
+		}
+		else if (Warp >= SkipThreshold && AdvanceAlongMark(double(DeltaTime) * Warp / 3600.0))
+		{
+			// v0.31.2: along the way round the land to the point at sea; back to x1 close to it
+			Warp = 1.f;
+			UE_LOG(LogVoyage, Log, TEXT("Voyage: near the set point (%.1f km), warp back to x1. %s"), MarkRemainingKm(), *StatusString());
+		}
 	}
 	else if (State == EVoyageState::AtSea && Warp >= SkipThreshold)
 	{

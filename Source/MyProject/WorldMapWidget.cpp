@@ -812,9 +812,20 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		}
 		return FReply::Handled();
 	}
-	if (IsFreeSail(V) && (K == EKeys::Two || K == EKeys::Three || K == EKeys::Four))
+	if (IsFreeSail(V) && !V->bHasSeaMark && (K == EKeys::Two || K == EKeys::Three || K == EKeys::Four))
 	{
-		Message = TEXT("自由航行では早送りできません（行き先を決めると使えます）");
+		Message = TEXT("自由航行では、設定地点（海をクリックして Enter）か行き先の港を決めると早送りできます");
+		return FReply::Handled();
+	}
+	if (V && V->State == EVoyageState::Planned && (K == EKeys::Two || K == EKeys::Three || K == EKeys::Four))
+	{
+		Message = TEXT("早送りは港を出てから使えます（港から 2 km 出ると外洋に出ます）");
+		return FReply::Handled();
+	}
+	if (IsFreeSail(V) && V->bHasSeaMark && (K == EKeys::Two || K == EKeys::Three || K == EKeys::Four))
+	{
+		V->SetWarp(K == EKeys::Two ? 10.f : K == EKeys::Three ? 100.f : 1000.f);
+		Message = FString::Printf(TEXT("早送り ×%.0f：陸を避けた道筋に沿って設定地点の %.0f km 手前まで進みます（1 で等速）"), V->GetWarp(), V->MarkSkipStopKm);
 		return FReply::Handled();
 	}
 	if (V && V->State == EVoyageState::AtSea)
@@ -1183,6 +1194,12 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		Lines.Add(V->bHasSeaMark ? FString::Printf(TEXT("自由航行（%s の沖・設定地点へ）"), *Off) : FString::Printf(TEXT("自由航行（%s の沖・行き先なし）"), *Off));
 		Lines.Add(FString::Printf(TEXT("位置  %.2f°%s  %.2f°%s   針路 %03.0f°"), FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"),
 			FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"), V->HeadingDeg));
+		if (V->bHasSeaMark && V->MarkRemainingKm() >= 0.0)
+		{
+			const double MKm = V->MarkRemainingKm();
+			Lines.Add(FString::Printf(TEXT("設定地点まで %.0f km  %.0f kn で %.1f 時間   早送り ×%.0f（1：×1  2：×10  3：×100  4：×1000）"),
+				MKm, V->CruiseKn, MKm / FMath::Max(1.0, V->CruiseKn * 1.852), V->GetWarp()));
+		}
 		if (SelPorts.Num() > 0 && PreviewLegs.Num() > 0)
 		{
 			AppendPortChainLines(V, SelPorts, Lines);

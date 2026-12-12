@@ -203,6 +203,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Voyage") void IntegrateLive(float GameSeconds, float SpeedKn, float YawDeg);
 	/** Skip mode: advance along the route at CruiseKn by GameHours of voyage time. Returns true on arrival. */
 	UFUNCTION(BlueprintCallable, Category = "Voyage") bool AdvanceAlongRoute(double Hours);
+	/** v0.31.2: free sailing to the point at sea, the time warp runs along the way round the land; true = the warp's stop near the point */
+	bool AdvanceAlongMark(double Hours);
+	/** what is left of the way to the point at sea (km, along the waypoints); -1 = no point */
+	double MarkRemainingKm() const;
+	/** the time warp of free sailing stops this far from the point (the helmsman brings the boat in) */
+	double MarkSkipStopKm = 5.0;
 	/** Time warp: 1 = real time. Above SkipThreshold the subsystem advances the voyage by itself (Skip mode). */
 	UFUNCTION(BlueprintCallable, Category = "Voyage") void SetWarp(float NewWarp);
 	UFUNCTION(BlueprintCallable, Category = "Voyage") float GetWarp() const { return Warp; }
