@@ -14,7 +14,7 @@ SRC_TEX = ROOT + "/SourceArt/Textures/Jet/"
 # texture name -> kind (c colour, n normal, m mask)
 TEXTURES = [("T_F35B_Skin_BC", "c"), ("T_F35B_Skin_N", "n"), ("T_F35B_Skin_ORM", "m"), ("T_Grain_N", "n"), ("T_Weave_N", "n"),
             ("T_Grain_M", "m"), ("T_NonSkid_N", "n"), ("T_ShipPlate_BC", "c"), ("T_ShipPlate_N", "n"), ("T_ShipPlate_ORM", "m"),
-            ("T_Deck_BC", "c"), ("T_Deck_ORM", "m")]
+            ("T_Deck_BC", "c"), ("T_Deck_ORM", "m"), ("T_F35B_Skin_Mask", "m")]
 
 
 def mi_name(slot):
