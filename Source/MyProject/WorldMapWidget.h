@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
@@ -90,4 +90,10 @@ private:
 	double JumpLon = 0.0, JumpLat = 0.0;
 	double JumpAskedAt = -100.0;
 	void OnJumpKey(class UVoyageSubsystem* V);
+
+	// v0.31: sailing free, a click on the sea picks a point (Enter makes it the set point: the set course runs to it)
+	bool bPendingMark = false;
+	double PendingLon = 0.0, PendingLat = 0.0;
+	/** the predicted track: from the vessel along the set course to the point steered for, and the point itself */
+	void DrawSetCourse(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const UVoyageSubsystem* V) const;
 };

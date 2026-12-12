@@ -59,6 +59,7 @@ $SchemaObj = $SchemaBuilder.ToString() | ConvertFrom-Json
 $StateHarbourShallow = '{"heading":0,"speed_kn":0,"engine_order":0,"depth_m":0,"ordered_depth_m":0,"deepest_here_m":10,"holding_heading":false,"active_sonar":false,"tubes_loaded":4,"hull_pct":100,"hull_damaged":false,"mode":"xo","task":"","in_port":true,"contacts":[{"contact":"S1","kind":"演習標的 1","bearing":12,"selected":false}]}'
 $StateOpenSeaCombat  = '{"heading":45,"speed_kn":12,"engine_order":2,"depth_m":100,"ordered_depth_m":100,"deepest_here_m":4200,"holding_heading":true,"active_sonar":true,"tubes_loaded":4,"hull_pct":78,"hull_damaged":true,"mode":"xo","task":"","in_port":false,"contacts":[{"contact":"S2","kind":"タンカー","bearing":60,"range_km":4.2,"selected":false},{"contact":"S4","kind":"護衛艦 DD-01","bearing":310,"range_km":5.8,"selected":true}]}'
 $StateWithDest       = '{"heading":82,"speed_kn":15,"engine_order":2,"depth_m":100,"ordered_depth_m":100,"deepest_here_m":1800,"holding_heading":true,"active_sonar":false,"tubes_loaded":4,"hull_pct":100,"hull_damaged":false,"mode":"xo","task":"","in_port":false,"destination_port":"Busan","remaining_km":940,"contacts":[{"contact":"S2","kind":"タンカー","bearing":110,"selected":false}]}'
+$StateWithCourse     = '{"heading":20,"speed_kn":12,"engine_order":2,"depth_m":100,"ordered_depth_m":100,"deepest_here_m":1800,"holding_heading":true,"set_course":82,"keeping_set_course":false,"active_sonar":false,"tubes_loaded":4,"hull_pct":100,"hull_damaged":false,"mode":"xo","task":"","in_port":false,"destination_port":"Busan","remaining_km":940,"contacts":[{"contact":"S2","kind":"タンカー","bearing":110,"selected":false}]}'
 $StateTorpAlert      = '{"heading":180,"speed_kn":20,"engine_order":3,"depth_m":150,"ordered_depth_m":150,"deepest_here_m":3500,"holding_heading":true,"active_sonar":false,"tubes_loaded":3,"hull_pct":60,"hull_damaged":true,"mode":"xo","task":"","in_port":false,"enemy_torp_m":1850,"contacts":[{"contact":"S4","kind":"護衛艦 DD-01","bearing":15,"selected":true}]}'
 
 $Cases = @(
@@ -108,6 +109,15 @@ $Cases = @(
 		Check={ param($R) ($null -ne ($R.commands | Where-Object { $_.type -eq "intent" })) -and ($null -eq ($R.commands | Where-Object { $_.type -eq "fire" })) } },
 	@{ Name="23. 提案の許可（その案でいけ）→ approve ok"; State=$StateOpenSeaCombat; Order="よし、その案でいけ";
 		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "approve" -and $_.ok -eq $true }) } },
+	@{ Name="25. 設定針路に戻れ（course・deg なし）"; State=$StateWithCourse; Order="寄り道は終わりだ、設定針路に戻れ";
+		Check={ param($R) ($null -ne ($R.commands | Where-Object { $_.type -eq "course" -and $null -eq $_.deg })) -and ($null -eq ($R.commands | Where-Object { $_.type -eq "fire" })) } },
+	@{ Name="26. 元の航路に戻してくれ（course）"; State=$StateWithCourse; Order="元の航路に戻してくれ";
+		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "course" -or ($_.type -eq "heading" -and [int]$_.deg -eq 82) }) } },
+	@{ Name="27. 設定針路を090にしろ（course deg 90）"; State=$StateOpenSeaCombat; Order="設定針路を090にしろ";
+		Check={ param($R) $null -ne ($R.commands | Where-Object { $_.type -eq "course" -and [int]$_.deg -eq 90 }) } },
+	@{ Name="28. S2 と S4 に魚雷 1 本ずつ（target と fire を 2 組）"; State=$StateOpenSeaCombat; Order="タンカーと護衛艦に魚雷を1本ずつ撃ち込め";
+		Check={ param($R) $c = @($R.commands); $t = @($c | Where-Object { $_.type -eq "target" } | ForEach-Object { "$($_.contact)" }); $f = @($c | Where-Object { $_.type -eq "fire" });
+			($t -contains "S2") -and ($t -contains "S4") -and ($f.Count -ge 2) } },
 	@{ Name="24. 提案の却下（やめておけ）→ approve ng"; State=$StateOpenSeaCombat; Order="いや、それはやめておけ";
 		Check={ param($R) $null -ne ($R.commands | Where-Object { ($_.type -eq "approve" -and $_.ok -eq $false) -or $_.type -eq "cancel" }) } }
 )

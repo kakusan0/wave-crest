@@ -353,6 +353,67 @@ void UWorldMapWidget::DrawGrid(FSlateWindowElementList& Out, int32 Layer, const 
 	}
 }
 
+void UWorldMapWidget::DrawSetCourse(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const UVoyageSubsystem* V) const
+{
+	if (!V)
+	{
+		return;
+	}
+	const FVector2D Size = Geo.GetLocalSize();
+	const FLinearColor ColCourse(0.45f, 1.f, 0.35f, 1.f);
+	auto Dashed = [&](const FVector2D& A, const FVector2D& B, const FLinearColor& Col, float W)
+	{
+		const double Len = (B - A).Size();
+		if (Len < 2.0 || Len > 20000.0)
+		{
+			return;
+		}
+		const FVector2D D = (B - A) / Len;
+		for (double T = 0.0; T < Len; T += 14.0)
+		{
+			FSlateDrawElement::MakeLines(Out, Layer, Geo.ToPaintGeometry(), TArray<FVector2D>{ A + D * T, A + D * FMath::Min(T + 8.0, Len) }, ESlateDrawEffect::None, Col, true, W);
+		}
+	};
+	auto Cross = [&](const FVector2D& P, const FLinearColor& Col)
+	{
+		FSlateDrawElement::MakeLines(Out, Layer + 1, Geo.ToPaintGeometry(), TArray<FVector2D>{ P + FVector2D(-7, -7), P + FVector2D(7, 7) }, ESlateDrawEffect::None, Col, true, 2.5f);
+		FSlateDrawElement::MakeLines(Out, Layer + 1, Geo.ToPaintGeometry(), TArray<FVector2D>{ P + FVector2D(-7, 7), P + FVector2D(7, -7) }, ESlateDrawEffect::None, Col, true, 2.5f);
+	};
+	const FVector2D Own = LonLatToLocal(FVector2D(V->Lon, V->Lat), Size);
+	// a point picked but not set yet: faint
+	if (bPendingMark && IsFreeSail(V))
+	{
+		const FVector2D P = LonLatToLocal(FVector2D(PendingLon, PendingLat), Size);
+		Dashed(Own, P, FLinearColor(1.f, 1.f, 1.f, 0.55f), 1.5f);
+		Cross(P, FLinearColor(1.f, 1.f, 1.f, 0.8f));
+	}
+	double Deg = 0.0, Km = 0.0, ALon = 0.0, ALat = 0.0;
+	if (!V->CourseToSteer(Deg, Km, ALon, ALat))
+	{
+		return;
+	}
+	// the predicted track: along the set course to the point steered for (the route ahead, or the point at sea)
+	const FVector2D Aim = LonLatToLocal(FVector2D(ALon, ALat), Size);
+	if ((Aim - Own).Size() > 6.0)
+	{
+		Dashed(Own, Aim, ColCourse, 3.f);
+	}
+	else
+	{
+		// zoomed out, the aim point is under the boat: an arrow on the set course instead
+		const FVector2D Dir(FMath::Sin(FMath::DegreesToRadians(Deg)), -FMath::Cos(FMath::DegreesToRadians(Deg)));
+		Dashed(Own + Dir * 20.0, Own + Dir * 70.0, ColCourse, 3.f);
+	}
+	if (V->bFreeSail && V->bHasSeaMark)
+	{
+		Cross(Aim, ColCourse);
+	}
+	const FString Name = V->CourseTargetName();
+	const FString Tag = FString::Printf(TEXT("設定針路 %03.0f°  %s まで %.0f km"), Deg, *Name, Km);
+	FSlateDrawElement::MakeText(Out, Layer + 1, Geo.ToPaintGeometry(FVector2f(420, 24), FSlateLayoutTransform(FVector2f(Own + FVector2D(-40.0, 42.0)))),
+		Tag, FCoreStyle::GetDefaultFontStyle("Bold", 12), ESlateDrawEffect::None, ColCourse);
+}
+
 bool UWorldMapWidget::OwnPosition(const UVoyageSubsystem* V, double& Lon, double& Lat, double& HeadingDeg) const
 {
 	if (!V)
@@ -527,6 +588,23 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 			else if (E.GetEffectingButton() == EKeys::LeftMouseButton)
 			{
 				const int32 P = PortAt(L, Geo.GetLocalSize());
+				if (P == INDEX_NONE && bSubMode && IsFreeSail(V))
+				{
+					// v0.31: a point at sea to sail to (straight there; Enter to set it)
+					const FVector2D LL = LocalToLonLat(L, Geo.GetLocalSize());
+					bPendingMark = true;
+					PendingLon = LL.X;
+					PendingLat = LL.Y;
+					SelPorts.Reset();
+					PreviewLegs.Reset();
+					PreviewTotalKm = 0.0;
+					Message = FString::Printf(TEXT("この地点（%.0f km）を設定地点にするなら Enter。設定針路はまっすぐ向かいます（陸は避けません）"),
+						UVoyageSubsystem::GreatCircleKm(V->Lon, V->Lat, PendingLon, PendingLat));
+				}
+				else if (P != INDEX_NONE)
+				{
+					bPendingMark = false;
+				}
 				if (P != INDEX_NONE && SelPorts.Num() == 0 && SubStartLocked())
 				{
 					ResetToSubStart();
@@ -660,6 +738,24 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		{
 			ResetToSubStart();
 		}
+		return FReply::Handled();
+	}
+	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && IsFreeSail(V) && bPendingMark && SelPorts.Num() == 0)
+	{
+		if (V->SetSeaMark(PendingLon, PendingLat))
+		{
+			double Deg = 0.0, Km = 0.0, ALon = 0.0, ALat = 0.0;
+			V->CourseToSteer(Deg, Km, ALon, ALat);
+			Message = FString::Printf(TEXT("設定地点を決めました：設定針路 %03.0f°・%.0f km（地図を閉じると操舵員が設定針路をとります）"), Deg, Km);
+		}
+		bPendingMark = false;
+		return FReply::Handled();
+	}
+	if (K == EKeys::Delete && IsFreeSail(V) && SelPorts.Num() == 0 && (V->bHasSeaMark || bPendingMark))
+	{
+		V->ClearSeaMark();
+		bPendingMark = false;
+		Message = TEXT("設定地点を消しました");
 		return FReply::Handled();
 	}
 	if ((K == EKeys::Enter || K == EKeys::SpaceBar) && IsFreeSail(V) && SelPorts.Num() >= 1)
@@ -1017,6 +1113,8 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		}
 	}
 
+	DrawSetCourse(Out, L + 4, Geo, V);
+
 	// where we are and which way we are heading (v0.26: in port too, with a heading line and the position)
 	double OwnLon = 0.0, OwnLat = 0.0, OwnHdg = 0.0;
 	if (OwnPosition(V, OwnLon, OwnLat, OwnHdg))
@@ -1061,7 +1159,7 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	if (IsFreeSail(V))
 	{
 		const FString Off = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("");
-		Lines.Add(FString::Printf(TEXT("自由航行（%s の沖・行き先なし）"), *Off));
+		Lines.Add(V->bHasSeaMark ? FString::Printf(TEXT("自由航行（%s の沖・設定地点へ）"), *Off) : FString::Printf(TEXT("自由航行（%s の沖・行き先なし）"), *Off));
 		Lines.Add(FString::Printf(TEXT("位置  %.2f°%s  %.2f°%s   針路 %03.0f°"), FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"),
 			FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"), V->HeadingDeg));
 		if (SelPorts.Num() > 0 && PreviewLegs.Num() > 0)
@@ -1074,6 +1172,7 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 		else
 		{
 			Lines.Add(TEXT("行き先の港をクリックして Enter（いまの位置から航路を引きます・最大 6 港）"));
+			Lines.Add(TEXT("海をクリックして Enter：その地点を設定地点に（Del で消す）"));
 		}
 		if (const UVoyageWeatherSubsystem* WS = UVoyageWeatherSubsystem::Get(this))
 		{

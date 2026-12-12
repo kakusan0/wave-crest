@@ -1,5 +1,6 @@
 ﻿#include "VoyageSubsystem.h"
 #include "VoyageMath.h"
+#include "CrewMath.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -427,6 +428,7 @@ bool UVoyageSubsystem::StartFreeSailAt(double InLon, double InLat, double InHead
 	Warp = 1.f;
 	State = EVoyageState::AtSea;
 	bFreeSail = true;
+	bHasSeaMark = false;
 	ResetLegTelemetry();
 	return true;
 }
@@ -758,6 +760,7 @@ bool UVoyageSubsystem::StartFreeSail(int32 Port, double YawDeg, double OffsetKm)
 	Warp = 1.f;
 	State = EVoyageState::AtSea;
 	bFreeSail = true;
+	bHasSeaMark = false;
 	ResetLegTelemetry();
 	return true;
 }
@@ -860,6 +863,7 @@ bool UVoyageSubsystem::SetItineraryFromSea(const TArray<int32>& Dest)
 	Route = Legs[0];
 	AlongKm = 0.0;
 	bFreeSail = false;
+	bHasSeaMark = false;
 	UtcDeparted = UtcNow;
 	Warp = 1.f;
 	SavedFuelPct = 100.f;
@@ -973,6 +977,60 @@ void UVoyageSubsystem::Depart()
 }
 
 // ------------------------------------------------------------------ sailing
+bool UVoyageSubsystem::SetSeaMark(double InLon, double InLat)
+{
+	if (State != EVoyageState::AtSea || !bFreeSail)
+	{
+		return false;
+	}
+	MarkLon = FMath::Wrap(InLon, -180.0, 180.0);
+	MarkLat = FMath::Clamp(InLat, -85.0, 85.0);
+	bHasSeaMark = true;
+	UE_LOG(LogVoyage, Log, TEXT("Voyage: sea mark %.4f, %.4f (%.1f km, bearing %.0f)"), MarkLat, MarkLon,
+		GreatCircleKm(Lon, Lat, MarkLon, MarkLat), InitialBearingDeg(Lon, Lat, MarkLon, MarkLat));
+	return true;
+}
+
+bool UVoyageSubsystem::CourseToSteer(double& OutDeg, double& OutKm, double& OutAimLon, double& OutAimLat) const
+{
+	if (State != EVoyageState::AtSea)
+	{
+		return false;
+	}
+	if (!bFreeSail && Route.IsValid())
+	{
+		double B = 0.0;
+		PointAlongRoute(CrewMath::CourseAimAlongKm(float(AlongKm), float(Route.TotalKm)), OutAimLon, OutAimLat, B);
+		// right on the aim point (the end of the leg): the route's own bearing there
+		OutDeg = GreatCircleKm(Lon, Lat, OutAimLon, OutAimLat) < 0.2 ? B : InitialBearingDeg(Lon, Lat, OutAimLon, OutAimLat);
+		OutDeg = FMath::Fmod(OutDeg + 360.0, 360.0);
+		OutKm = RemainingKm();
+		return true;
+	}
+	if (bFreeSail && bHasSeaMark)
+	{
+		OutAimLon = MarkLon;
+		OutAimLat = MarkLat;
+		OutDeg = FMath::Fmod(InitialBearingDeg(Lon, Lat, MarkLon, MarkLat) + 360.0, 360.0);
+		OutKm = GreatCircleKm(Lon, Lat, MarkLon, MarkLat);
+		return true;
+	}
+	return false;
+}
+
+FString UVoyageSubsystem::CourseTargetName() const
+{
+	if (State != EVoyageState::AtSea)
+	{
+		return FString();
+	}
+	if (!bFreeSail && Route.IsValid() && Ports.IsValidIndex(Route.ToPort))
+	{
+		return Ports[Route.ToPort].Name;
+	}
+	return bFreeSail && bHasSeaMark ? FString(TEXT("設定地点")) : FString();
+}
+
 void UVoyageSubsystem::PointAlongRoute(double Km, double& OutLon, double& OutLat, double& OutBearing) const
 {
 	const TArray<double>& C = Route.CumKm;
@@ -1172,6 +1230,31 @@ void UVoyageSubsystem::RegisterCommands()
 			}
 		}
 		UE_LOG(LogVoyage, Log, TEXT("Voyage.Ports: %d"), N);
+	});
+	Add(TEXT("Voyage.Mark"), TEXT("Voyage.Mark <lat> <lon> | clear: set the point at sea of free sailing (the submarine's map click + Enter)"), [this](const TArray<FString>& A)
+	{
+		if (A.Num() >= 1 && A[0].Equals(TEXT("clear"), ESearchCase::IgnoreCase))
+		{
+			ClearSeaMark();
+			UE_LOG(LogVoyage, Log, TEXT("Voyage.Mark: cleared"));
+			return;
+		}
+		if (A.Num() >= 3 && A[0].Equals(TEXT("rel"), ESearchCase::IgnoreCase))
+		{
+			// Voyage.Mark rel <km> <bearing>: a point that far from where the vessel is now
+			double MLon = 0.0, MLat = 0.0;
+			Destination(Lon, Lat, FCString::Atod(*A[2]), FCString::Atod(*A[1]), MLon, MLat);
+			const bool bRelOk = SetSeaMark(MLon, MLat);
+			UE_LOG(LogVoyage, Log, TEXT("Voyage.Mark rel %s km %s deg: %s"), *A[1], *A[2], bRelOk ? TEXT("ok") : TEXT("refused (only while sailing free)"));
+			return;
+		}
+		if (A.Num() < 2)
+		{
+			UE_LOG(LogVoyage, Warning, TEXT("usage: Voyage.Mark <lat> <lon> | rel <km> <bearing> | clear"));
+			return;
+		}
+		const bool bOk = SetSeaMark(FCString::Atod(*A[1]), FCString::Atod(*A[0]));
+		UE_LOG(LogVoyage, Log, TEXT("Voyage.Mark %s %s: %s"), *A[0], *A[1], bOk ? TEXT("ok") : TEXT("refused (only while sailing free)"));
 	});
 	Add(TEXT("Voyage.Plan"), TEXT("Voyage.Plan <port1> <port2> [port3..port7]: plan and set the voyage (2..7 ports)"), [this](const TArray<FString>& A)
 	{

@@ -1,6 +1,7 @@
 ﻿#include "SubmarinePawn.h"
 #include "SubEscort.h"
 #include "SubmarineMath.h"
+#include "CrewMath.h"
 #include "CrewAISubsystem.h"
 #include "SubWeapons.h"
 #include "VoyageTrafficSubsystem.h"
@@ -191,6 +192,10 @@ TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
 		if (UVerticalBoxSlot* NS = HelmBody->AddChildToVerticalBox(NavText)) { NS->SetPadding(FMargin(0.f, 1.f, 0.f, 1.f)); }
 		DepthText = MakeText(13, SoftWhite);
 		if (UVerticalBoxSlot* DS = HelmBody->AddChildToVerticalBox(DepthText)) { DS->SetPadding(FMargin(0.f, 1.f, 0.f, 5.f)); }
+		// v0.31: the set course (設定針路) to the world map's destination
+		CourseText = MakeText(13, FLinearColor(0.55f, 1.f, 0.55f, 1.f));
+		if (UVerticalBoxSlot* CRS = HelmBody->AddChildToVerticalBox(CourseText)) { CRS->SetPadding(FMargin(0.f, 0.f, 0.f, 5.f)); }
+		CourseText->SetVisibility(ESlateVisibility::Collapsed);
 
 		// Hull integrity progress bar
 		USizeBox* BarWrap = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
@@ -225,6 +230,14 @@ TSharedRef<SWidget> USubmarineHudWidget::RebuildWidget()
 		MarkSlot->SetAlignment(FVector2D(0.5f, 1.f));
 		MarkSlot->SetAutoSize(true);
 		MarkText->SetVisibility(ESlateVisibility::Collapsed);
+
+		// ---- v0.31: where the set course leads on the sea
+		CourseMarkText = MakeText(14, FLinearColor(0.55f, 1.f, 0.55f, 1.f), ETextJustify::Center);
+		CourseMarkSlot = Root->AddChildToCanvas(CourseMarkText);
+		CourseMarkSlot->SetAnchors(FAnchors(0.f, 0.f));
+		CourseMarkSlot->SetAlignment(FVector2D(0.5f, 1.f));
+		CourseMarkSlot->SetAutoSize(true);
+		CourseMarkText->SetVisibility(ESlateVisibility::Collapsed);
 
 		// ---- Bottom-right: Crew intercom card (fixed max width so it never overlaps bottom-left)
 		UVerticalBox* CrewBody = nullptr;
@@ -394,6 +407,31 @@ void USubmarineHudWidget::SetWeaponLine(const FString& Line, bool bDanger)
 	WeaponCard->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
+void USubmarineHudWidget::SetCourseLine(const FString& Text, bool bKept)
+{
+	if (!CourseText)
+	{
+		return;
+	}
+	CourseText->SetVisibility(Text.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	CourseText->SetText(FText::FromString(Text));
+	CourseText->SetColorAndOpacity(FSlateColor(bKept ? FLinearColor(0.55f, 1.f, 0.55f, 1.f) : FLinearColor(0.75f, 0.85f, 0.62f, 1.f)));
+}
+
+void USubmarineHudWidget::SetCourseMarker(bool bShow, const FVector2D& Pos, const FString& Label)
+{
+	if (!CourseMarkText || !CourseMarkSlot)
+	{
+		return;
+	}
+	CourseMarkText->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (bShow)
+	{
+		CourseMarkSlot->SetPosition(Pos);
+		CourseMarkText->SetText(FText::FromString(Label));
+	}
+}
+
 void USubmarineHudWidget::SetMarker(bool bShow, const FVector2D& Pos, const FString& Label)
 {
 	if (!MarkText || !MarkSlot)
@@ -558,7 +596,7 @@ void ASubmarinePawn::Float(float Dt)
 	using namespace SubmarineMath;
 	const bool bSurfaced = DepthM < 8.f;
 	SpeedMs = StepSpeed(SpeedMs, TargetSpeedMs(Order, bSurfaced) * DamageSpeedScale(HullIntegrity), Dt);
-	SteerToHeld();
+	SteerToHeld(Dt);
 	RudderDeg = StepRudder(RudderDeg, RudderOrderDeg, Dt);
 	const float PrevHeading = HeadingDeg;
 	HeadingDeg = FRotator::NormalizeAxis(HeadingDeg + YawRateDegS(SpeedMs, RudderDeg) * Dt);
@@ -885,6 +923,21 @@ void ASubmarinePawn::UpdateHud()
 		WeaponStatus += FString::Printf(TEXT("   撃沈 %d"), Traffic->NumSunk());
 	}
 	Hud->SetHelm(SpeedStr, OrderStr, NavLine, DepthLine, WeaponStatus, HullIntegrity, HitsTaken, bDepthAlert);
+	{
+		// v0.31: 「設定針路 123°  Busan まで 45 km  右へ 12°  [保持]」
+		float CDeg = 0.f, CKm = -1.f;
+		FString CName;
+		FString CLine;
+		if (SetCourseNow(CDeg, CKm, CName))
+		{
+			const float Off = CrewMath::HeadingErrorDeg(Hdg, CDeg, 0);
+			const FString Dist = CKm < 0.f ? FString() : FString::Printf(TEXT("  %s まで %s"), *CName, *(CKm < 10.f ? FString::Printf(TEXT("%.1f km"), CKm) : FString::Printf(TEXT("%.0f km"), CKm)));
+			const FString Side = FMath::Abs(Off) < 1.f ? FString(TEXT("  針路上")) : FString::Printf(TEXT("  %s %.0f°"), Off > 0.f ? TEXT("右へ") : TEXT("左へ"), FMath::Abs(Off));
+			CLine = FString::Printf(TEXT("設定針路 %03.0f°%s%s  %s"), CDeg, *Dist, *Side,
+				bKeepSetCourse || CrewTask == CrewMath::ETask::GoToPort ? TEXT("[保持中]") : TEXT("[「設定針路に戻せ」で保持]"));
+		}
+		Hud->SetCourseLine(CLine, bKeepSetCourse || CrewTask == CrewMath::ETask::GoToPort);
+	}
 
 	// Sonar & contacts card
 	const bool bTowed = SpeedMs / KnToMs <= 12.f;
@@ -975,6 +1028,7 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	UpdateCaptain(Dt);
 	UpdateTactical(Dt);
 	UpdateCrewTask(Dt);
+	UpdateSetCourse(Dt);
 	AnimateParts(Dt);
 	UpdateHullWetness(Dt);
 	UpdateOrbit(Dt);
@@ -991,10 +1045,18 @@ void ASubmarinePawn::Tick(float DeltaSeconds)
 	{
 		AdvanceTubeDrill();
 	}
+	if (PendingTube == INDEX_NONE && TubeQueue.Num() > 0)
+	{
+		// the next waiting shot takes the next free tube (a target that has sunk or gone: the shot runs straight)
+		const FTubeShot Next = TubeQueue[0];
+		TubeQueue.RemoveAt(0);
+		StartTubeDrill(Next);
+	}
 	TraceForTest(DeltaSeconds);
 	UpdateFollowCam(DeltaSeconds);
 	UpdateTargetMarker();
 	UpdateGuideLine();
+	UpdateCourseLine();
 	HudTimer -= DeltaSeconds;
 	if (HudTimer <= 0.f)
 	{
@@ -1172,6 +1234,8 @@ void ASubmarinePawn::OnRudder(const FInputActionValue& V)
 	{
 		PlayerTakesOver();
 		bHeadingHold = false;   // the captain has the rudder
+		bHelmTurn = false;
+		bKeepSetCourse = false;   // v0.31: the set course waits for 「設定針路に戻せ」
 		// holding A / D swings the ordered rudder; it stays where it was left
 		const float Dt = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
 		RudderOrderDeg = FMath::Clamp(RudderOrderDeg + In * 20.f * Dt, -SubmarineMath::MaxRudderDeg, SubmarineMath::MaxRudderDeg);
@@ -1182,6 +1246,8 @@ void ASubmarinePawn::OnRudderCentre(const FInputActionValue&)
 {
 	PlayerTakesOver();
 	bHeadingHold = false;
+	bHelmTurn = false;
+	bKeepSetCourse = false;
 	RudderOrderDeg = 0.f;
 }
 
@@ -2642,8 +2708,44 @@ FVector ASubmarinePawn::AimPointAt(float BearingDeg, float Km) const
 	return P;
 }
 
+int32 ASubmarinePawn::TubesUnclaimed() const
+{
+	int32 Free = 0;
+	for (int32 K = 0; K < 4; ++K)
+	{
+		Free += TubeReload[K] <= 0.f && DrainT[K] <= 0.f ? 1 : 0;
+	}
+	return Free - (PendingTube != INDEX_NONE ? 1 : 0) - TubeQueue.Num();
+}
+
 void ASubmarinePawn::FireFromTube(ESubWeapon Kind, const FVector* Aim)
 {
+	FTubeShot Shot;
+	Shot.Kind = Kind;
+	Shot.bAim = Aim != nullptr;
+	Shot.Aim = Aim ? *Aim : FVector::ZeroVector;
+	Shot.Target = Aim ? nullptr : Selected;
+	if (PendingTube != INDEX_NONE || TubeQueue.Num() > 0)
+	{
+		// a drill is running: this shot waits for the next tube, with the target it was ordered at
+		if (TubesUnclaimed() <= 0)
+		{
+			CrewSay(TEXT("水雷員"), TEXT("空いている発射管がありません（装填中）"));
+			return;
+		}
+		TubeQueue.Add(Shot);
+		CrewSay(TEXT("水雷員"), FString::Printf(TEXT("%s、続いて発射%s"), Kind == ESubWeapon::Mine ? TEXT("機雷") : TEXT("魚雷"),
+			Shot.Target.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *ContactLabel(Shot.Target.Get())) : TEXT("")));
+		UE_LOG(LogTemp, Log, TEXT("SubFire: queued %s (%d waiting)"), Shot.Target.IsValid() ? *ContactLabel(Shot.Target.Get()) : TEXT("-"), TubeQueue.Num());
+		return;
+	}
+	StartTubeDrill(Shot);
+}
+
+void ASubmarinePawn::StartTubeDrill(const FTubeShot& Shot)
+{
+	const ESubWeapon Kind = Shot.Kind;
+	const FVector* Aim = Shot.bAim ? &Shot.Aim : nullptr;
 	int32 Tube = INDEX_NONE;
 	for (int32 K = 0; K < 4; ++K)
 	{
@@ -2688,6 +2790,7 @@ void ASubmarinePawn::FireFromTube(ESubWeapon Kind, const FVector* Aim)
 	// Shortened to about 4 s for the game; each step has its sound (p20_sub_sounds.py).
 	PendingTube = Tube;
 	PendingKind = Kind;
+	PendingTarget = Shot.Target;
 	bPendingAim = Aim != nullptr;
 	PendingAim = Aim ? *Aim : FVector::ZeroVector;
 	PendingStage = 0;
@@ -2762,7 +2865,7 @@ void ASubmarinePawn::LaunchFromTube(int32 Tube, ESubWeapon Kind)
 	if (ASubWeaponActor* W = GetWorld()->SpawnActor<ASubWeaponActor>(ASubWeaponActor::StaticClass(), At, Fwd.Rotation(), SP))
 	{
 		// at a point: the torpedo leaves the tube ahead and turns after its straight run; the mine heads there at once
-		W->Launch(Kind, Kind == ESubWeapon::Torpedo && !bAimed ? Selected.Get() : nullptr,
+		W->Launch(Kind, Kind == ESubWeapon::Torpedo && !bAimed ? PendingTarget.Get() : nullptr,
 			bAimed && Kind == ESubWeapon::Mine ? FVector(PendingAim - At) : Fwd);
 		if (bAimed)
 		{
@@ -2773,7 +2876,7 @@ void ASubmarinePawn::LaunchFromTube(int32 Tube, ESubWeapon Kind)
 			LastWeapon = W;
 			if (bDoorShot || bWeaponCam || WatchMeters() > 0.f)
 			{
-				StartFollow(W, bAimed ? nullptr : Selected.Get());   // ride along (under the sea when it starts there)
+				StartFollow(W, bAimed ? nullptr : PendingTarget.Get());   // ride along (under the sea when it starts there)
 			}
 		}
 	}
@@ -2789,7 +2892,7 @@ void ASubmarinePawn::LaunchFromTube(int32 Tube, ESubWeapon Kind)
 		return;
 	}
 	CrewSay(TEXT("水雷員"), Kind == ESubWeapon::Torpedo
-		? FString::Printf(TEXT("%d 番管 魚雷発射%s"), Tube + 1, Selected.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *ContactLabel(Selected.Get())) : TEXT("（直進）"))
+		? FString::Printf(TEXT("%d 番管 魚雷発射%s"), Tube + 1, PendingTarget.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *ContactLabel(PendingTarget.Get())) : TEXT("（直進）"))
 		: FString::Printf(TEXT("%d 番管 機雷敷設（20 秒後に作動）"), Tube + 1));
 }
 
@@ -2923,6 +3026,76 @@ void ASubmarinePawn::UpdateGuideLine()
 		C->SetWorldLocationAndRotation(Mid, Rot);
 		C->SetWorldScale3D(FVector(Wd / 100.f, Wd / 100.f, Len * (A1 - A0) / 100.f));
 		C->SetVisibility(true);
+	}
+}
+
+void ASubmarinePawn::UpdateCourseLine()
+{
+	constexpr int32 NumSegs = 16;
+	float CDeg = 0.f, CKm = -1.f;
+	FString CName;
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	const bool bShow = bGuide && SetCourseNow(CDeg, CKm, CName) && PC && PC->PlayerCameraManager && !bFollowing;
+	if (!bShow)
+	{
+		for (UStaticMeshComponent* C : CourseSegs) { if (C) { C->SetVisibility(false); } }
+		if (Hud) { Hud->SetCourseMarker(false, FVector2D::ZeroVector, FString()); }
+		return;
+	}
+	if (CourseSegs.Num() == 0)
+	{
+		UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+		UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CruiseShip/FX/M_GuideLine.M_GuideLine"));
+		if (!Cyl || !Mat)
+		{
+			return;
+		}
+		CourseMID = UMaterialInstanceDynamic::Create(Mat, this);
+		CourseMID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.35f, 1.f, 0.35f, 0.6f));
+		for (int32 K = 0; K < NumSegs; ++K)
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetStaticMesh(Cyl);
+			C->SetMaterial(0, CourseMID);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetUsingAbsoluteLocation(true);
+			C->SetUsingAbsoluteRotation(true);
+			C->SetUsingAbsoluteScale(true);
+			C->SetupAttachment(Hull);
+			C->RegisterComponent();
+			C->SetVisibility(false);
+			CourseSegs.Add(C);
+		}
+	}
+	// the predicted track: from the bow along the set course, up to 3 km (or to the point set, if nearer)
+	const float LenCm = FMath::Clamp(CKm < 0.f ? 3000.f * 100.f : CKm * 100000.f, 20000.f, 300000.f);
+	const FVector Dir = FRotator(0.f, CDeg, 0.f).Vector();
+	FVector From = Hull->GetComponentTransform().TransformPosition(FVector(5200.f, 0.f, 0.f));
+	From.Z = SubWeapons::WaterZAt(this, From) + 40.f;
+	FVector To = From + Dir * LenCm;
+	To.Z = SubWeapons::WaterZAt(this, To) + 40.f;
+	const FVector CamP = PC->PlayerCameraManager->GetCameraLocation();
+	const FRotator Rot = FRotationMatrix::MakeFromZ((To - From).GetSafeNormal()).Rotator();
+	const float Len = FVector::Dist(From, To);
+	for (int32 K = 0; K < NumSegs; ++K)
+	{
+		const float A0 = float(K) / NumSegs, A1 = (K + 0.5f) / NumSegs;
+		const FVector Mid = From + (To - From) * (0.5f * (A0 + A1));
+		const float Wd = FMath::Max(25.f, FVector::Dist(CamP, Mid) * 0.0018f);
+		UStaticMeshComponent* C = CourseSegs[K];
+		C->SetWorldLocationAndRotation(Mid, Rot);
+		C->SetWorldScale3D(FVector(Wd / 100.f, Wd / 100.f, Len * (A1 - A0) / 100.f));
+		C->SetVisibility(true);
+	}
+	if (Hud)
+	{
+		FVector2D Pos;
+		// the mark ~700 m out on the line (the line's end lies on the horizon, under the voyage's top line)
+		const FVector At = From + Dir * FMath::Min(Len, 70000.f) + FVector(0.f, 0.f, 600.f);
+		const FString Dist = CKm < 0.f ? FString() : FString::Printf(TEXT("\n%s まで %s"), *CName, *(CKm < 10.f ? FString::Printf(TEXT("%.1f km"), CKm) : FString::Printf(TEXT("%.0f km"), CKm)));
+		const bool bOn = UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(PC, At, Pos, false);
+		Hud->SetCourseMarker(bOn, Pos, FString::Printf(TEXT("設定針路 %03.0f°%s\n▼"), CDeg, *Dist));
 	}
 }
 

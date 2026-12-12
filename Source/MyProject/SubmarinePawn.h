@@ -40,6 +40,10 @@ public:
 	void SetCrewLog(const FString& Text);
 	/** Top-right: who commands (AI captain or player XO) and current task. */
 	void SetModeLine(const FString& Text, bool bCaptain);
+	/** v0.31: the set course line in the helm card (hidden when empty) */
+	void SetCourseLine(const FString& Text, bool bKept);
+	/** v0.31: screen-space marker where the set course leads on the sea */
+	void SetCourseMarker(bool bShow, const FVector2D& Pos, const FString& Label);
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -52,6 +56,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<class UProgressBar> HullBar;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> NavText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> DepthText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> CourseText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> CourseMarkText;
+	UPROPERTY(Transient) TObjectPtr<class UCanvasPanelSlot> CourseMarkSlot;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> TubeText;
 
 	UPROPERTY(Transient) TObjectPtr<class UBorder> SonarAccent;
@@ -147,6 +154,11 @@ public:
 	float HeldHeadingDeg() const { return HoldHeadingDeg; }
 	/** for the AI's relative orders: the heading now (0..360), the ordered depth, and the bearing of contact S<No> (-1 if none) */
 	float CrewHeadingNow() const { return FMath::Fmod(HeadingDeg + 360.f, 360.f); }
+	/** v0.31: the set course (設定針路) now: the world map's destination (the route or a point at sea), else the heading the
+	 *  captain made the set course by voice. OutKm < 0 = no distance (a heading only). OutName: the port, 「設定地点」, or empty. */
+	bool SetCourseNow(float& OutDeg, float& OutKm, FString& OutName) const;
+	/** whether the helmsman keeps the set course (on with a new destination or 「設定針路をとれ」, off with the A / D keys) */
+	bool IsKeepingSetCourse() const { return bKeepSetCourse; }
 	float CrewOrderedDepth() const { return DepthOrderM; }
 	float CrewContactBearing(int32 No) const;
 
@@ -300,6 +312,18 @@ private:
 	FString WarpPause;          // why it is paused (empty = running)
 	/** Aim: fire at that point (an order by bearing and range) instead of the selected target. */
 	void FireFromTube(ESubWeapon Kind, const FVector* Aim = nullptr);
+	/** v0.31: shots waiting for the tube drill (「S3 と S5 に魚雷」): each keeps the target chosen when it was ordered */
+	struct FTubeShot
+	{
+		ESubWeapon Kind = ESubWeapon::Torpedo;
+		bool bAim = false;
+		FVector Aim = FVector::ZeroVector;
+		TWeakObjectPtr<AActor> Target;
+	};
+	TArray<FTubeShot> TubeQueue;
+	/** loaded tubes not yet spoken for by the drill in progress or the queue */
+	int32 TubesUnclaimed() const;
+	void StartTubeDrill(const FTubeShot& Shot);
 	/** Vertical launch: at the selected target, or at Aim when given. */
 	void FireMissile(const FVector* Aim);
 	/** The point BearingDeg (true) and Km from the boat, on the sea surface. */
@@ -489,7 +513,21 @@ private:
 	float HoldHeadingDeg = 0.f;
 	int32 HoldTurn = 0;
 	bool bHoldReported = true;
-	void SteerToHeld();
+	void SteerToHeld(float Dt);
+	// v0.31: the set course (設定針路) and the helmsman's turn on the rudder for a voice order
+	bool bKeepSetCourse = false;
+	float ManualCourseDeg = -1.f;
+	bool bHelmTurn = false;          // turning on the rudder taken (the readback named it), until steady
+	float HelmTurnRudderDeg = 0.f;
+	bool bCourseLeft = false;        // a task took the boat off the set course: 「…にもどします」 when it ends
+	FString CourseKey;               // what the set course leads to: a new one makes the helmsman take it
+	float CourseCheckT = 0.f;
+	/** Order a turn to WantDeg on the rudder (the readback: 「面舵 15 度、針路 123 にもどします」). Turn: +1 right, -1 left, 0 shorter. */
+	FString BeginHelmTurn(float WantDeg, int32 Turn, const TCHAR* Verb);
+	void UpdateSetCourse(float Dt);
+	void UpdateCourseLine();
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> CourseSegs;
+	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> CourseMID;
 
 	// Phase 21b: numbered sonar contacts and the crew's own reports (SubmarineCrew.cpp)
 	struct FCrewContact

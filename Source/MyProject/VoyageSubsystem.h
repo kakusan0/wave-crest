@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -155,6 +155,21 @@ public:
 	bool PlanFromSea(const TArray<int32>& Dest, TArray<int32>& OutPorts, TArray<FVoyageRoute>& OutLegs, double& OutTotalKm) const;
 	/** Make PlanFromSea's voyage the current one (stays at sea). */
 	bool SetItineraryFromSea(const TArray<int32>& Dest);
+
+	// ---- v0.31: the set course (設定針路)
+	/** A point at sea set on the submarine's map while sailing free: the set course runs straight (great circle) to it. */
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bHasSeaMark = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double MarkLon = 0.0;
+	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double MarkLat = 0.0;
+	/** Only while sailing free (false otherwise). */
+	bool SetSeaMark(double InLon, double InLat);
+	void ClearSeaMark() { bHasSeaMark = false; }
+	/** The course to steer for the destination set on the world map, from where the vessel is now: along a route the
+	 *  bearing of the point CrewMath::CourseLookAheadKm ahead on it (OutKm = the rest of the leg), sailing free to a
+	 *  point at sea the great-circle bearing and distance to it. Aim = the point steered for. False with neither. */
+	bool CourseToSteer(double& OutDeg, double& OutKm, double& OutAimLon, double& OutAimLat) const;
+	/** What the set course leads to, for the displays: the port's name or 「設定地点」 (empty with no set course). */
+	FString CourseTargetName() const;
 
 	// ---- read-only sea-lane graph API (Phase 17: used by UVoyageTrafficSubsystem)
 	UFUNCTION(BlueprintCallable, Category = "Voyage") int32 GetSeaNodeCount() const { return Nodes.Num(); }

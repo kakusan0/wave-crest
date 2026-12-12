@@ -410,6 +410,99 @@ int main()
 		CHECK(TacticalDepthGuard(-5.f, 50.f, false) == 0.f);
 	}
 
+	// v0.31: the set course (設定針路) by voice, and the helmsman's turn to it on the rudder
+	{
+		bool W = false;
+		N = ParseQuick(L"設定針路に戻せ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value < 0.f && W);   // not 「舵戻せ」 (midships)
+		N = ParseQuick(L"設定針路をとれ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value < 0.f && W);
+		N = ParseQuick(L"設定進路に戻してくれ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value < 0.f && W);
+		N = ParseQuick(L"航路に戻れ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value < 0.f && W);
+		N = ParseQuick(L"針路 090 に設定", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value == 90.f && W);
+		N = ParseQuick(L"針路をまるきゅうまるに設定しろ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value == 90.f && W);
+		N = ParseQuick(L"設定針路 270", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Course && C[0].Value == 270.f && W);
+		N = ParseQuick(L"設定針路に戻せ、前進全速", C, 8, &W);
+		CHECK(N == 2 && Find(C, N, ECmd::Course) && Find(C, N, ECmd::Engine) && Find(C, N, ECmd::Engine)->Value == 3.f && !Find(C, N, ECmd::Rudder));
+		N = ParseQuick(L"舵戻せ", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Rudder && C[0].Value == 0.f);   // midships is still midships
+		N = ParseQuick(L"針路 090", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Heading && C[0].Value == 90.f);
+		FCmd V; V.Type = ECmd::Course; V.Value = 450.f;
+		CHECK(Validate(V, FBoatState()) == EVerdict::Ok && V.Value == 90.f);
+
+		// the rudder taken for the turn, by how far there is to turn
+		CHECK(CourseTurnRudderDeg(5.f) == 10.f && CourseTurnRudderDeg(-30.f) == -15.f && CourseTurnRudderDeg(80.f) == 20.f
+			&& CourseTurnRudderDeg(-150.f) == -30.f);
+		CHECK(CourseAimAlongKm(10.f, 100.f) == 16.f && CourseAimAlongKm(97.f, 100.f) == 100.f);
+		CHECK(HelmKeepsSetCourse(true, true, ETask::None) && !HelmKeepsSetCourse(true, true, ETask::Evade)
+			&& !HelmKeepsSetCourse(false, true, ETask::None) && !HelmKeepsSetCourse(true, false, ETask::None));
+
+		// the turn on the rudder: never more rudder than taken, the order moved as the A / D keys move it, no overshoot
+		using namespace SubmarineMath;
+		for (const float Want : { 30.f, 120.f, 300.f })
+		{
+			const float Speed = 12.f * KnToMs;
+			float Hdg = 0.f, Rudder = 0.f, Ordered = 0.f, MaxRudder = 0.f, MaxPast = 0.f;
+			const float Taken = CourseTurnRudderDeg(HeadingErrorDeg(Hdg, Want, 0));
+			bool bDone = false;
+			float DoneAt = -1.f;
+			for (int I = 0; I < 20 * 600; ++I)
+			{
+				const float Dt = 0.05f;
+				const float Yaw = YawRateDegS(Speed, Rudder);
+				const float Err = HeadingErrorDeg(Hdg, Want, 0);
+				if (!bDone && CourseTurnDone(Err, Yaw)) { bDone = true; DoneAt = I * Dt; }
+				Ordered = StepRudder(Ordered, CourseTurnHelmDeg(Err, Yaw, Taken), Dt, HelmOrderRateDegS);
+				Rudder = StepRudder(Rudder, Ordered, Dt);
+				MaxRudder = std::fabs(Rudder) > MaxRudder ? std::fabs(Rudder) : MaxRudder;
+				Hdg = std::fmod(Hdg + YawRateDegS(Speed, Rudder) * Dt + 360.f, 360.f);
+				const float E = HeadingErrorDeg(Hdg, Want, 0);
+				if (E * Taken < 0.f) { MaxPast = std::fabs(E) > MaxPast ? std::fabs(E) : MaxPast; }
+			}
+			std::printf("course turn to %.0f: rudder %.0f (max %.1f), steady after %.0f s, overshoot %.2f deg\n", Want, Taken, MaxRudder, DoneAt, MaxPast);
+			CHECK(bDone && MaxRudder <= std::fabs(Taken) + 0.01f && MaxPast < 1.5f);
+			CHECK(std::fabs(HeadingErrorDeg(Hdg, Want, 0)) < 0.5f);
+		}
+	}
+
+	// v0.31: several targets in one fire order
+	{
+		FCmd C[8];
+		bool W = false;
+		int N = ParseQuick(L"S3 と S5 に魚雷発射", C, 8, &W);
+		CHECK(N == 4 && W && C[0].Type == ECmd::Target && C[0].Index == 2 && C[1].Type == ECmd::Fire && C[1].Value == 0.f
+			&& C[2].Type == ECmd::Target && C[2].Index == 4 && C[3].Type == ECmd::Fire);
+		N = ParseQuick(L"S1、S2、S4 に魚雷 1 本ずつ発射", C, 8, &W);
+		CHECK(N == 6 && W && C[0].Index == 0 && C[2].Index == 1 && C[4].Index == 3 && C[5].Type == ECmd::Fire);
+		N = ParseQuick(L"S3 と S5 にそれぞれ 2 本ずつ魚雷を撃て", C, 8, &W);
+		CHECK(N == 4 && W && C[1].Type == ECmd::Fire && C[1].Value == 2.f && C[3].Value == 2.f);
+		N = ParseQuick(L"S4 に魚雷 2 本発射", C, 8, &W);
+		CHECK(N == 2 && W && C[0].Index == 3 && C[1].Type == ECmd::Fire && C[1].Value == 2.f);
+		N = ParseQuick(L"S2 と S6 にミサイル発射、前進全速", C, 8, &W);
+		CHECK(N == 5 && W && C[1].Weapon == EWeapon::Missile && C[3].Weapon == EWeapon::Missile && C[2].Index == 5 && C[4].Type == ECmd::Engine);
+		N = ParseQuick(L"S2 に魚雷 2 本", C, 8, &W);
+		CHECK(N == 2 && W && C[0].Index == 1 && C[1].Type == ECmd::Fire && C[1].Value == 2.f);
+		N = ParseQuick(L"S1 と S2 にミサイル 1 発ずつ", C, 8, &W);
+		CHECK(N == 4 && W && C[1].Type == ECmd::Fire && C[1].Weapon == EWeapon::Missile && C[2].Index == 1);
+		N = ParseQuick(L"S2 に魚雷", C, 8, &W);   // no count, no fire word: only the target (as before)
+		CHECK(N == 1 && C[0].Type == ECmd::Target);
+		// unchanged: one target, the selected one, a point
+		N = ParseQuick(L"S3 に魚雷発射", C, 8, &W);
+		CHECK(N == 2 && W && C[0].Index == 2 && C[1].Type == ECmd::Fire && C[1].Value == 0.f);
+		N = ParseQuick(L"魚雷発射", C, 8, &W);
+		CHECK(N == 1 && W && C[0].Type == ECmd::Fire);
+		N = ParseQuick(L"方位 090、距離 5 キロに魚雷発射", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Fire && C[0].AimKm == 5.f);
+		N = ParseQuick(L"S3 を目標に", C, 8, &W);
+		CHECK(N == 1 && C[0].Type == ECmd::Target && C[0].Index == 2);
+	}
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

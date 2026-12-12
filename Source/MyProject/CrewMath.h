@@ -17,7 +17,9 @@ namespace CrewMath
 {
 	/** Intent: the captain's standing orders for the AI captain (Text). Approve: bOn = the captain approves the XO's
 	 *  proposal (「よし、やれ」), false = rejects it (「却下」). */
-	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage, Mode, Intent, Approve };
+	/** v0.31 Course: the set course (設定針路). Value < 0 = take / return to the set course (the world map's destination),
+	 *  Value 0..360 = make that heading the set course (「針路 090 に設定」). */
+	enum class ECmd : uint8_t { None, Engine, Rudder, Heading, Depth, EmergencyBlow, Sonar, Target, Fire, Decoy, Report, Cancel, Task, Voyage, Mode, Intent, Approve, Course };
 	enum class EWeapon : uint8_t { Torpedo, Missile, Mine };
 	/** 21f: work handed to the crew (Phase21_SubAICrew.md 8). patrol: a box of 4 km legs; follow: keep 3 km astern of a
 	 *  contact at 100 m; evade: away from a contact, fast and deep; go_to_port: the voyage's course to its next port;
@@ -98,6 +100,14 @@ namespace CrewMath
 				C.Value = std::fmod(C.Value, 360.f);
 			}
 			C.Turn = C.Turn > 0 ? 1 : (C.Turn < 0 ? -1 : 0);
+			return EVerdict::Ok;
+		case ECmd::Course:
+			// whether there is a set course to return to is up to the voyage (ASubmarinePawn::SetCourseNow)
+			if (C.Value >= 0.f)
+			{
+				C.Value = std::fmod(C.Value, 360.f);
+			}
+			C.Turn = 0;
 			return EVerdict::Ok;
 		case ECmd::Depth:
 			if (C.Value < 0.f)
@@ -212,6 +222,56 @@ namespace CrewMath
 		const float R = Kp * ErrDeg - Kd * YawRateDegS;
 		const float M = SubmarineMath::MaxRudderDeg;
 		return R > M ? M : (R < -M ? -M : R);
+	}
+
+	// ------------------------------------------------------------------------------------------ v0.31: the set course
+
+	/** The set course (設定針路): the course to where the world map (or the captain's voice) sends the boat. Along a
+	 *  route the helmsman steers for the point this far ahead on it, so a boat pushed off the route comes back onto it. */
+	constexpr float CourseLookAheadKm = 6.f;
+	/** a point at sea set on the submarine's map is reached this close */
+	constexpr float MarkReachedKm = 0.5f;
+	/** the set course swings this much (a bend in the route): the helmsman turns to it with a readback */
+	constexpr float CourseBendDeg = 10.f;
+	/** the helmsman moves the ordered rudder as the A / D keys do (degrees per second) */
+	constexpr float HelmOrderRateDegS = 20.f;
+
+	/** how far along the route to steer for: CourseLookAheadKm past the progress, never past the end */
+	inline float CourseAimAlongKm(float AlongKm, float TotalKm)
+	{
+		const float A = AlongKm + CourseLookAheadKm;
+		return A > TotalKm ? TotalKm : (A < 0.f ? 0.f : A);
+	}
+
+	/** The rudder the helmsman takes for a turn to a new course given by voice: 10 degrees for a few degrees, 15 up to 45,
+	 *  20 up to 90, 30 beyond. + = starboard (面舵). */
+	inline float CourseTurnRudderDeg(float ErrDeg)
+	{
+		const float A = std::fabs(ErrDeg);
+		const float R = A <= 10.f ? 10.f : (A <= 45.f ? 15.f : (A <= 90.f ? 20.f : SubmarineMath::MaxRudderDeg));
+		return ErrDeg < 0.f ? -R : R;
+	}
+
+	/** The rudder during that turn: the rudder taken, eased off as the bow comes onto the course (the helm's own easing,
+	 *  never more than the rudder taken), so the boat steadies on the course without overshooting. */
+	inline float CourseTurnHelmDeg(float ErrDeg, float YawRateDegS, float TakenRudderDeg)
+	{
+		const float M = std::fabs(TakenRudderDeg) < 1.f ? SubmarineMath::MaxRudderDeg : std::fabs(TakenRudderDeg);
+		const float R = HelmRudderDeg(ErrDeg, YawRateDegS);
+		return R > M ? M : (R < -M ? -M : R);
+	}
+
+	/** The turn is over (the helmsman says 「よーそろ」): on the course and hardly turning. */
+	inline bool CourseTurnDone(float ErrDeg, float YawRateDegS)
+	{
+		return std::fabs(ErrDeg) < 1.f && std::fabs(YawRateDegS) < 0.15f;
+	}
+
+	/** Whether the helmsman steers by the set course himself: he was told to keep it, there is one, and no task of the
+	 *  crew's steers instead (go_to_port steers by the set course itself; follow / evade / patrol steer their own). */
+	inline bool HelmKeepsSetCourse(bool bKeepOrdered, bool bHasCourse, ETask Task)
+	{
+		return bKeepOrdered && bHasCourse && Task == ETask::None;
 	}
 
 	// ------------------------------------------------------------------------------------------ 21f: tasks
@@ -596,6 +656,8 @@ namespace CrewMath
 		// a point to fire at: 「方位 090、距離 5 km」「北東 3 キロ」
 		float RangeKm = -1.f, CompassDeg = -1.f;
 		int BearingAt = -1;
+		int ShotCount = 1;   // 「2 本ずつ」
+		bool bCountSaid = false, bWeaponSaid = false;
 		auto Add = [&](const FCmd& C) { if (N < 16) { Found[N++] = C; } };
 		// a number with a unit of distance after it (km by default when bUnitOptional): returns characters used
 		auto ReadRange = [&](size_t I0, bool bUnitOptional, float& OutKm) -> size_t
@@ -630,7 +692,7 @@ namespace CrewMath
 		struct FWord { const wchar_t* W; int Kind; float V; };
 		// longest first where words share a beginning
 		enum { kRudderR, kRudderL, kMid, kSteady, kHeading, kDepth, kDepthTo, kBlow, kEngine, kActive, kPassive, kNext, kContact,
-			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask, kMode, kApprove };
+			kWeapon, kFireWord, kDecoy, kReport, kCancel, kBearing, kRange, kCompass, kTask, kMode, kApprove, kCourse, kSetWord, kCount };
 		static const FWord Words[] = {
 			{ L"緊急浮上", kBlow, 0.f }, { L"メインタンクブロー", kBlow, 0.f },
 			{ L"潜望鏡深度", kDepthTo, SubmarineMath::PeriscopeDepthM }, { L"潜望鏡", kDepthTo, SubmarineMath::PeriscopeDepthM },
@@ -641,6 +703,10 @@ namespace CrewMath
 			{ L"舵中央", kMid, 0.f }, { L"舵戻せ", kMid, 0.f }, { L"もどせ", kMid, 0.f }, { L"戻せ", kMid, 0.f },
 			{ L"ヨーソロー", kSteady, 0.f }, { L"ヨーソロ", kSteady, 0.f }, { L"ようそろ", kSteady, 0.f }, { L"宜候", kSteady, 0.f },
 			{ L"針路", kHeading, 0.f }, { L"しんろ", kHeading, 0.f }, { L"方位", kBearing, 0.f },
+			// v0.31: the set course of the world map (設定針路に戻せ・設定針路をとれ・設定針路 090), and 「針路 090 に設定」
+			{ L"設定針路", kCourse, 0.f }, { L"設定進路", kCourse, 0.f }, { L"せっていしんろ", kCourse, 0.f }, { L"予定針路", kCourse, 0.f },
+			{ L"予定進路", kCourse, 0.f }, { L"計画針路", kCourse, 0.f }, { L"航路に戻", kCourse, 0.f }, { L"航路へ戻", kCourse, 0.f },
+			{ L"設定", kSetWord, 0.f }, { L"せってい", kSetWord, 0.f },
 			{ L"距離", kRange, 0.f }, { L"きょり", kRange, 0.f },
 			{ L"北東", kCompass, 45.f }, { L"南東", kCompass, 135.f }, { L"南西", kCompass, 225.f }, { L"北西", kCompass, 315.f },
 			{ L"北", kCompass, 0.f }, { L"東", kCompass, 90.f }, { L"南", kCompass, 180.f }, { L"西", kCompass, 270.f },
@@ -654,6 +720,9 @@ namespace CrewMath
 			{ L"魚雷", kWeapon, float(int(EWeapon::Torpedo)) }, { L"ミサイル", kWeapon, float(int(EWeapon::Missile)) }, { L"機雷", kWeapon, float(int(EWeapon::Mine)) },
 			{ L"発射", kFireWord, 0.f }, { L"撃て", kFireWord, 0.f }, { L"うて", kFireWord, 0.f }, { L"敷設", kFireWord, 0.f },
 			{ L"デコイ", kDecoy, 0.f },
+			// v0.31: shots per target (「S3 と S5 に魚雷 1 本ずつ」「S4 に 2 本」「それぞれ 2 発」)
+			{ L"本ずつ", kCount, 1.f }, { L"発ずつ", kCount, 1.f }, { L"本", kCount, 1.f }, { L"発", kCount, 1.f },
+			{ L"それぞれ", kCount, 0.f }, { L"各", kCount, 0.f },
 			{ L"報告", kReport, 0.f }, { L"状況", kReport, 0.f }, { L"現状", kReport, 0.f },
 			{ L"哨戒", kTask, float(int(ETask::Patrol)) }, { L"しょうかい", kTask, float(int(ETask::Patrol)) },
 			{ L"追尾", kTask, float(int(ETask::Follow)) }, { L"追跡", kTask, float(int(ETask::Follow)) }, { L"ついび", kTask, float(int(ETask::Follow)) },
@@ -714,6 +783,37 @@ namespace CrewMath
 				break;
 			case kHeading:
 				if (const size_t U = ReadNumber(S, I, Num)) { I += U; C.Type = ECmd::Heading; C.Value = Num; Add(C); }
+				break;
+			case kCourse:
+			{
+				// 「設定針路 090」 sets it; otherwise take / return to it. The verb after it is part of the order, so
+				// 「戻せ」 is not read as 「舵戻せ」 (midships).
+				size_t K = I;
+				while (K < S.size() && (S[K] == L' ' || S[K] == L'、' || S[K] == L'を' || S[K] == L'に' || S[K] == L'へ' || S[K] == L'は')) { ++K; }
+				C.Type = ECmd::Course;
+				C.Value = -1.f;
+				if (const size_t U = ReadNumber(S, K, Num)) { C.Value = Num; I = K + U; }
+				else
+				{
+					static const wchar_t* Verbs[] = { L"戻せ", L"戻れ", L"戻し", L"戻る", L"もどせ", L"もどれ", L"もどし", L"もどる",
+						L"とれ", L"取れ", L"とる", L"取る", L"乗せろ", L"乗れ", L"のせろ", L"のれ", L"向け", L"むけ", L"復帰", L"せ", L"れ", L"し", L"る" };
+					size_t Best = 0;
+					for (const wchar_t* Vb : Verbs)
+					{
+						if (At(S, K, Vb) && std::wcslen(Vb) > Best) { Best = std::wcslen(Vb); }
+					}
+					if (Best > 0) { I = K + Best; }
+				}
+				Add(C);
+				break;
+			}
+			case kSetWord:
+				// 「針路 090 に設定」「針路を 090 に設定しろ」: the heading just read becomes the set course
+				if (N > 0 && Found[N - 1].Type == ECmd::Heading && Found[N - 1].Value >= 0.f)
+				{
+					Found[N - 1].Type = ECmd::Course;
+					Found[N - 1].Turn = 0;
+				}
 				break;
 			case kBearing:
 				// 方位 090: a heading, or with a range and a fire order the bearing of the point to fire at
@@ -786,6 +886,7 @@ namespace CrewMath
 			}
 			case kWeapon:
 				Weapon = EWeapon(int(Hit->V));
+				bWeaponSaid = true;
 				break;
 			case kFireWord:
 				if (bDecoyFired)
@@ -825,6 +926,28 @@ namespace CrewMath
 				C.bOn = Hit->V > 0.5f;
 				Add(C);
 				break;
+			case kCount:
+			{
+				// the number just before 本／発 (「2 本」「二発」): how many each target gets
+				if (Hit->V <= 0.f) { break; }
+				size_t K = Start;
+				while (K > 0 && S[K - 1] == L' ') { --K; }
+				int Shots = 0;
+				if (K > 0)
+				{
+					const wchar_t Ch = S[K - 1];
+					if (Ch >= L'1' && Ch <= L'9') { Shots = int(Ch - L'0'); }
+					else if (Ch == L'一') { Shots = 1; } else if (Ch == L'二') { Shots = 2; } else if (Ch == L'三') { Shots = 3; } else if (Ch == L'四') { Shots = 4; }
+					const bool bDigitBefore = K >= 2 && S[K - 2] >= L'0' && S[K - 2] <= L'9';   // 「12 本」: not ours
+					if (Shots > 0 && !bDigitBefore)
+					{
+						ShotCount = Shots < 4 ? Shots : 4;
+						bCountSaid = true;
+						Covered[K - 1] = L'1';
+					}
+				}
+				break;
+			}
 			}
 			for (size_t K = Start; K < I && K < S.size(); ++K)
 			{
@@ -842,6 +965,19 @@ namespace CrewMath
 			}
 		}
 
+		// 「S2 に魚雷 2 本」: a weapon and how many is an order to fire, even without 発射・撃て
+		if (bCountSaid && bWeaponSaid)
+		{
+			bool bFire = false;
+			for (int K = 0; K < N; ++K) { bFire |= Found[K].Type == ECmd::Fire; }
+			if (!bFire)
+			{
+				FCmd F;
+				F.Type = ECmd::Fire;
+				F.Weapon = Weapon;
+				Add(F);
+			}
+		}
 		// a fire order with a range: the weapon goes to that point. 方位 then gives the point's bearing, not a new heading.
 		bool bAimed = false;
 		if (RangeKm > 0.f)
@@ -900,7 +1036,7 @@ namespace CrewMath
 		{
 			const ECmd T = Merged[K].Type;
 			bool bLater = false;
-			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar
+			if (T == ECmd::Engine || T == ECmd::Depth || T == ECmd::Heading || T == ECmd::Rudder || T == ECmd::Sonar || T == ECmd::Course
 				|| T == ECmd::Report || T == ECmd::Cancel || T == ECmd::EmergencyBlow || T == ECmd::Task || T == ECmd::Mode || T == ECmd::Approve)   // 「状況報告」 is one report
 			{
 				for (int L = K + 1; L < M; ++L) { bLater |= Merged[L].Type == T; }
@@ -942,6 +1078,50 @@ namespace CrewMath
 					D.Value = 40.f;
 					Out[Count++] = D;
 				}
+			}
+		}
+		// v0.31: several targets for one fire order (「S3 と S5 に魚雷発射」): one target and one fire order each, in the
+		// order said. Value of a fire order is how many it sends (「2 本ずつ」), 0 = one.
+		{
+			FCmd Res[16];
+			int R = 0;
+			int TgtAt[4];
+			int NT = 0;
+			bool bExpand = false;
+			for (int K = 0; K < Count; ++K)
+			{
+				bExpand |= Out[K].Type == ECmd::Fire && Out[K].AimKm <= 0.f;
+			}
+			if (bExpand)
+			{
+				for (int K = 0; K < Count && R < 16; ++K)
+				{
+					const FCmd& C = Out[K];
+					if (C.Type == ECmd::Target && C.Index >= 0)
+					{
+						bool bSeen = false;
+						for (int L = 0; L < NT; ++L) { bSeen |= Out[TgtAt[L]].Index == C.Index; }
+						if (!bSeen && NT < 4) { TgtAt[NT++] = K; }
+						continue;
+					}
+					if (C.Type == ECmd::Fire && C.AimKm <= 0.f)
+					{
+						FCmd F = C;
+						F.Value = ShotCount > 1 ? float(ShotCount) : 0.f;
+						if (NT == 0) { Res[R++] = F; }
+						for (int L = 0; L < NT && R + 1 < 16; ++L)
+						{
+							Res[R++] = Out[TgtAt[L]];
+							Res[R++] = F;
+						}
+						NT = 0;
+						continue;
+					}
+					Res[R++] = C;
+				}
+				for (int L = 0; L < NT && R < 16; ++L) { Res[R++] = Out[TgtAt[L]]; }   // a target with no fire order: just selected
+				Count = 0;
+				for (int K = 0; K < R && Count < MaxOut; ++K) { Out[Count++] = Res[K]; }
 			}
 		}
 		if ((Count == 0 || (Count == 1 && Out[0].Type == ECmd::Task && Out[0].Task == ETask::GoToPort)) && MaxOut > 0)
@@ -1101,6 +1281,7 @@ namespace CrewMath
 				{ L"コオカイ", L"航海", false, true }, { L"ゼンポオ", L"前方", false, true }, { L"コオホオ", L"後方", false, true },
 				{ L"ソンショオ", L"損傷", false, true }, { L"シンスイ", L"浸水", false, true },
 				{ L"マカセル", L"任せる", false, true }, { L"シキ", L"指揮", false, true }, { L"シュドオ", L"手動", false, true },
+				{ L"セッテイ", L"設定", false, true }, { L"ヨテイ", L"予定", false, true }, { L"コオロ", L"航路", false, true },
 				// particles and the verbs of the orders: heard right, they stay (を追い is not 方位)
 				{ L"ヲ", L"を", false, true }, { L"オイ", L"追い", false, true }, { L"オエ", L"追え", false, true }, { L"ネラエ", L"狙え", false, true }, { L"ウテ", L"撃て", false, true },
 			};

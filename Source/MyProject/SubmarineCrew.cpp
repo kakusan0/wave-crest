@@ -316,7 +316,7 @@ CrewMath::FBoatState ASubmarinePawn::CrewState() const
 	{
 		bFree |= TubeReload[K] <= 0.f && DrainT[K] <= 0.f;
 	}
-	S.bTubeFree = bFree && PendingTube == INDEX_NONE;
+	S.bTubeFree = bFree && TubesUnclaimed() > 0;   // a drill in progress no longer blocks: the next shot waits (v0.31)
 	return S;
 }
 
@@ -334,13 +334,24 @@ FString ASubmarinePawn::StatusReport() const
 	{
 		R += FString::Printf(TEXT("、針路 %03.0f に保持中"), HoldHeadingDeg);
 	}
+	float CDeg = 0.f, CKm = -1.f;
+	FString CName;
+	if (SetCourseNow(CDeg, CKm, CName))
+	{
+		R += FString::Printf(TEXT("、設定針路 %03.0f%s"), CDeg, bKeepSetCourse ? TEXT("（保持中）") : TEXT(""));
+		if (CKm >= 0.f)
+		{
+			R += FString::Printf(TEXT("・%s まで %.0f km"), *CName, CKm);
+		}
+	}
 	return R;
 }
 
-void ASubmarinePawn::SteerToHeld()
+void ASubmarinePawn::SteerToHeld(float Dt)
 {
 	if (!bHeadingHold)
 	{
+		bHelmTurn = false;
 		return;
 	}
 	const float Err = CrewMath::HeadingErrorDeg(HeadingDeg, HoldHeadingDeg, HoldTurn);
@@ -348,12 +359,158 @@ void ASubmarinePawn::SteerToHeld()
 	{
 		HoldTurn = 0;   // the long way round is done: from here the shorter way
 	}
-	RudderOrderDeg = CrewMath::HelmRudderDeg(Err, SubmarineMath::YawRateDegS(SpeedMs, RudderDeg));
+	const float Yaw = SubmarineMath::YawRateDegS(SpeedMs, RudderDeg);
+	if (bHelmTurn)
+	{
+		// v0.31: a turn ordered by voice: the rudder named in the readback, moved as the A / D keys move it, eased off as
+		// the bow comes onto the course
+		RudderOrderDeg = SubmarineMath::StepRudder(RudderOrderDeg, CrewMath::CourseTurnHelmDeg(Err, Yaw, HelmTurnRudderDeg), Dt, CrewMath::HelmOrderRateDegS);
+		if (CrewMath::CourseTurnDone(Err, Yaw))
+		{
+			bHelmTurn = false;
+		}
+	}
+	else
+	{
+		RudderOrderDeg = CrewMath::HelmRudderDeg(Err, Yaw);
+	}
 	if (!bHoldReported && FMath::Abs(Err) < 1.f)
 	{
 		bHoldReported = true;
-		CrewSay(TEXT("操舵員"), FString::Printf(TEXT("針路 %03.0f ヨーソロー"), HoldHeadingDeg));
+		CrewSay(TEXT("操舵員"), FString::Printf(TEXT("針路 %03.0f、よーそろ"), HoldHeadingDeg));
+		UE_LOG(LogTemp, Log, TEXT("SubCourse: steady on %03.0f (rudder %.1f)"), HoldHeadingDeg, RudderDeg);
 	}
+}
+
+FString ASubmarinePawn::BeginHelmTurn(float WantDeg, int32 Turn, const TCHAR* Verb)
+{
+	const float Want = FMath::Fmod(WantDeg + 360.f, 360.f);
+	const float Err = CrewMath::HeadingErrorDeg(HeadingDeg, Want, Turn);
+	bHeadingHold = true;
+	HoldHeadingDeg = Want;
+	HoldTurn = Turn;
+	if (FMath::Abs(Err) < 1.f)
+	{
+		bHelmTurn = false;
+		bHoldReported = true;
+		return FString::Printf(TEXT("針路 %03.0f、よーそろ"), Want);
+	}
+	bHoldReported = false;
+	bHelmTurn = true;
+	HelmTurnRudderDeg = CrewMath::CourseTurnRudderDeg(Err);
+	UE_LOG(LogTemp, Log, TEXT("SubCourse: turn to %03.0f from %03.0f, rudder %+.0f"), Want, FMath::Fmod(HeadingDeg + 360.f, 360.f), HelmTurnRudderDeg);
+	FString Line = FString::Printf(TEXT("%s %.0f 度、針路 %03.0f %s"), HelmTurnRudderDeg > 0.f ? TEXT("面舵") : TEXT("取舵"),
+		FMath::Abs(HelmTurnRudderDeg), Want, Verb);
+	if (FMath::Abs(SpeedKn()) < 1.f)
+	{
+		Line += TEXT("（行き足がないので回れません）");
+	}
+	return Line;
+}
+
+bool ASubmarinePawn::SetCourseNow(float& OutDeg, float& OutKm, FString& OutName) const
+{
+	if (const UVoyageSubsystem* V = UVoyageSubsystem::Get(this))
+	{
+		double Deg = 0.0, Km = 0.0, ALon = 0.0, ALat = 0.0;
+		if (V->CourseToSteer(Deg, Km, ALon, ALat))
+		{
+			OutDeg = float(Deg);
+			OutKm = float(Km);
+			OutName = V->CourseTargetName();
+			return true;
+		}
+	}
+	if (ManualCourseDeg >= 0.f)
+	{
+		OutDeg = ManualCourseDeg;
+		OutKm = -1.f;
+		OutName.Reset();
+		return true;
+	}
+	return false;
+}
+
+void ASubmarinePawn::UpdateSetCourse(float Dt)
+{
+	using namespace CrewMath;
+	if ((CourseCheckT -= Dt) > 0.f)
+	{
+		return;
+	}
+	CourseCheckT = 0.5f;
+	if (GetWorld() && GetWorld()->GetTimeSeconds() - LastSkipSteerT < 1.f)
+	{
+		return;   // the time warp steers the boat along the route itself
+	}
+	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
+	// a point at sea is reached: the helmsman holds the heading and the mark goes
+	if (V && V->State == EVoyageState::AtSea && V->bFreeSail && V->bHasSeaMark)
+	{
+		const double Km = UVoyageSubsystem::GreatCircleKm(V->Lon, V->Lat, V->MarkLon, V->MarkLat);
+		if (Km < MarkReachedKm)
+		{
+			V->ClearSeaMark();
+			bKeepSetCourse = false;
+			if (CrewTask == ETask::GoToPort)
+			{
+				StopCrewTask(nullptr);
+			}
+			CrewSay(TEXT("副長"), FString::Printf(TEXT("設定地点に着きました。針路 %03.0f を保ちます"), FMath::Fmod(HeadingDeg + 360.f, 360.f)));
+			bHeadingHold = true;
+			HoldHeadingDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+			HoldTurn = 0;
+			bHoldReported = true;
+		}
+	}
+	// what the set course leads to: a new destination on the map is the helmsman's to keep (the A / D keys take it back)
+	FString Key;
+	if (V && V->State == EVoyageState::AtSea && !V->bFreeSail && V->Route.IsValid())
+	{
+		Key = FString::Printf(TEXT("R%d-%d-%d"), V->Route.FromPort, V->Route.ToPort, V->CurrentLeg);
+	}
+	else if (V && V->State == EVoyageState::AtSea && V->bFreeSail && V->bHasSeaMark)
+	{
+		Key = FString::Printf(TEXT("M%.4f,%.4f"), V->MarkLon, V->MarkLat);
+	}
+	float Deg = 0.f, Km = -1.f;
+	FString Name;
+	const bool bHas = SetCourseNow(Deg, Km, Name);
+	if (Key != CourseKey)
+	{
+		CourseKey = Key;
+		if (!Key.IsEmpty() && bHas)
+		{
+			ManualCourseDeg = -1.f;   // the map's destination replaces a heading set by voice
+			bKeepSetCourse = true;
+			bCourseLeft = false;
+			UE_LOG(LogTemp, Log, TEXT("SubCourse: new set course %03.0f to %s (%.1f km)"), Deg, *Name, Km);
+			if (CrewTask == ETask::None)
+			{
+				CrewSay(TEXT("操舵員"), FString::Printf(TEXT("設定針路 %03.0f、%s まで %s。%s"), Deg, *Name,
+					*(Km < 10.f ? FString::Printf(TEXT("%.1f km"), Km) : FString::Printf(TEXT("%.0f km"), Km)), *BeginHelmTurn(Deg, 0, TEXT("に向けます"))));
+			}
+			return;
+		}
+	}
+	if (!bHas)
+	{
+		bKeepSetCourse = false;
+		return;
+	}
+	if (!HelmKeepsSetCourse(bKeepSetCourse, bHas, CrewTask) || bEmergencyBlow)
+	{
+		return;   // a task steers its own way (go_to_port steers by the set course itself)
+	}
+	if (!bHeadingHold || FMath::Abs(HeadingErrorDeg(HoldHeadingDeg, Deg, 0)) > CourseBendDeg)
+	{
+		// back from a task, or a bend in the route: a turn with a readback
+		const TCHAR* Verb = bCourseLeft ? TEXT("にもどします") : TEXT("に変針します");
+		bCourseLeft = false;
+		CrewSay(TEXT("操舵員"), (Name.IsEmpty() ? FString(TEXT("設定針路。")) : FString::Printf(TEXT("設定針路（%s）。"), *Name)) + BeginHelmTurn(Deg, 0, Verb));
+		return;
+	}
+	HoldHeadingDeg = Deg;   // the set course creeps as the boat goes along: the helm follows it quietly
 }
 
 FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
@@ -435,12 +592,12 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 	if (bAICaptainIssuing)
 	{
 		// the AI captain's own helm order replaces its task; depth and speed leave the task running
-		if (C.Type == ECmd::Rudder || C.Type == ECmd::Heading)
+		if (C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Course)
 		{
 			StopCrewTask(nullptr);
 		}
 	}
-	else if (C.Type == ECmd::Engine || C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Depth
+	else if (C.Type == ECmd::Engine || C.Type == ECmd::Rudder || C.Type == ECmd::Heading || C.Type == ECmd::Course || C.Type == ECmd::Depth
 		|| C.Type == ECmd::EmergencyBlow || C.Type == ECmd::Cancel)
 	{
 		PlayerTakesOver();
@@ -459,6 +616,8 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 	case ECmd::Rudder:
 		Who = TEXT("操舵員");
 		bHeadingHold = false;
+		bHelmTurn = false;
+		bKeepSetCourse = false;
 		RudderOrderDeg = C.Value;
 		Line = FMath::IsNearlyZero(C.Value) ? FString(TEXT("舵中央"))
 			: FString::Printf(TEXT("%s %.0f 度"), C.Value > 0.f ? TEXT("面舵") : TEXT("取舵"), FMath::Abs(C.Value));
@@ -466,18 +625,49 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 	case ECmd::Heading:
 	{
 		Who = TEXT("操舵員");
+		bKeepSetCourse = false;   // a heading of the captain's own: the set course waits for 「設定針路に戻せ」
 		const bool bSteady = C.Value < 0.f;
-		const float Want = bSteady ? FMath::Fmod(HeadingDeg + 360.f, 360.f) : C.Value;
-		bHeadingHold = true;
-		HoldHeadingDeg = Want;
-		HoldTurn = C.Turn;
-		bHoldReported = bSteady;
-		const TCHAR* Turn = C.Turn > 0 ? TEXT("面舵、") : (C.Turn < 0 ? TEXT("取舵、") : TEXT(""));
-		Line = bSteady ? FString::Printf(TEXT("ヨーソロー、針路 %03.0f"), Want) : FString::Printf(TEXT("%s針路 %03.0f 度"), Turn, Want);
-		if (!bSteady && FMath::Abs(SpeedKn()) < 1.f)
+		if (bSteady)
 		{
-			Line += TEXT("（行き足がないので回れません）");
+			const float Want = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+			bHeadingHold = true;
+			bHelmTurn = false;
+			HoldHeadingDeg = Want;
+			HoldTurn = 0;
+			bHoldReported = true;
+			Line = FString::Printf(TEXT("ヨーソロー、針路 %03.0f"), Want);
+			break;
 		}
+		// v0.31: not a new heading at once - the rudder is put over and the boat turns to it
+		Line = BeginHelmTurn(C.Value, C.Turn, TEXT("にとります"));
+		break;
+	}
+	case ECmd::Course:
+	{
+		Who = TEXT("操舵員");
+		if (C.Value >= 0.f)
+		{
+			ManualCourseDeg = C.Value;
+		}
+		float Deg = 0.f, Km = -1.f;
+		FString Name;
+		if (!SetCourseNow(Deg, Km, Name))
+		{
+			Who = TEXT("副長");
+			Line = TEXT("設定針路がありません。O の世界地図で行き先を決めるか、「針路 090 に設定」と命じてください");
+			break;
+		}
+		if (C.Value >= 0.f && !FMath::IsNearlyEqual(Deg, C.Value, 0.5f))
+		{
+			ManualCourseDeg = -1.f;
+			Who = TEXT("副長");
+			Line = FString::Printf(TEXT("設定針路は世界地図の行き先（%s・%03.0f）で決まっています。針路だけなら「針路 %03.0f」と命じてください"), *Name, Deg, C.Value);
+			break;
+		}
+		bKeepSetCourse = true;
+		bCourseLeft = false;
+		const FString Where = Km >= 0.f ? FString::Printf(TEXT("（%s まで %.0f km）"), *Name, Km) : FString();
+		Line = BeginHelmTurn(Deg, 0, C.Value >= 0.f ? TEXT("に向けます") : TEXT("にもどします")) + Where;
 		break;
 	}
 	case ECmd::Depth:
@@ -529,15 +719,26 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 			}
 			break;
 		}
-		SayFirst(TEXT("水雷員"), FString::Printf(TEXT("%s 発射はじめ"), CrewWeaponWord(C.Weapon)));
-		if (C.Weapon == EWeapon::Missile)
+	{
+		// C.Value: how many at this target (「2 本ずつ」), 0 = one
+		const int32 Shots = FMath::Clamp(FMath::RoundToInt(C.Value), 1, 4);
+		SayFirst(TEXT("水雷員"), Shots > 1
+			? FString::Printf(TEXT("%s %d 発、発射はじめ%s"), CrewWeaponWord(C.Weapon), Shots,
+				Selected.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *ContactLabel(Selected.Get())) : TEXT(""))
+			: FString::Printf(TEXT("%s 発射はじめ%s"), CrewWeaponWord(C.Weapon),
+				Selected.IsValid() ? *FString::Printf(TEXT("（目標：%s）"), *ContactLabel(Selected.Get())) : TEXT("")));
+		for (int32 Shot = 0; Shot < Shots; ++Shot)
 		{
-			OnMissile(None);
+			if (C.Weapon == EWeapon::Missile)
+			{
+				OnMissile(None);
+			}
+			else
+			{
+				FireFromTube(C.Weapon == EWeapon::Mine ? ESubWeapon::Mine : ESubWeapon::Torpedo);
+			}
 		}
-		else
-		{
-			FireFromTube(C.Weapon == EWeapon::Mine ? ESubWeapon::Mine : ESubWeapon::Torpedo);
-		}
+	}
 		break;
 	case ECmd::Decoy:
 		SayFirst(TEXT("水雷員"), TEXT("デコイ用意"));
@@ -684,7 +885,10 @@ FString ASubmarinePawn::ExecuteCrewCommand(const CrewMath::FCmd& In)
 		break;
 	}
 	case ECmd::Cancel:
-		// keep things as they are now
+		// keep things as they are now (and the shots still waiting for a tube are not fired)
+		TubeQueue.Reset();
+		bKeepSetCourse = false;
+		bHelmTurn = false;
 		bHeadingHold = true;
 		HoldHeadingDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
 		HoldTurn = 0;
@@ -859,6 +1063,15 @@ void ASubmarinePawn::StartCrewTask(CrewMath::ETask Task, AActor* Target, bool bB
 	PatrolLeg = 0;
 	PatrolLegStart = GetActorLocation();
 	PatrolFirstDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f);
+	// v0.31: a task that steers its own way leaves the set course for a while; go_to_port keeps it
+	if (Task == ETask::GoToPort)
+	{
+		bKeepSetCourse = true;
+	}
+	else if (bKeepSetCourse && Task != ETask::None)
+	{
+		bCourseLeft = true;
+	}
 	if (Task == ETask::DiveWhenDeep)
 	{
 		DiveOutHeadingDeg = ChooseOpenWaterHeading();
@@ -898,6 +1111,7 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 	auto Steer = [this](float Deg)
 	{
 		bHeadingHold = true;
+		bHelmTurn = false;
 		HoldHeadingDeg = FMath::Fmod(Deg + 360.f, 360.f);
 		HoldTurn = 0;
 		bHoldReported = true;   // the task speaks for itself; no 「ヨーソロー」 every few seconds
@@ -998,11 +1212,16 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 	case ETask::GoToPort:
 	{
 		const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
-		if (!V || (V->State != EVoyageState::AtSea && V->State != EVoyageState::Planned) || V->bFreeSail)
+		const bool bToMark = V && V->State == EVoyageState::AtSea && V->bFreeSail && V->bHasSeaMark;
+		if (!V || (V->State != EVoyageState::AtSea && V->State != EVoyageState::Planned) || (V->bFreeSail && !bToMark))
 		{
 			StopCrewTask(TEXT("行き先の港がありません（O の世界地図か Q の音声で港を決めてください）"));
 			return;
 		}
+		// v0.31: the set course (the route ahead, or the point at sea), not the heading the boat happens to have
+		float CourseDeg = FMath::Fmod(HeadingDeg + 360.f, 360.f), CourseKm = -1.f;
+		FString CourseName;
+		SetCourseNow(CourseDeg, CourseKm, CourseName);
 		Order = 3;
 		if (V->State == EVoyageState::AtSea)
 		{
@@ -1028,7 +1247,7 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 			const int32 SelNo = Sel ? ContactNo(Sel) : 0;
 			if (Sel && !TmaWeaveDone.Contains(SelNo))
 			{
-				const bool bLeg = TmaLegHeadingFor(Sel, float(V->HeadingDeg), 40.f, Dt, LegDeg);
+				const bool bLeg = TmaLegHeadingFor(Sel, CourseDeg, 40.f, Dt, LegDeg);
 				if (bLeg && TmaLegFor.Get() == Sel && TmaLegNo >= 4)
 				{
 					// four legs and still no plot: give it up and keep to the passage
@@ -1057,7 +1276,13 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 					}
 				}
 			}
-			Steer(float(V->HeadingDeg));
+			if (bCourseLeft || FMath::Abs(CrewMath::HeadingErrorDeg(HoldHeadingDeg, CourseDeg, 0)) > CourseBendDeg)
+			{
+				// back on the passage after the legs (or a bend in it): said once, then quietly
+				CrewSay(TEXT("操舵員"), FString::Printf(TEXT("設定針路 %03.0f%s"), CourseDeg, bCourseLeft ? TEXT(" にもどします") : TEXT(" に変針")));
+				bCourseLeft = false;
+			}
+			Steer(CourseDeg);
 		}
 		break;
 	}
@@ -1215,7 +1440,8 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 	AActor* Chosen = bEscortThreat ? static_cast<AActor*>(ThreatEscort) : Near;
 	const float ChosenKm = bEscortThreat ? EscortKm : Km;
 	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
-	const bool bHasDest = V && (V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail;
+	const bool bHasDest = V && (((V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail)
+		|| (V->State == EVoyageState::AtSea && V->bFreeSail && V->bHasSeaMark));   // v0.31: a point at sea set on the map too
 	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing, bEscortThreat, false, bHasDest);
 	// keep a task that is going well: the same kind (follow keeps its contact unless another one is closing in)
 	if (Want == CrewTask && (Want == ETask::Patrol || Want == ETask::GoToPort || TaskTarget.Get() == Chosen))
@@ -1234,8 +1460,8 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 		break;
 	case ETask::GoToPort:
 	{
-		FString Dest;
-		if (V && V->GetPorts().IsValidIndex(V->Route.ToPort))
+		FString Dest = V ? V->CourseTargetName() : FString();
+		if (Dest.IsEmpty() && V && V->GetPorts().IsValidIndex(V->Route.ToPort))
 		{
 			Dest = V->GetPorts()[V->Route.ToPort].Name;
 		}
@@ -1307,6 +1533,7 @@ namespace
 		FString Str;
 		if (Type == TEXT("engine")) { C.Type = ECmd::Engine; C.Value = O->TryGetNumberField(TEXT("order"), N) ? float(N) : 0.f; }
 		else if (Type == TEXT("rudder")) { C.Type = ECmd::Rudder; C.Value = O->TryGetNumberField(TEXT("deg"), N) ? float(N) : 0.f; }
+		else if (Type == TEXT("course")) { C.Type = ECmd::Course; C.Value = O->TryGetNumberField(TEXT("deg"), N) ? float(N) : -1.f; }
 		else if (Type == TEXT("heading"))
 		{
 			C.Type = ECmd::Heading;
@@ -1578,6 +1805,7 @@ namespace
 		TEXT("  ・by（今の針路からの変え方。右はプラス、左はマイナス。反転は 180）。計算はしない\n")
 		TEXT("  ・contact（探知の番号 \"S4\" など）。その船の方へ向ける。away を true にすると反対方向（離れる）\n")
 		TEXT("  ・何も付けない：今の針路を保つ（ヨーソロー）\n")
+		TEXT("- course：設定針路（世界地図で決めた行き先への針路。艦の状態の set_course）。deg を付けない＝設定針路に戻る・設定針路をとる・航路に戻る。「針路 090 に設定」は deg 90\n")
 		TEXT("- depth：m（0〜730。0 は浮上、18 は潜望鏡深度、490 は試験深度）か by（今の深さからの変え方。深くはプラス）\n")
 		TEXT("- emergency_blow：緊急浮上（全ブロー・今すぐ浮上と言ったときだけ。ただの「浮上」は depth 0）\n")
 		TEXT("- sonar：mode は active（ピンを打つ）か passive\n")
@@ -1590,7 +1818,7 @@ namespace
 		TEXT("- mode：指揮モードを切り替える。mode は captain（AI 艦長に指揮をすべて任せる：艦長モード）か xo（プレイヤー艦長が自分で指揮する：副長モード・手動に戻す）\n")
 		TEXT("- intent：艦長の方針（AI 艦長に任せるやり方や目的）。text に短く入れる（「隠密で釜山へ」「護衛艦を避けてタンカーを追え」）。「〜よう」「〜ながら」「〜を避けて」「隠密で」「方針」「任務」のように、やり方や目的を任せる言い方のときに使う。港名があっても voyage は足さず intent だけ。「方針を解除」は text を「なし」にする\n")
 		TEXT("- approve：副長の提案への返事。ok は true（よし・やれ・許可・実行・その案でいけ）か false（待て・却下・やめておけ）。「案」「提案」「それで」への返事は、ほかの命令がなくても必ず approve を 1 つ入れる（commands を空にしない）\n")
-		TEXT("艦の状態フィールドの見方：hull_pct は船体耐久（%）、hull_damaged が true なら船体に損傷あり（false なら損傷なし）、flooding が true なら浸水・速力低下中、in_port は港内かどうか、deepest_here_m は現在地で潜れる最大深度（m）、destination_port は設定中の目的地港名、enemy_torp_m は接近中の敵魚雷距離（m）。質問（損傷・潜れるか・敵魚雷など）にはこれらを見て commands を空にして say で正確に答える。\n")
+		TEXT("艦の状態フィールドの見方：hull_pct は船体耐久（%）、hull_damaged が true なら船体に損傷あり（false なら損傷なし）、flooding が true なら浸水・速力低下中、in_port は港内かどうか、deepest_here_m は現在地で潜れる最大深度（m）、destination_port は設定中の目的地港名、set_course は設定針路（度）、enemy_torp_m は接近中の敵魚雷距離（m）。質問（損傷・潜れるか・敵魚雷など）にはこれらを見て commands を空にして say で正確に答える。\n")
 		TEXT("決まり：\n")
 		TEXT("- fire は艦長がはっきり撃て・発射・敷設と言ったときだけ。迷ったら commands を空にして say で聞き返す。\n")
 		TEXT("- contacts にない番号は使わない（そのときは commands を空にして say で言う）。\n")
@@ -1603,6 +1831,8 @@ namespace
 		TEXT("「ヨーソロー」→ {\"say\":\"ヨーソロー\",\"commands\":[{\"type\":\"heading\"}]}\n")
 		TEXT("「取舵、針路 270」→ {\"say\":\"取舵、針路 270\",\"commands\":[{\"type\":\"heading\",\"deg\":270,\"turn\":\"left\"}]}\n")
 		TEXT("「客船から離れろ」→ {\"say\":\"客船から離れます\",\"commands\":[{\"type\":\"heading\",\"contact\":\"S8\",\"away\":true}]}（客船が S8 のとき）\n")
+		TEXT("「設定針路に戻せ」→ {\"say\":\"設定針路にもどします\",\"commands\":[{\"type\":\"course\"}]}\n")
+		TEXT("「設定針路を 090 にしろ」→ {\"say\":\"設定針路 090\",\"commands\":[{\"type\":\"course\",\"deg\":90}]}\n")
 		TEXT("「浮上」→ {\"say\":\"浮上します\",\"commands\":[{\"type\":\"depth\",\"m\":0}]}\n")
 		TEXT("「少し浅く」→ {\"say\":\"20 m 浅くします\",\"commands\":[{\"type\":\"depth\",\"by\":-20}]}\n")
 		TEXT("「タンカーに魚雷発射」→ {\"say\":\"タンカーに魚雷発射\",\"commands\":[{\"type\":\"target\",\"contact\":\"S4\"},{\"type\":\"fire\",\"weapon\":\"torpedo\"}]}（タンカーが S4 のとき）\n")
@@ -1612,6 +1842,7 @@ namespace
 		TEXT("「コンテナ船を狙え」→ {\"say\":\"目標コンテナ船\",\"commands\":[{\"type\":\"target\",\"contact\":\"S5\"}]}（コンテナ船が S5 のとき）\n")
 		TEXT("「コンテナ船を追え」→ {\"say\":\"コンテナ船を追います\",\"commands\":[{\"type\":\"target\",\"contact\":\"S5\"},{\"type\":\"heading\",\"contact\":\"S5\"}]}\n")
 		TEXT("「機雷敷設」→ {\"say\":\"機雷敷設\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"mine\"}]}\n")
+		TEXT("「S3 と S5 に魚雷 1 本ずつ」→ {\"say\":\"S3、S5 に魚雷発射\",\"commands\":[{\"type\":\"target\",\"contact\":\"S3\"},{\"type\":\"fire\",\"weapon\":\"torpedo\"},{\"type\":\"target\",\"contact\":\"S5\"},{\"type\":\"fire\",\"weapon\":\"torpedo\"}]}（目標ごとに target と fire を順に）\n")
 		TEXT("「方位 090、距離 5 キロに魚雷」→ {\"say\":\"方位 090、5 キロに魚雷発射\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"torpedo\",\"bearing\":90,\"km\":5}]}\n")
 		TEXT("「南西 8 キロの地点にミサイルを撃ち込め」→ {\"say\":\"南西 8 キロにミサイル発射\",\"commands\":[{\"type\":\"fire\",\"weapon\":\"missile\",\"bearing\":225,\"km\":8}]}\n")
 		TEXT("「取り消せ、今のままでいい」→ {\"say\":\"取り消します\",\"commands\":[{\"type\":\"cancel\"}]}\n")
@@ -1631,7 +1862,7 @@ namespace
 		TEXT("「よし、その案でいけ」→ {\"say\":\"了解\",\"commands\":[{\"type\":\"approve\",\"ok\":true}]}\n");
 
 	const TCHAR* CrewSchema = TEXT(R"({"type":"object","properties":{"say":{"type":"string"},"commands":{"type":"array","items":{"type":"object","properties":{)")
-		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage","mode","intent","approve"]},"text":{"type":"string"},"ok":{"type":"boolean"},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},"port":{"type":"string"},)")
+		TEXT(R"("type":{"type":"string","enum":["engine","rudder","heading","course","depth","emergency_blow","sonar","target","fire","decoy","report","cancel","task","voyage","mode","intent","approve"]},"text":{"type":"string"},"ok":{"type":"boolean"},"task":{"type":"string","enum":["patrol","follow","evade","go_to_port","dive_when_deep"]},"port":{"type":"string"},)")
 		TEXT(R"("order":{"type":"integer"},"deg":{"type":"number"},"turn":{"type":"string","enum":["right","left","none"]},"by":{"type":"number"},"m":{"type":"number"},)")
 		TEXT(R"("mode":{"type":"string","enum":["active","passive","captain","xo"]},"contact":{"type":"string"},"away":{"type":"boolean"},"weapon":{"type":"string","enum":["torpedo","missile","mine"]},"bearing":{"type":"number"},"km":{"type":"number"}},)")
 		TEXT(R"("required":["type"]}}},"required":["say","commands"]})");
@@ -1712,6 +1943,15 @@ FString ASubmarinePawn::CrewStateJson(bool bTactical) const
 	O->SetNumberField(TEXT("ordered_depth_m"), FMath::RoundToInt(DepthOrderM));
 	O->SetNumberField(TEXT("deepest_here_m"), FMath::Max(0, FMath::FloorToInt(CrewState().ReachM)));
 	O->SetBoolField(TEXT("holding_heading"), bHeadingHold);
+	{
+		float CDeg = 0.f, CKm = -1.f;
+		FString CName;
+		if (SetCourseNow(CDeg, CKm, CName))
+		{
+			O->SetNumberField(TEXT("set_course"), FMath::RoundToInt(CDeg));
+			O->SetBoolField(TEXT("keeping_set_course"), bKeepSetCourse);
+		}
+	}
 	O->SetBoolField(TEXT("active_sonar"), PingTimer > 0.f);
 	int32 Loaded = 0;
 	for (float R : TubeReload) { Loaded += R <= 0.f ? 1 : 0; }

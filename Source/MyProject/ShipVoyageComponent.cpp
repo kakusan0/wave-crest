@@ -1105,8 +1105,11 @@ void UShipVoyageComponent::UpdateBanner()
 	if (V && V->bFreeSail && Stage == EVoyageStage::OpenSea)
 	{
 		const FString Off = V->GetPorts().IsValidIndex(V->Route.FromPort) ? V->GetPorts()[V->Route.FromPort].Name : TEXT("");
-		L1 = FString::Printf(TEXT("自由航行（%s の沖・行き先なし）  %.2f°%s %.2f°%s  UTC %s  O：行き先を決める"),
-			*Off, FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"),
+		double MDeg = 0.0, MKm = 0.0, ALon = 0.0, ALat = 0.0;
+		const FString Goal = V->CourseToSteer(MDeg, MKm, ALon, ALat)
+			? FString::Printf(TEXT("設定地点へ %.1f km・設定針路 %03.0f°"), MKm, MDeg) : FString(TEXT("行き先なし"));
+		L1 = FString::Printf(TEXT("自由航行（%s の沖・%s）  %.2f°%s %.2f°%s  UTC %s  O：行き先を決める"),
+			*Off, *Goal, FMath::Abs(V->Lat), V->Lat >= 0 ? TEXT("N") : TEXT("S"), FMath::Abs(V->Lon), V->Lon >= 0 ? TEXT("E") : TEXT("W"),
 			*V->UtcNow.ToString(TEXT("%m/%d %H:%M")));
 		if (const UVoyageWeatherSubsystem* W = UVoyageWeatherSubsystem::Get(this))
 		{
