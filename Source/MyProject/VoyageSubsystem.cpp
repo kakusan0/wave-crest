@@ -110,59 +110,13 @@ void UVoyageSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bLoaded = LoadData();
 	if (bLoaded)
 	{
-		LoadSubHome();
+		LoadSubHome();   // v0.34: no saves: the home port starts at Yokosuka every time
 	}
 	UE_LOG(LogVoyage, Log, TEXT("Voyage data %s: %d nodes, %d edges, %d ports (%.0f ms)"), bLoaded ? TEXT("loaded") : TEXT("MISSING"),
 		Nodes.Num(), Edges.Num(), Ports.Num(), (FPlatformTime::Seconds() - T0) * 1000.0);
 	UtcNow = FDateTime::UtcNow();
-	if (bLoaded)
-	{
-		LoadLocation();
-	}
 	RegisterCommands();
-	// a voyage left at sea (or at an intermediate port call) earlier: remember it, the player resumes it from the world map (R)
-	if (bLoaded)
-	{
-		if (const UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("Voyage"), 0)))
-		{
-			const bool bResumable = (S->State == EVoyageState::AtSea) || (S->State == EVoyageState::Planned && S->CurrentLeg > 0);
-			if (bResumable)
-			{
-				TArray<int32> SavedPorts = S->ItineraryPorts.Num() >= 2
-					? S->ItineraryPorts
-					: TArray<int32>({ S->FromPort, S->ToPort });
-				bool bPortsValid = SavedPorts.Num() >= 2 && SavedPorts.Num() <= VoyageMath::kMaxItineraryPorts;
-				for (int32 Pid : SavedPorts)
-				{
-					bPortsValid = bPortsValid && Ports.IsValidIndex(Pid);
-				}
-				TArray<FVoyageRoute> SavedLegs;
-				double SavedTotalKm = 0.0;
-				if (bPortsValid && PlanItinerary(SavedPorts, SavedLegs, SavedTotalKm) && SavedLegs.Num() > 0)
-				{
-					bHasSaved = true;
-					const int32 LegIdx = FMath::Clamp(S->CurrentLeg, 0, SavedLegs.Num() - 1);
-					double RemKm = FMath::Max(0.0, SavedLegs[LegIdx].TotalKm - S->AlongKm);
-					for (int32 k = LegIdx + 1; k < SavedLegs.Num(); ++k)
-					{
-						RemKm += SavedLegs[k].TotalKm;
-					}
-					if (SavedPorts.Num() > 2)
-					{
-						SavedText = FString::Printf(TEXT("%s → … → %s（区間 %d/%d）  残り %.0f 海里（UTC %s）"),
-							*Ports[SavedPorts[0]].Name, *Ports[SavedPorts.Last()].Name,
-							LegIdx + 1, SavedLegs.Num(), RemKm / KmPerNm, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
-					}
-					else
-					{
-						SavedText = FString::Printf(TEXT("%s → %s  残り %.0f 海里（UTC %s）"),
-							*Ports[SavedPorts[0]].Name, *Ports[SavedPorts[1]].Name,
-							RemKm / KmPerNm, *S->UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")));
-					}
-				}
-			}
-		}
-	}
+	// v0.34 (the user: 「セーブを全部やめる」): no voyage is kept from an earlier run
 }
 
 bool UVoyageSubsystem::ResumeSavedVoyage()
@@ -178,7 +132,6 @@ bool UVoyageSubsystem::ResumeSavedVoyage()
 void UVoyageSubsystem::ClearSavedVoyage()
 {
 	bHasSaved = false;
-	UGameplayStatics::DeleteGameInSlot(TEXT("Voyage"), 0);
 }
 
 void UVoyageSubsystem::Deinitialize()
@@ -298,25 +251,11 @@ void UVoyageSubsystem::LoadSubHome()
 {
 	SubHomePort = FindPort(TEXT("Yokosuka"));
 	SubAtPort = SubHomePort;
-	if (const USubHomeSaveGame* S = Cast<USubHomeSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("SubHome"), 0)))
-	{
-		const int32 H = FindPort(S->HomePort), A = FindPort(S->AtPort);
-		if (IsNavalPort(H))
-		{
-			SubHomePort = H;
-		}
-		SubAtPort = Ports.IsValidIndex(A) ? A : SubHomePort;
-	}
 }
 
 void UVoyageSubsystem::SaveSubHome() const
 {
-	if (USubHomeSaveGame* S = Cast<USubHomeSaveGame>(UGameplayStatics::CreateSaveGameObject(USubHomeSaveGame::StaticClass())))
-	{
-		S->HomePort = Ports.IsValidIndex(SubHomePort) ? Ports[SubHomePort].Name : FString();
-		S->AtPort = Ports.IsValidIndex(SubAtPort) ? Ports[SubAtPort].Name : FString();
-		UGameplayStatics::SaveGameToSlot(S, TEXT("SubHome"), 0);
-	}
+	// v0.34: no saves (the home port lasts until the game is closed)
 }
 
 bool UVoyageSubsystem::SetSubHome(int32 Port, bool bMoveThere)
@@ -347,45 +286,12 @@ void UVoyageSubsystem::SetSubAtPort(int32 Port)
 // ---------------------------------------------------------------- v0.27: where we left off, and the jump
 void UVoyageSubsystem::LoadLocation()
 {
-	const ULocationSaveGame* S = Cast<ULocationSaveGame>(UGameplayStatics::LoadGameFromSlot(TEXT("Location"), 0));
-	if (!S)
-	{
-		return;
-	}
-	bHasLocation = true;
-	bSavedInSub = S->bInSub;
-	ShipAtPort = FindPort(S->ShipPort);
-	bSavedFreeSail = S->bFreeSail;
-	SavedLon = S->Lon;
-	SavedLat = S->Lat;
-	SavedHeadingDeg = S->HeadingDeg;
-	// the clock: a jump moved it on; never back before the real time
-	if (S->UtcNow > UtcNow)
-	{
-		UtcNow = S->UtcNow;
-	}
-	UE_LOG(LogVoyage, Log, TEXT("Location: %s, ship port %s, %s"), bSavedInSub ? TEXT("submarine") : TEXT("cruise ship"),
-		Ports.IsValidIndex(ShipAtPort) ? *Ports[ShipAtPort].Name : TEXT("-"),
-		bSavedFreeSail ? *FString::Printf(TEXT("free sailing at %.3f %.3f"), SavedLat, SavedLon) : TEXT("in port"));
+	// v0.34: no saves: every start is in the home harbour
 }
 
 void UVoyageSubsystem::SaveLocation(bool bInSub) const
 {
-	if (!bLoaded)
-	{
-		return;
-	}
-	if (ULocationSaveGame* S = Cast<ULocationSaveGame>(UGameplayStatics::CreateSaveGameObject(ULocationSaveGame::StaticClass())))
-	{
-		S->bInSub = bInSub;
-		S->ShipPort = Ports.IsValidIndex(ShipAtPort) ? Ports[ShipAtPort].Name : FString();
-		S->bFreeSail = bInSub && bFreeSail && State == EVoyageState::AtSea;
-		S->Lon = Lon;
-		S->Lat = Lat;
-		S->HeadingDeg = HeadingDeg;
-		S->UtcNow = UtcNow;
-		UGameplayStatics::SaveGameToSlot(S, TEXT("Location"), 0);
-	}
+	// v0.34: no saves
 }
 
 void UVoyageSubsystem::SetShipAtPort(int32 Port, bool bSave)
@@ -1543,37 +1449,12 @@ FString UVoyageSubsystem::StatusString() const
 // ------------------------------------------------------------------ save
 bool UVoyageSubsystem::SaveVoyage(const FString& Slot)
 {
-	if (bFreeSail)
-	{
-		return false;   // free sailing is not kept (a voyage left in the save stays)
-	}
-	UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::CreateSaveGameObject(UVoyageSaveGame::StaticClass()));
-	S->State = State;
-	S->FromPort = Route.FromPort;
-	S->ToPort = Route.ToPort;
-	S->Lon = Lon;
-	S->Lat = Lat;
-	S->HeadingDeg = HeadingDeg;
-	S->AlongKm = AlongKm;
-	S->UtcNow = UtcNow;
-	S->UtcDeparted = UtcDeparted;
-	S->CruiseKn = CruiseKn;
-	S->ItineraryPorts = ItineraryPorts;
-	S->CurrentLeg = CurrentLeg;
-	S->PlannedLegHours = PlannedLegHours;
-	S->LegMaxWindKn = LegMaxWindKn;
-	S->LegMaxWaveM = LegMaxWaveM;
-	S->bLegHadStorm = bLegHadStorm;
-	S->bLegHadFog = bLegHadFog;
-	S->LegComfortSum = LegComfortSum;
-	S->LegComfortWeight = LegComfortWeight;
-	S->SavedFuelPct = SavedFuelPct;
-	return UGameplayStatics::SaveGameToSlot(S, Slot, 0);
+	return false;   // v0.34 (the user: 「セーブを全部やめる」): the voyage is not kept on disk
 }
 
 bool UVoyageSubsystem::LoadVoyage(const FString& Slot)
 {
-	const UVoyageSaveGame* S = Cast<UVoyageSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+	const UVoyageSaveGame* S = nullptr;   // v0.34: no saves
 	if (!S)
 	{
 		return false;

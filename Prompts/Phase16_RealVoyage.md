@@ -1,4 +1,4 @@
-# フェーズ16 設計案：本物の航路をリアルな距離で航海し、天気は世界の実際の天気を使う
+﻿# フェーズ16 設計案：本物の航路をリアルな距離で航海し、天気は世界の実際の天気を使う
 
 2026-11-27 作成。**まだ実装していない。** ユーザーと相談して、7 章の「決めること」が決まってから始める。
 
@@ -308,7 +308,7 @@
 - 確認：`SourceArt/Tools/session_tools/p26_mapzoom.ps1`（`map26a` 港、`map26b` 外洋で面舵中に 103° → 135°）。
 - 限り：1:50m なので 15 倍を超えると海岸線が角ばり、港の点が陸の上に乗ることがある（横須賀など）。もっと細かくするには Natural Earth 1:10m（ダウンロードが要る）。
 
-## 16. 前回の場所から始める・世界地図で港へ移動（2026-12-11、ユーザーの指示「起動時に場所の保存と各寄港地へ世界地図でクリックして飛ぶ仕組みを考えて」→ 案 2 を先に。v0.27.0）
+## 16. 前回の場所から始める（v0.34.0 でやめた。17 節）・世界地図で港へ移動（2026-12-11、ユーザーの指示「起動時に場所の保存と各寄港地へ世界地図でクリックして飛ぶ仕組みを考えて」→ 案 2 を先に。v0.27.0）
 
 - 保存（`ULocationSaveGame`、スロット `Location`）：客船か潜水艦か・客船の港（`UVoyageSubsystem::ShipAtPort`）・潜水艦の自由航行の位置と針路・時計。潜水艦の港は前から `SubHome`。書くのは 1 分ごと・終了時（`UShipVoyageComponent::EndPlay`）・F2・移動・客船の到着（最終港と寄港地）。
 - 起動（`RestoreLocation`、開始 1.5 秒後に 1 回）：その港の見た目（`ApplyPortStyle`）、潜水艦だったら乗り換え、外洋の航海の保存があれば再開（前は世界地図の R だけ）、潜水艦の自由航行ならその地点から（`StartFreeSailAt`）。`-SubStart`・`-NoRestore` では戻さない（試験用）。
@@ -317,3 +317,12 @@
 - 港の見た目を変えた港を出るとき：港の航路を逆向き（岸壁 → ゲート → 外）にする（`UHarbourVarietyComponent::UseDepartureRoute`、`ResetShipForDeparture` でも）。海図の水深・禁止区域・通航分離帯は元の港のものなので、見た目を変えた港では危険・注意にしない（`ARoutePlanner::bSceneryChanged`）。前は寄港地を出るときにも「航路に危険があります：出港できません」が出ていたはず。
 - 確認：`SourceArt/Tools/session_tools/p27_location.ps1`（`-Run A`〜`D` を続けて：潜水艦で呉 → 外洋、起動で外洋から再開・地図・釜山、起動で釜山・護衛艦の捜索中は断る・客船でシンガポール、起動でシンガポール。`-Run E`：客船がシンガポールへ移動して航路がきれい）。画像 `loc27bA_sheet.png`・`loc27bB_sheet.png`・`loc27bCD_sheet.png`・`loc27dE_0jumped.png`。
 - 限り：客船の最初の港（元の港）は実在の港ではないので、そこからの移動は 0 時間。航路網の点は粗いので、海の上の地点は最大 150 km ずれる。
+
+## 17. セーブをやめた（2026-12-12、ユーザーの指示「セーブの仕様は削除」→「セーブを全部やめる」。v0.34.0）
+
+- 起動するたびに最初から：最初の港（客船）、所持金・部品・操船モードは BP の初期値、天気は快晴・夕方、カジノのチップ 1,000、潜水艦の母港は横須賀。ゲームを終えるまでは今までどおり続く。
+- やめたもの：前回の場所から始める（16 節、`LoadLocation`／`SaveLocation` は空）、世界の航海の自動セーブ（`SaveVoyage` は false、起動時に残った航海を探さない、世界地図の「保存した航海」と R を外した）、母港の保存（`SaveSubHome` は空）、カジノのチップの保存（`UCasinoSubsystem` はメモリだけ）、港のミッションの航路 1〜3（`ARoutePlanner` の `RouteSlots`、メモリだけ）。
+- 客船の BP（`BP_CruiseShip` が `SG_ShipLoadout` をスロット `ShipLoadout` に書く・読む）は BP を変えずに残し、`MyProject.cpp` のモジュールが起動（`StartupModule`）と終了（`ShutdownModule`）のときに `Saved/SaveGames/*.sav*` を消す。強制終了で残った物も次の起動で消える。前の `CopyOldSaves`（MyProject → WaveCrest のセーブの写し）は外した。
+- 残すもの：航海の記録 `Saved/VoyageLogs`（セーブではない）、ウィンドウの設定 `GameUserSettings.ini`。
+- 開発用の `Voyage.Save`・`Voyage.Load` は何もしない。`-NoRestore` は要らなくなった。
+- 確認：エディタ版 -game `gametest.ps1 -Tag ns34a -Shots "Y|T"`：起動のログ「NoSaves: cleared 4 save files (start)」、遊んだ後のフォルダは ShipLoadout.sav だけ（強制終了なので終了時の消去は exe で確かめる）。

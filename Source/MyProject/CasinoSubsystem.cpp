@@ -47,22 +47,17 @@ void UCasinoSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	Rng.Initialize(int32(FDateTime::Now().GetTicks() & 0x7fffffff));
-	Save = Cast<UCasinoSaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName, 0));
-	if (!Save)
-	{
-		Save = Cast<UCasinoSaveGame>(UGameplayStatics::CreateSaveGameObject(UCasinoSaveGame::StaticClass()));
-		Save->Chips = CasinoMath::StartChips;
-		Save->BestChips = Save->Chips;
-		Store();
-	}
+	// v0.34 (the user: 「セーブを全部やめる」): the chips start fresh every time and live in memory only
+	Save = Cast<UCasinoSaveGame>(UGameplayStatics::CreateSaveGameObject(UCasinoSaveGame::StaticClass()));
+	Save->Chips = CasinoMath::StartChips;
+	Save->BestChips = Save->Chips;
 }
 
 void UCasinoSubsystem::Store()
 {
 	if (Save)
 	{
-		Save->BestChips = FMath::Max(Save->BestChips, Save->Chips);
-		UGameplayStatics::SaveGameToSlot(Save, SlotName, 0);
+		Save->BestChips = FMath::Max(Save->BestChips, Save->Chips);   // v0.34: not written to disk
 	}
 }
 

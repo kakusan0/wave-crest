@@ -13,6 +13,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "UObject/UnrealType.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
@@ -687,20 +688,30 @@ void ARoutePlanner::CycleSlot()
 	Evaluate();
 }
 
+namespace
+{
+	// v0.34 (the user: 「セーブを全部やめる」): the route slots last until the game is closed, never on disk
+	TMap<int32, TStrongObjectPtr<URouteSaveGame>>& RouteSlots()
+	{
+		static TMap<int32, TStrongObjectPtr<URouteSaveGame>> Slots;
+		return Slots;
+	}
+}
+
 void ARoutePlanner::SaveRoute()
 {
 	URouteSaveGame* S = Cast<URouteSaveGame>(UGameplayStatics::CreateSaveGameObject(URouteSaveGame::StaticClass()));
 	S->Waypoints = Waypoints;
 	S->Mode = Mode;
-	UGameplayStatics::SaveGameToSlot(S, FString::Printf(TEXT("Route%d"), Slot), 0);
-	Msg = FString::Printf(TEXT("航路%d に保存しました"), Slot);
+	RouteSlots().Add(Slot, TStrongObjectPtr<URouteSaveGame>(S));
+	Msg = FString::Printf(TEXT("航路%d に覚えました（ゲームを終えるまで）"), Slot);
 	Evaluate();
 }
 
 void ARoutePlanner::LoadRoute()
 {
-	const FString Name = FString::Printf(TEXT("Route%d"), Slot);
-	URouteSaveGame* S = UGameplayStatics::DoesSaveGameExist(Name, 0) ? Cast<URouteSaveGame>(UGameplayStatics::LoadGameFromSlot(Name, 0)) : nullptr;
+	const TStrongObjectPtr<URouteSaveGame>* Found = RouteSlots().Find(Slot);
+	URouteSaveGame* S = Found ? Found->Get() : nullptr;
 	if (S && S->Waypoints.Num() >= 2 && !bStarted)
 	{
 		Waypoints = S->Waypoints;

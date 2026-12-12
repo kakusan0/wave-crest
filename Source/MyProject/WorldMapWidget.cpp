@@ -837,18 +837,6 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 			return FReply::Handled();
 		}
 	}
-	if (K == EKeys::R && V && V->HasSavedVoyage() && V->State != EVoyageState::AtSea)
-	{
-		if (V->ResumeSavedVoyage())
-		{
-			SyncFromSubsystem(V);
-			FocusOn(V->Lon, V->Lat, 4.f);
-			Message = (V->State == EVoyageState::AtSea)
-				? TEXT("航海を再開しました。地図を閉じると外洋に出ます")
-				: TEXT("保存した寄港地から再開します。地図を閉じて出港してください");
-		}
-		return FReply::Handled();
-	}
 	if (K == EKeys::Home && V)
 	{
 		FocusOn(V->State == EVoyageState::None ? 140.0 : V->Lon, V->State == EVoyageState::None ? 30.0 : V->Lat, V->State == EVoyageState::None ? 1.f : 4.f);
@@ -1334,10 +1322,6 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	else
 	{
 		Lines.Add(TEXT("出発する港をクリック（連続クリックで最大 7 港）"));
-	}
-	if (V->HasSavedVoyage() && V->State != EVoyageState::AtSea)
-	{
-		Lines.Add(TEXT("保存した航海：") + V->SavedVoyageText() + TEXT("   R：再開"));
 	}
 	if (V && V->IsTripLogging())
 	{
