@@ -503,6 +503,61 @@ int main()
 		CHECK(N == 1 && C[0].Type == ECmd::Target && C[0].Index == 2);
 	}
 
+	// v0.32: the passage to a destination (surfaced by the coast / among ships, dived in open empty water)
+	{
+		CHECK(TransitSurfaced(false, 12.f, 0, false));          // by the coast
+		CHECK(TransitSurfaced(false, 80.f, 4, false));          // among ships
+		CHECK(!TransitSurfaced(false, 80.f, 1, false));         // open, empty water
+		CHECK(TransitSurfaced(true, 22.f, 1, false));           // the margin: still surfaced at 22 km
+		CHECK(!TransitSurfaced(true, 30.f, 1, false));          // dives past 25 km with few ships
+		CHECK(!TransitSurfaced(false, 5.f, 6, true));           // ordered to stay hidden
+		CHECK(IntentIsStealth(L"\u898B\u3064\u304B\u3089\u306A\u3044\u3088\u3046\u91DC\u5C71\u3078") && !IntentIsStealth(L"\u91DC\u5C71\u3078"));
+		// a ship head-on 6 km ahead at 7 m/s, the boat north at 6 m/s: altered to starboard
+		FTraffic H; H.X = 6000.f; H.Y = 0.f; H.VX = -7.f; H.VY = 0.f;
+		float T = 0.f;
+		CHECK(CpaM(H, 0.f, 6.f, T) < 1.f && T > 400.f && T < 500.f);
+		const float Off = AvoidOffsetDeg(&H, 1, 0.f, 6.f);
+		std::printf("head-on: offset %+.0f, cpa then %.0f m\n", Off, WorstCpaM(&H, 1, Off, 6.f));
+		CHECK(Off > 0.f && WorstCpaM(&H, 1, Off, 6.f) >= CpaSafeM);
+		// a ship 3 km off to port going the same way: nothing to do
+		FTraffic P; P.X = 0.f; P.Y = -3000.f; P.VX = 6.f; P.VY = 0.f;
+		CHECK(AvoidOffsetDeg(&P, 1, 0.f, 6.f) == 0.f);
+		// a ship crossing from starboard to port ahead: kept clear of
+		FTraffic C; C.X = 4000.f; C.Y = 4000.f; C.VX = 0.f; C.VY = -6.f;
+		const float OffC = AvoidOffsetDeg(&C, 1, 0.f, 6.f);
+		std::printf("crossing: offset %+.0f, cpa then %.0f m\n", OffC, WorstCpaM(&C, 1, OffC, 6.f));
+		CHECK(OffC != 0.f && WorstCpaM(&C, 1, OffC, 6.f) >= CpaSafeM);
+		// the alteration is held while it still clears (no swinging), and dropped once the course clears well
+		CHECK(AvoidOffsetHoldDeg(&H, 1, 0.f, 6.f, 40.f) == 40.f);
+		CHECK(AvoidOffsetHoldDeg(&P, 1, 0.f, 6.f, 30.f) == 0.f);
+		// AvoidHeadingDeg: no swinging on a borderline pass, even with the velocity estimate wobbling
+		{
+			bool bAv = false;
+			float Hold = AvoidHeadingDeg(&H, 1, 0.f, 6.f, false, 0.f, bAv);
+			CHECK(bAv && Hold > 0.f && Hold < 90.f);
+			int Changes = 0;
+			for (int K = 0; K < 40; ++K)
+			{
+				FTraffic W = H;
+				W.VY = (K % 2 ? 0.4f : -0.4f);   // a wobble in the estimate
+				W.X -= K * 13.f * 0.5f;          // half a second on
+				bool bA2 = false;
+				const float Nh = AvoidHeadingDeg(&W, 1, 0.f, 6.f, true, Hold, bA2);
+				Changes += std::fabs(Nh - Hold) > 1.f ? 1 : 0;
+				Hold = Nh;
+			}
+			std::printf("borderline pass: held %.0f, %d changes in 40 steps\n", Hold, Changes);
+			CHECK(Changes <= 2);
+			// past the ship and opening: back on the course
+			FTraffic Past; Past.X = -3000.f; Past.Y = 1500.f; Past.VX = -7.f;
+			bool bA3 = true;
+			CHECK(AvoidHeadingDeg(&Past, 1, 0.f, 6.f, true, Hold, bA3) == 0.f && !bA3);
+		}
+		// a ship far off (20 km) is not looked at
+		FTraffic F; F.X = 20000.f; F.VX = -7.f;
+		CHECK(AvoidOffsetDeg(&F, 1, 0.f, 6.f) == 0.f);
+	}
+
 	std::printf("%s (%d failures)\n", Fails ? "FAILED" : "all passed", Fails);
 	return Fails ? 1 : 0;
 }

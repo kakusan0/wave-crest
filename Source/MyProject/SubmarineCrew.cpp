@@ -56,6 +56,10 @@ void ASubmarinePawn::CrewSay(const TCHAR* Who, const FString& Line)
 		return;   // the same line again at once
 	}
 	CrewLog.Add({ Now, Text });
+	if (UVoyageSubsystem* TripV = UVoyageSubsystem::Get(this))
+	{
+		TripV->TripLog(Text);   // v0.32: the crew's words go into the log of the voyage
+	}
 	if (CrewLog.Num() > 40)
 	{
 		CrewLog.RemoveAt(0);
@@ -208,6 +212,12 @@ void ASubmarinePawn::UpdateCrewContacts(float IntervalS)
 			const FVector Moved = A->GetActorLocation() - E->LastPos;
 			const FVector ToMe = (Me - A->GetActorLocation()).GetSafeNormal2D();
 			E->bApproaching = FVector::DotProduct(Moved, ToMe) / FMath::Max(IntervalS, 0.1f) > 100.f && FMath::Abs(Moved.X) + FMath::Abs(Moved.Y) < 100000.f;
+			if (FMath::Abs(Moved.X) + FMath::Abs(Moved.Y) < 100000.f && IntervalS > 0.05f)
+			{
+				// v0.32: its velocity, smoothed (the origin's 2 km shifts give a jump, which is left out above)
+				const FVector2D Now(Moved.X / IntervalS / 100.f, Moved.Y / IntervalS / 100.f);
+				E->VelMs = E->VelMs.IsNearlyZero() ? Now : FMath::Lerp(E->VelMs, Now, 0.4f);
+			}
 			E->LastPos = A->GetActorLocation();
 		}
 	}
@@ -1230,6 +1240,107 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 		if (V->State == EVoyageState::AtSea)
 		{
 			DepthOrderM = TaskDepth(TaskDepthM, S.ReachM, DepthOrderM);
+			// v0.32: no hiding on the way (unless ordered): by the coast or among ships on the surface, keeping clear
+			// of them; in open, empty water dived
+			if ((TransitCheckT -= Dt) <= 0.f)
+			{
+				TransitCheckT = 5.f;
+				TransitLandKm = float(V->NearestLandKm(CoastDiveKm + 5.f));
+				TransitShipsNear = 0;
+				for (const FCrewContact& E : CrewContacts)
+				{
+					const AActor* A = E.Actor.Get();
+					TransitShipsNear += E.bSeen && A && !Cast<ASubEscortActor>(A) && FVector::Dist2D(A->GetActorLocation(), Me) < BusyRadiusKm * 100000.f ? 1 : 0;
+				}
+				const bool bStealth = IntentIsStealth(std::wstring(*MissionIntent));
+				const bool bNow = TransitSurfaced(bTransitSurfaced, TransitLandKm, TransitShipsNear, bStealth);
+				if (bNow != bTransitSurfaced || !bTransitSaid)
+				{
+					bTransitSurfaced = bNow;
+					bTransitSaid = true;
+					const TCHAR* Who = bCaptainMode ? TEXT("艦長（AI）") : TEXT("副長");
+					const FString Land = TransitLandKm < 1e8f && TransitLandKm <= CoastDiveKm + 5.f ? FString::Printf(TEXT("陸まで %.0f km"), TransitLandKm) : FString(TEXT("陸は遠い"));
+					if (bNow)
+					{
+						CrewSay(Who, TransitLandKm < CoastSurfaceKm
+							? FString::Printf(TEXT("沿岸です（%s）。浮上して水上航行、船舶を避けながら目的地へ"), *Land)
+							: FString::Printf(TEXT("船舶が多い（%.0f km 以内に %d 隻）。浮上して水上航行、船舶を避けながら目的地へ"), BusyRadiusKm, TransitShipsNear));
+					}
+					else
+					{
+						CrewSay(Who, bStealth
+							? FString(TEXT("方針どおり潜航したまま目的地へ"))
+							: FString::Printf(TEXT("%s、船舶も少ない。深さ %.0f に潜航して目的地へ"), *Land, TaskDepth(TaskDepthM, S.ReachM, DepthOrderM)));
+					}
+					UE_LOG(LogTemp, Log, TEXT("SubTransit: %s (land %.1f km, ships %d, stealth %d)"), bNow ? TEXT("surfaced") : TEXT("dived"), TransitLandKm, TransitShipsNear, bStealth ? 1 : 0);
+				}
+			}
+			if (bTransitSurfaced)
+			{
+				DepthOrderM = 0.f;
+				TArray<FTraffic> Tr;
+				TArray<int32> TrNo;
+				for (const FCrewContact& E : CrewContacts)
+				{
+					const AActor* A = E.Actor.Get();
+					if (E.bSeen && A)
+					{
+						const FVector D = A->GetActorLocation() - Me;
+						FTraffic T;
+						T.X = D.X / 100.f; T.Y = D.Y / 100.f; T.VX = E.VelMs.X; T.VY = E.VelMs.Y;
+						Tr.Add(T);
+						TrNo.Add(E.No);
+					}
+				}
+				const float OwnMs = FMath::Max(SpeedMs, 4.f);
+				if (AvoidOffDeg != 0.f)
+				{
+					for (int32 I = 0; I < Tr.Num(); ++I)
+					{
+						if (TrNo[I] == AvoidContactNo)
+						{
+							AvoidMinRangeM = FMath::Min(AvoidMinRangeM, FMath::Sqrt(Tr[I].X * Tr[I].X + Tr[I].Y * Tr[I].Y));
+						}
+					}
+				}
+				// an alteration holds its own heading (the set course swings back toward the route as the boat goes off it,
+				// so "course + n" would undo the turn); back on the course once it clears with room to spare
+				int32 Who = -1;
+				float T = 0.f;
+				const float CourseCpa = WorstCpaM(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, &Who, &T);
+				const bool bWas = AvoidOffDeg != 0.f;
+				bool bAvoidNow = false;
+				const float Head = AvoidHeadingDeg(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, bWas, AvoidHeadDeg, bAvoidNow);
+				const float Off = bAvoidNow ? (FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) < 0.5f ? 0.5f : FMath::FindDeltaAngleDegrees(CourseDeg, Head)) : 0.f;
+				const bool bNewHead = bAvoidNow && (!bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(AvoidHeadDeg, Head)) >= 5.f);
+				if (Off != 0.f && bNewHead)
+				{
+					if (!bWas)
+					{
+						AvoidMinRangeM = 1e9f;
+						AvoidContactNo = TrNo.IsValidIndex(Who) ? TrNo[Who] : 0;
+					}
+					const bool bMore = !bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) > FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, AvoidHeadDeg)) + 10.f;
+					if (bMore)
+					{
+						CrewSay(TEXT("操舵員"), FString::Printf(TEXT("S%d が針路の近くを通ります（最接近 %.1f km・%.0f 分後）。%s %.0f 度、針路 %03.0f で避けます"),
+							AvoidContactNo, CourseCpa / 1000.f, T / 60.f, Off > 0.f ? TEXT("面舵") : TEXT("取舵"), FMath::Abs(Off), Head));
+					}
+					UE_LOG(LogTemp, Log, TEXT("SubAvoid: S%d (closest on the course S%d) cpa %.0f m in %.0f s -> heading %03.0f (course %03.0f %+.0f)"), AvoidContactNo, TrNo.IsValidIndex(Who) ? TrNo[Who] : 0, CourseCpa, T, Head, CourseDeg, Off);
+					AvoidHeadDeg = Head;
+				}
+				else if (Off == 0.f && bWas)
+				{
+					CrewSay(TEXT("操舵員"), AvoidMinRangeM < 1e8f
+						? FString::Printf(TEXT("S%d をかわしました（いちばん近くて %.1f km）。設定針路 %03.0f にもどします"), AvoidContactNo, AvoidMinRangeM / 1000.f, CourseDeg)
+						: FString::Printf(TEXT("S%d をかわしました。設定針路 %03.0f にもどします"), AvoidContactNo, CourseDeg));
+					UE_LOG(LogTemp, Log, TEXT("SubAvoid: clear of S%d (closest %.0f m), back to %03.0f"), AvoidContactNo, AvoidMinRangeM, CourseDeg);
+				}
+				AvoidOffDeg = Off;
+				Steer(Head);
+				break;   // on the surface: no weaving for a warship's range either
+			}
+			AvoidOffDeg = 0.f;
 			// 20l: a warship on the sonar without a plot: weave off the route (40 deg, up to 4 legs) for its range
 			AActor* Sel = TmaLegFor.Get();
 			if (!Sel)
@@ -1446,6 +1557,10 @@ void ASubmarinePawn::UpdateCaptain(float Dt)
 	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	const bool bHasDest = V && (((V->State == EVoyageState::AtSea || V->State == EVoyageState::Planned) && !V->bFreeSail)
 		|| (V->State == EVoyageState::AtSea && V->bFreeSail && V->bHasSeaMark));   // v0.31: a point at sea set on the map too
+	if (bHasDest && Near && !Cast<ASubEscortActor>(Near))
+	{
+		bClosing = false;   // v0.32: a ship on the way is kept clear of on the passage (GoToPort), not run from
+	}
 	const ETask Want = CaptainChoice(Near ? Seen : 0, Km, bClosing, bEscortThreat, false, bHasDest);
 	// keep a task that is going well: the same kind (follow keeps its contact unless another one is closing in)
 	if (Want == CrewTask && (Want == ETask::Patrol || Want == ETask::GoToPort || TaskTarget.Get() == Chosen))

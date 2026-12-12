@@ -521,6 +521,7 @@ void UShipVoyageComponent::EnterHarbour()
 	bInsideHarbour = false;
 	UVoyageSubsystem* V = UVoyageSubsystem::Get(this);
 	V->SetWarp(1.f);
+	V->TripLog(FString::Printf(TEXT("%s の港に入りました（入港）"), V->GetPorts().IsValidIndex(V->Route.ToPort) ? *V->GetPorts()[V->Route.ToPort].Name : TEXT("?")));
 	bWasSkipping = false;
 	ShowHarbour(true);
 	FString StyleTag;
@@ -576,6 +577,19 @@ void UShipVoyageComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		LocationSaveTimer = 60.f;
 		SaveLocationNow();
+	}
+	if (V->IsTripLogging())
+	{
+		// v0.32: the vessel's own figures for the log of the voyage
+		if (const ASubmarinePawn* Sub = Vessel.Get())
+		{
+			V->TripVessel = FString::Printf(TEXT("%.1f kn %s  深度 %.0f m%s"), Sub->SpeedKn(),
+				UTF8_TO_TCHAR(SubmarineMath::OrderNameUtf8(Sub->Order)), Sub->DepthM, Sub->IsKeepingSetCourse() ? TEXT("  設定針路を保持中") : TEXT(""));
+		}
+		else
+		{
+			V->TripVessel = FString::Printf(TEXT("%.1f kn  燃料 %.0f%%"), ShipNum(TEXT("SpeedKnots"), 0.f), V->SavedFuelPct);
+		}
 	}
 	const FVector Loc = Mover()->GetActorLocation();
 	switch (Stage)

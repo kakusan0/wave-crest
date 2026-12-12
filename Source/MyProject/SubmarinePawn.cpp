@@ -2047,6 +2047,38 @@ namespace
 			}
 		}));
 
+	FAutoConsoleCommandWithWorldAndArgs CmdSubSpawnShip(TEXT("Sub.SpawnShip"),
+		TEXT("v0.32 tests: Sub.SpawnShip <DistM> [RelBearingDeg] [RelCourseDeg] [Kn]: a ship at that range and bearing from the bow, steaming on (default: dead ahead 5000 m, head-on, 12 kn)"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World) { return; }
+			const float DistM = Args.Num() > 0 ? FMath::Clamp(FCString::Atof(*Args[0]), 300.f, 30000.f) : 5000.f;
+			const float RelBrg = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f;
+			const float RelCourse = Args.Num() > 2 ? FCString::Atof(*Args[2]) : 180.f;
+			const float Kn = Args.Num() > 3 ? FCString::Atof(*Args[3]) : 12.f;
+			for (TActorIterator<ASubmarinePawn> It(World); It; ++It)
+			{
+				if (It->IsHidden())
+				{
+					continue;
+				}
+				const float Yaw = It->GetActorRotation().Yaw;
+				const FVector P = It->GetActorLocation() + FRotator(0.f, Yaw + RelBrg, 0.f).Vector() * DistM * 100.f;
+				FActorSpawnParameters SP;
+				SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				const float Course = Yaw + RelCourse;
+				if (ASubTargetActor* T = World->SpawnActor<ASubTargetActor>(ASubTargetActor::StaticClass(),
+					FVector(P.X, P.Y, SubWeapons::WaterZAt(*It, P)), FRotator(0.f, Course, 0.f), SP))
+				{
+					T->Label = TEXT("航行中の船（試験）");
+					const FVector V = FRotator(0.f, Course, 0.f).Vector() * Kn * SubmarineMath::KnToMs * 100.f;
+					T->DriftCmS = FVector2D(V.X, V.Y);
+					UE_LOG(LogTemp, Log, TEXT("SubSpawnShip: %.0f m, bearing %+.0f, course %03.0f, %.0f kn"), DistM, RelBrg, FMath::Fmod(Course + 720.f, 360.f), Kn);
+				}
+				return;
+			}
+		}));
+
 	FAutoConsoleCommandWithWorldAndArgs CmdSubSpawnEscort(TEXT("Sub.SpawnEscort"),
 		TEXT("Spawn an escort destroyer ahead of the submarine at [DistM] (default 2200 m) for Phase 20i tests"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)

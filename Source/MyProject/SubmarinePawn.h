@@ -520,6 +520,16 @@ private:
 	bool bHelmTurn = false;          // turning on the rudder taken (the readback named it), until steady
 	float HelmTurnRudderDeg = 0.f;
 	bool bCourseLeft = false;        // a task took the boat off the set course: 「…にもどします」 when it ends
+	// v0.32: the passage to a destination: on the surface by the coast / among ships, dived in open empty water
+	bool bTransitSurfaced = false;
+	bool bTransitSaid = false;
+	float TransitCheckT = 0.f;
+	float TransitLandKm = 1e9f;
+	int32 TransitShipsNear = 0;
+	float AvoidOffDeg = 0.f;
+	int32 AvoidContactNo = 0;
+	float AvoidMinRangeM = 1e9f;   // how close the ship kept clear of came
+	float AvoidHeadDeg = 0.f;      // the heading an alteration holds
 	FString CourseKey;               // what the set course leads to: a new one makes the helmsman take it
 	float CourseCheckT = 0.f;
 	/** Order a turn to WantDeg on the rudder (the readback: 「面舵 15 度、針路 123 にもどします」). Turn: +1 right, -1 left, 0 shorter. */
@@ -541,6 +551,7 @@ private:
 		bool bSeen = false;
 		/** 21f: the contact itself heads for us (its own motion, not ours), for the AI captain */
 		FVector LastPos = FVector::ZeroVector;
+		FVector2D VelMs = FVector2D::ZeroVector;   // v0.32: its own velocity (m/s), for keeping clear of it
 		bool bApproaching = false;
 		/** 20k: what the sonar has made of it (0 unknown, 1 kind, 2 type) and the listening it took */
 		float ExcessDb = 0.f;

@@ -1294,6 +1294,12 @@ void ASubTargetActor::Tick(float DeltaSeconds)
 	if (!bSinking)
 	{
 		// afloat: ride the waves
+		if (!DriftCmS.IsNearlyZero())
+		{
+			P.X += DriftCmS.X * DeltaSeconds;
+			P.Y += DriftCmS.Y * DeltaSeconds;
+			Heading = FMath::RadiansToDegrees(FMath::Atan2(float(DriftCmS.Y), float(DriftCmS.X)));
+		}
 		P.Z = FMath::FInterpTo(P.Z, Sea, Dt, 2.f);
 		const float Pitch = 0.3f * FMath::Sin(GetWorld()->GetTimeSeconds() * 0.7f);
 		SetActorLocationAndRotation(P, FRotator(Pitch, Heading, 0.8f * FMath::Sin(GetWorld()->GetTimeSeconds() * 0.5f)));

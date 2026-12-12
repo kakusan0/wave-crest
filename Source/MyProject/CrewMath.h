@@ -1488,4 +1488,170 @@ namespace CrewMath
 		}
 		return Out;
 	}
+
+	// ------------------------------------------------------------------------------------------ v0.32: the passage to a destination
+	/** On the way to a destination the boat is not hiding (unless the captain's standing orders say so): close to the
+	 *  coast or among many ships it goes on the surface and keeps clear of the ships; in open, empty water it dives. */
+	constexpr float CoastSurfaceKm = 20.f;   // land closer than this: on the surface
+	constexpr float CoastDiveKm = 25.f;      // and further than this (with few ships) to dive again
+	constexpr int32_t BusyShips = 3;         // this many ships within BusyRadiusKm: on the surface
+	constexpr float BusyRadiusKm = 10.f;
+	constexpr float CpaSafeM = 1000.f;       // a ship passing closer than this is kept clear of
+	constexpr float CpaLookS = 1200.f;       // over the next 20 minutes
+	constexpr float TrafficRangeKm = 15.f;   // ships further off are not looked at
+
+	inline bool TransitSurfaced(bool bWasSurfaced, float LandKm, int32_t ShipsNear, bool bStealth)
+	{
+		if (bStealth)
+		{
+			return false;
+		}
+		if (LandKm < CoastSurfaceKm || ShipsNear >= BusyShips)
+		{
+			return true;
+		}
+		if (bWasSurfaced)
+		{
+			return !(LandKm > CoastDiveKm && ShipsNear <= 1);   // a margin: no surfacing and diving at one edge
+		}
+		return false;
+	}
+
+	/** a ship round the boat: where it is from the boat (m) and its velocity (m/s); game axes: X north, Y east */
+	struct FTraffic { float X = 0.f, Y = 0.f, VX = 0.f, VY = 0.f; };
+
+	/** closest point of approach of the ship to the boat on heading HeadDeg at OwnMs, within CpaLookS: metres, and when */
+	inline float CpaM(const FTraffic& S, float HeadDeg, float OwnMs, float& OutT)
+	{
+		const float H = HeadDeg * 3.14159265f / 180.f;
+		const float RVX = S.VX - std::cos(H) * OwnMs, RVY = S.VY - std::sin(H) * OwnMs;
+		const float V2 = RVX * RVX + RVY * RVY;
+		float T = V2 > 1e-4f ? -(S.X * RVX + S.Y * RVY) / V2 : 0.f;
+		if (T > CpaLookS)
+		{
+			OutT = T;
+			return 1e9f;   // its closest pass is beyond the look ahead: nothing to do yet
+		}
+		T = T < 0.f ? 0.f : T;
+		OutT = T;
+		const float X = S.X + RVX * T, Y = S.Y + RVY * T;
+		return std::sqrt(X * X + Y * Y);
+	}
+
+	/** the closest any ship comes on that heading; OutWho = its index (-1 none), OutT = when */
+	inline float WorstCpaM(const FTraffic* S, int32_t N, float HeadDeg, float OwnMs, int32_t* OutWho = nullptr, float* OutT = nullptr)
+	{
+		float Worst = 1e9f, WT = 0.f;
+		int32_t Who = -1;
+		for (int32_t I = 0; I < N; ++I)
+		{
+			if (S[I].X * S[I].X + S[I].Y * S[I].Y > TrafficRangeKm * TrafficRangeKm * 1e6f)
+			{
+				continue;
+			}
+			float T = 0.f;
+			const float C = CpaM(S[I], HeadDeg, OwnMs, T);
+			if (C < Worst)
+			{
+				Worst = C;
+				WT = T;
+				Who = I;
+			}
+		}
+		if (OutWho) { *OutWho = Who; }
+		if (OutT) { *OutT = WT; }
+		return Worst;
+	}
+
+	/** the alteration from the course that keeps every ship CpaSafeM off: 0 when the course itself is clear; to
+	 *  starboard first (the rules of the road), up to 90; to port up to 60 when starboard will not do; if nothing is
+	 *  clear, the one that opens the closest pass most. + = to starboard (right). */
+	inline float AvoidOffsetDeg(const FTraffic* S, int32_t N, float CourseDeg, float OwnMs)
+	{
+		if (N <= 0 || WorstCpaM(S, N, CourseDeg, OwnMs) >= CpaSafeM)
+		{
+			return 0.f;
+		}
+		static const float Offs[15] = { 10.f, 20.f, 30.f, 40.f, 50.f, 60.f, 70.f, 80.f, 90.f, -10.f, -20.f, -30.f, -40.f, -50.f, -60.f };
+		float Best = 0.f, BestCpa = -1.f;
+		for (float O : Offs)
+		{
+			const float C = WorstCpaM(S, N, CourseDeg + O, OwnMs);
+			if (C >= CpaSafeM)
+			{
+				return O;
+			}
+			if (C > BestCpa)
+			{
+				BestCpa = C;
+				Best = O;
+			}
+		}
+		return Best;
+	}
+
+	/** AvoidOffsetDeg with a margin, so the helm does not swing: back on the course only when it clears with room to
+	 *  spare (1.3 x), the alteration held while it still clears (1 x), a larger one otherwise */
+	inline float AvoidOffsetHoldDeg(const FTraffic* S, int32_t N, float CourseDeg, float OwnMs, float CurrentOff)
+	{
+		if (N <= 0 || WorstCpaM(S, N, CourseDeg, OwnMs) >= CpaSafeM * 1.3f)
+		{
+			return 0.f;
+		}
+		if (CurrentOff != 0.f && WorstCpaM(S, N, CourseDeg + CurrentOff, OwnMs) >= CpaSafeM)
+		{
+			return CurrentOff;
+		}
+		const float O = AvoidOffsetDeg(S, N, CourseDeg, OwnMs);
+		return O != 0.f ? O : (CurrentOff != 0.f ? CurrentOff : 0.f);
+	}
+
+	/** The heading for the passage among ships, step by step (call it every half second or so):
+	 *  - the course itself clears (with 1.3 x room once avoiding): back on it, OutAvoiding false;
+	 *  - avoiding: ease back toward the course by at least 10 degrees when that clears with 1.25 x room, else keep the
+	 *    heading held while it clears;
+	 *  - otherwise the smallest alteration that clears (AvoidOffsetDeg), OutAvoiding true.
+	 *  The margins keep the helm from swinging between two headings on a borderline pass. */
+	inline float AvoidHeadingDeg(const FTraffic* S, int32_t N, float CourseDeg, float OwnMs, bool bAvoiding, float HoldDeg, bool& OutAvoiding)
+	{
+		auto Dev = [](float A, float B) { float D = std::fmod(B - A + 540.f, 360.f) - 180.f; return D; };
+		auto Norm = [](float A) { float R = std::fmod(A, 360.f); return R < 0.f ? R + 360.f : R; };
+		if (N <= 0 || WorstCpaM(S, N, CourseDeg, OwnMs) >= CpaSafeM * (bAvoiding ? 1.3f : 1.f))
+		{
+			OutAvoiding = false;
+			return Norm(CourseDeg);
+		}
+		OutAvoiding = true;
+		if (bAvoiding)
+		{
+			const float HoldDev = Dev(CourseDeg, HoldDeg);
+			const float Side = HoldDev >= 0.f ? 1.f : -1.f;
+			for (float A = 10.f; A + 10.f <= std::fabs(HoldDev) + 0.01f; A += 10.f)
+			{
+				if (WorstCpaM(S, N, CourseDeg + Side * A, OwnMs) >= CpaSafeM * 1.25f)
+				{
+					return Norm(CourseDeg + Side * A);
+				}
+			}
+			if (WorstCpaM(S, N, HoldDeg, OwnMs) >= CpaSafeM)
+			{
+				return Norm(HoldDeg);
+			}
+		}
+		return Norm(CourseDeg + AvoidOffsetDeg(S, N, CourseDeg, OwnMs));
+	}
+
+	/** standing orders that ask to stay hidden */
+	inline bool IntentIsStealth(const std::wstring& Intent)
+	{
+		static const wchar_t* Words[] = { L"\u96A0\u5BC6", L"\u898B\u3064\u304B\u3089", L"\u9759\u304B", L"\u6F5C\u822A\u3057\u305F\u307E\u307E" };   // 隠密 見つから 静か 潜航したまま
+		for (const wchar_t* W : Words)
+		{
+			if (Intent.find(W) != std::wstring::npos)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }

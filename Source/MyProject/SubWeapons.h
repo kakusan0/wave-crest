@@ -173,6 +173,8 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SubTarget") TObjectPtr<UStaticMeshComponent> Mesh;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SubTarget") FString Label = TEXT("標的船");
+	/** v0.32 tests (Sub.SpawnShip): the ship steams on at this velocity (cm/s, world), facing it */
+	FVector2D DriftCmS = FVector2D::ZeroVector;
 
 private:
 	void UpdateBreak(float Dt, const FVector& P, float Sea);

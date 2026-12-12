@@ -1339,6 +1339,10 @@ int32 UWorldMapWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geo,
 	{
 		Lines.Add(TEXT("保存した航海：") + V->SavedVoyageText() + TEXT("   R：再開"));
 	}
+	if (V && V->IsTripLogging())
+	{
+		Lines.Add(TEXT("航海の記録：") + V->GetTripPath());   // v0.32
+	}
 	if (!Message.IsEmpty())
 	{
 		Lines.Add(Message);

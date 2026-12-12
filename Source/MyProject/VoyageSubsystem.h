@@ -188,6 +188,34 @@ private:
 	void UpdateMarkPath(double SailedKm);
 	bool MarkLineClear(double FromLon, double FromLat, const FVector2D& To) const;
 public:
+	// ---- v0.32: the log of a voyage (航海の記録) from setting the destination to getting there, a text file
+	//      Saved/VoyageLogs/voyage_<local time>.txt (Shipping too: %LOCALAPPDATA%\WaveCrest\Saved\VoyageLogs)
+	/** start a new log (the one open is closed); the destination set */
+	void TripBegin(const FString& What);
+	/** one line into the open log (stamped with the real time and the voyage's UTC); nothing with none open */
+	void TripLog(const FString& Line);
+	/** close the open log with why */
+	void TripEnd(const FString& Why);
+	bool IsTripLogging() const { return !TripPath.IsEmpty(); }
+	/** v0.32: how far the nearest land (the world map's 1:50m) is from the vessel, km; MaxKm + 1 when none that close */
+	double NearestLandKm(double MaxKm) const;
+	/** the open log's full path (empty with none) and the last one written */
+	const FString& GetTripPath() const { return TripPath; }
+	const FString& GetLastTripPath() const { return LastTripPath; }
+	/** the vessel's own figures for the log's lines (speed, order, depth), set by UShipVoyageComponent every tick */
+	FString TripVessel;
+private:
+	FString TripPath, LastTripPath;
+	double TripSampleT = 0.0;       // real seconds of the last position line
+	double TripSampleLon = 0.0, TripSampleLat = 0.0;
+	EVoyageState TripState = EVoyageState::None;
+	int32 TripLeg = -1, TripMarkIdx = -1;
+	float TripWarp = 1.f;
+	bool bTripMark = false;
+	double TripMarkLon = 0.0, TripMarkLat = 0.0;
+	FString TripPositionLine() const;
+	void TripWatch();
+public:
 	/** What the set course leads to, for the displays: the port's name or 「設定地点」 (empty with no set course). */
 	FString CourseTargetName() const;
 

@@ -12,6 +12,8 @@
 #include "Misc/App.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformTime.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogVoyage, Log, All);
 
@@ -181,6 +183,7 @@ void UVoyageSubsystem::ClearSavedVoyage()
 
 void UVoyageSubsystem::Deinitialize()
 {
+	TripEnd(TEXT("ゲームを終了しました"));
 	if (State == EVoyageState::AtSea || (State == EVoyageState::Planned && CurrentLeg > 0))
 	{
 		SaveVoyage();
@@ -739,6 +742,13 @@ bool UVoyageSubsystem::SetItinerary(const TArray<int32>& PortIndices)
 	Warp = 1.f;
 	SavedFuelPct = 100.f;
 	ResetLegTelemetry();
+	{
+		FString Chain;
+		for (int32 P : ItineraryPorts) { Chain += (Chain.IsEmpty() ? TEXT("") : TEXT(" → ")) + (Ports.IsValidIndex(P) ? Ports[P].Name : FString(TEXT("?"))); }
+		double Km = 0.0;
+		for (const FVoyageRoute& L : Legs) { Km += L.TotalKm; }
+		TripBegin(FString::Printf(TEXT("航海：%s（%d 区間・%.0f km）。港を出ると始まります"), *Chain, Legs.Num(), Km));
+	}
 	return true;
 }
 
@@ -870,6 +880,11 @@ bool UVoyageSubsystem::SetItineraryFromSea(const TArray<int32>& Dest)
 	SavedFuelPct = 100.f;
 	ResetLegTelemetry();
 	UE_LOG(LogVoyage, Log, TEXT("Voyage: from the sea to %s (%d legs, %.0f km)"), *Ports[Dest.Last()].Name, Legs.Num(), T);
+	{
+		FString Chain;
+		for (int32 Pi : ItineraryPorts) { Chain += (Chain.IsEmpty() ? TEXT("") : TEXT(" → ")) + (Ports.IsValidIndex(Pi) ? Ports[Pi].Name : FString(TEXT("?"))); }
+		TripBegin(FString::Printf(TEXT("いまの位置から港へ：%s（%d 区間・%.0f km）"), *Chain, Legs.Num(), T));
+	}
 	return true;
 }
 
@@ -1111,6 +1126,8 @@ void UVoyageSubsystem::UpdateMarkPath(double SailedKm)
 		{
 			UE_LOG(LogVoyage, Log, TEXT("Voyage: land between the vessel and the next waypoint, planning the way to the set point again"));
 			PlanMarkPath();
+			TripLog(FString::Printf(TEXT("次の変針点との間に陸があるので道筋を引き直しました（変針点 %d、残り %.1f km）"), MarkPath.Num() - 1, MarkRemainingKm()));
+			TripMarkIdx = MarkPathIdx;
 		}
 	}
 }
@@ -1127,6 +1144,15 @@ bool UVoyageSubsystem::SetSeaMark(double InLon, double InLat)
 	UE_LOG(LogVoyage, Log, TEXT("Voyage: sea mark %.4f, %.4f (%.1f km, bearing %.0f)"), MarkLat, MarkLon,
 		GreatCircleKm(Lon, Lat, MarkLon, MarkLat), InitialBearingDeg(Lon, Lat, MarkLon, MarkLat));
 	SeaMarkResult = PlanMarkPath();
+	{
+		static const TCHAR* How[4] = { TEXT("まっすぐ"), TEXT("陸を避けて回る"), TEXT("陸の上だったのでそばの海に"), TEXT("海の道が見つからずまっすぐ") };
+		TripBegin(FString::Printf(TEXT("設定地点 %.4f°N %.4f°E（%s・道のり %.1f km・まっすぐなら %.1f km）"), MarkLat, MarkLon,
+			How[FMath::Clamp(SeaMarkResult, 0, 3)], MarkRemainingKm(), GreatCircleKm(Lon, Lat, MarkLon, MarkLat)));
+		for (int32 I = 0; I < MarkPath.Num(); ++I)
+		{
+			TripLog(FString::Printf(TEXT("  %s %d：%.4f°N %.4f°E"), I + 1 == MarkPath.Num() ? TEXT("設定地点") : TEXT("変針点"), I + 1, MarkPath[I].Y, MarkPath[I].X));
+		}
+	}
 	return true;
 }
 
@@ -1286,6 +1312,7 @@ void UVoyageSubsystem::SetWarp(float NewWarp)
 
 void UVoyageSubsystem::Tick(float DeltaTime)
 {
+	TripWatch();
 	// keep the voyage safe: every minute of real time at sea (the save also happens on quitting)
 	AutoSaveTimer -= FApp::GetDeltaTime();
 	if (State == EVoyageState::AtSea && !bFreeSail && AutoSaveTimer <= 0.0)
@@ -1315,6 +1342,180 @@ void UVoyageSubsystem::Tick(float DeltaTime)
 			Warp = 1.f;
 			UE_LOG(LogVoyage, Log, TEXT("Voyage: approaching %s, warp back to x1. %s"), *Ports[Route.ToPort].Name, *StatusString());
 		}
+	}
+}
+
+double UVoyageSubsystem::NearestLandKm(double MaxKm) const
+{
+	using namespace SeaPathMath;
+	const double DLat = MaxKm / 111.2, DLon = MaxKm / (111.2 * FMath::Max(0.1, FMath::Cos(FMath::DegreesToRadians(Lat))));
+	const int N = 48;
+	const FGrid G = Rasterise(SeaPathLand(), Lon - DLon, Lat - DLat, Lon + DLon, Lat + DLat, N, N);
+	double Best = MaxKm + 1.0;
+	for (int J = 0; J < N; ++J)
+	{
+		for (int I = 0; I < N; ++I)
+		{
+			if (G.Land[size_t(J) * N + I])
+			{
+				const FLL C = G.Centre(I, J);
+				Best = FMath::Min(Best, GreatCircleKm(Lon, Lat, C.Lon, C.Lat));
+			}
+		}
+	}
+	return Best;
+}
+
+// ------------------------------------------------------------------ the log of a voyage (v0.32)
+FString UVoyageSubsystem::TripPositionLine() const
+{
+	FString L = FString::Printf(TEXT("位置 %.4f°%s %.4f°%s  針路 %03.0f°"), FMath::Abs(Lat), Lat >= 0 ? TEXT("N") : TEXT("S"),
+		FMath::Abs(Lon), Lon >= 0 ? TEXT("E") : TEXT("W"), HeadingDeg);
+	double Deg = 0.0, Km = 0.0, ALon = 0.0, ALat = 0.0;
+	if (CourseToSteer(Deg, Km, ALon, ALat))
+	{
+		L += FString::Printf(TEXT("  設定針路 %03.0f°"), Deg);
+		if (bFreeSail && bHasSeaMark && MarkPath.Num() > 1)
+		{
+			L += FString::Printf(TEXT("（変針点 %d/%d へ）"), FMath::Min(MarkPathIdx + 1, MarkPath.Num()), MarkPath.Num());
+		}
+		L += FString::Printf(TEXT("  残り %.1f km"), Km);
+	}
+	else if (State == EVoyageState::Planned)
+	{
+		L += TEXT("  （港の中・出港前）");
+	}
+	L += FString::Printf(TEXT("  早送り ×%.0f"), Warp);
+	if (!TripVessel.IsEmpty())
+	{
+		L += TEXT("  | ") + TripVessel;
+	}
+	return L;
+}
+
+void UVoyageSubsystem::TripBegin(const FString& What)
+{
+	if (IsTripLogging())
+	{
+		TripEnd(TEXT("新しい目的地を設定したので、この記録を終えます"));
+	}
+	const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("VoyageLogs"));
+	IFileManager& FM = IFileManager::Get();
+	FM.MakeDirectory(*Dir, true);
+	// keep the last 50 logs
+	TArray<FString> Old;
+	FM.FindFiles(Old, *(Dir / TEXT("voyage_*.txt")), true, false);
+	Old.Sort();
+	for (int32 I = 0; I + 49 < Old.Num(); ++I)
+	{
+		FM.Delete(*(Dir / Old[I]));
+	}
+	const FDateTime Now = FDateTime::Now();
+	TripPath = Dir / FString::Printf(TEXT("voyage_%s.txt"), *Now.ToString(TEXT("%Y%m%d_%H%M%S")));
+	LastTripPath = TripPath;
+	const FString Head = FString::Printf(TEXT("WAVE CREST 航海の記録\r\n始め %s（このパソコンの時刻）  航海の時刻（UTC）%s\r\n目的地：%s\r\n\r\n"),
+		*Now.ToString(TEXT("%Y-%m-%d %H:%M:%S")), *UtcNow.ToString(TEXT("%Y-%m-%d %H:%M")), *What);
+	FFileHelper::SaveStringToFile(Head, *TripPath, FFileHelper::EEncodingOptions::ForceUTF8);
+	TripLog(TEXT("目的地を設定  ") + TripPositionLine());
+	TripSampleT = FPlatformTime::Seconds();
+	TripSampleLon = Lon;
+	TripSampleLat = Lat;
+	TripState = State;
+	TripLeg = CurrentLeg;
+	TripMarkIdx = MarkPathIdx;
+	TripWarp = Warp;
+	bTripMark = bFreeSail && bHasSeaMark;
+	TripMarkLon = MarkLon;
+	TripMarkLat = MarkLat;
+	UE_LOG(LogVoyage, Log, TEXT("Voyage: trip log %s"), *TripPath);
+}
+
+void UVoyageSubsystem::TripLog(const FString& Line)
+{
+	if (!IsTripLogging())
+	{
+		return;
+	}
+	const FString S = FString::Printf(TEXT("[%s | UTC %s] %s\r\n"), *FDateTime::Now().ToString(TEXT("%H:%M:%S")),
+		*UtcNow.ToString(TEXT("%m/%d %H:%M")), *Line);
+	FFileHelper::SaveStringToFile(S, *TripPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append);
+}
+
+void UVoyageSubsystem::TripEnd(const FString& Why)
+{
+	if (!IsTripLogging())
+	{
+		return;
+	}
+	TripLog(TripPositionLine());
+	TripLog(TEXT("記録の終わり：") + Why);
+	UE_LOG(LogVoyage, Log, TEXT("Voyage: trip log closed (%s): %s"), *Why, *TripPath);
+	TripPath.Reset();
+}
+
+void UVoyageSubsystem::TripWatch()
+{
+	if (!IsTripLogging())
+	{
+		return;
+	}
+	if (State != TripState)
+	{
+		const EVoyageState Was = TripState;
+		TripState = State;
+		if (State == EVoyageState::AtSea && Was == EVoyageState::Planned)
+		{
+			TripLog(TEXT("出港・外洋へ  ") + TripPositionLine());
+		}
+		else if (State == EVoyageState::Arrived)
+		{
+			const FString To = Ports.IsValidIndex(Route.ToPort) ? Ports[Route.ToPort].Name : FString(TEXT("?"));
+			if (HasNextLeg())
+			{
+				TripLog(FString::Printf(TEXT("寄港地 %s に到着（区間 %d/%d）"), *To, CurrentLeg + 1, Legs.Num()));
+			}
+			else
+			{
+				TripEnd(FString::Printf(TEXT("%s に到着（航海の終わり）"), *To));
+				return;
+			}
+		}
+		else if (State == EVoyageState::None)
+		{
+			TripEnd(TEXT("航海がなくなりました（港へ移動・取りやめ）"));
+			return;
+		}
+	}
+	if (CurrentLeg != TripLeg)
+	{
+		TripLeg = CurrentLeg;
+		TripLog(FString::Printf(TEXT("次の区間へ（区間 %d/%d）"), CurrentLeg + 1, FMath::Max(1, Legs.Num())));
+	}
+	const bool bMark = bFreeSail && bHasSeaMark;
+	if (bTripMark && !bMark)
+	{
+		const bool bReached = GreatCircleKm(Lon, Lat, TripMarkLon, TripMarkLat) < 2.0;
+		TripEnd(bReached ? TEXT("設定地点に到着") : TEXT("設定地点がなくなりました（消した・港の航路にした）"));
+		return;
+	}
+	if (bMark && MarkPathIdx != TripMarkIdx)
+	{
+		TripLog(FString::Printf(TEXT("変針点 %d を過ぎて次へ  "), FMath::Max(1, MarkPathIdx)) + TripPositionLine());
+		TripMarkIdx = MarkPathIdx;
+	}
+	if (!FMath::IsNearlyEqual(Warp, TripWarp))
+	{
+		TripLog(FString::Printf(TEXT("世界地図の早送り ×%.0f → ×%.0f"), TripWarp, Warp));
+		TripWarp = Warp;
+	}
+	// a position line every 30 s of real time, or every 10 km
+	const double NowS = FPlatformTime::Seconds();
+	if (NowS - TripSampleT >= 30.0 || GreatCircleKm(Lon, Lat, TripSampleLon, TripSampleLat) >= 10.0)
+	{
+		TripSampleT = NowS;
+		TripSampleLon = Lon;
+		TripSampleLat = Lat;
+		TripLog(TripPositionLine());
 	}
 }
 
@@ -1544,6 +1745,10 @@ void UVoyageSubsystem::RegisterCommands()
 	{
 		PendingFuelPct = FMath::Clamp(A.Num() ? FCString::Atof(*A[0]) : 100.f, 0.f, 100.f);
 		UE_LOG(LogVoyage, Log, TEXT("Voyage.Fuel -> %.1f%%"), PendingFuelPct);
+	});
+	Add(TEXT("Voyage.TripLog"), TEXT("Print the path of the voyage's log (航海の記録)"), [this](const TArray<FString>&)
+	{
+		UE_LOG(LogVoyage, Log, TEXT("Voyage: trip log open=%d %s (last %s)"), IsTripLogging() ? 1 : 0, *TripPath, *LastTripPath);
 	});
 	Add(TEXT("Voyage.Status"), TEXT("Print the voyage state"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("%s"), *StatusString()); });
 	Add(TEXT("Voyage.Save"), TEXT("Save the voyage"), [this](const TArray<FString>&) { UE_LOG(LogVoyage, Log, TEXT("Voyage.Save %d"), SaveVoyage() ? 1 : 0); });
