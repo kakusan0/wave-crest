@@ -206,42 +206,73 @@ def lerp_tab(xs, vs, x):
 
 
 # ---------------------------------------------------------------- fuselage cross-sections (nose -> tail)
+# The section at x: a top curve from the chine (y = +-w, z = zc) up to (0, ht) and a bottom curve from the chine down
+# to (0, hb). With the angle t around the section (c = cos t, s = sin t):
+#   top     y = w |c|^(2/a)          z = zc + (ht - zc) |s|^(2/b)
+#   bottom  y = 0.985 w |c|^(2/a')   z = zc - (zc - hb) |s|^(2/b')
+# a: how flat the top (bottom) is; b = a gives a smooth side, b = 1 a sharp corner (the chine) at y = +-w.
+# B model features: the lift fan hump (x -1.1 .. 0.8: the spine behind the canopy high and flat), the short weapon bay
+# bulges (x -0.4 .. -2.8: the bottom a little lower and flatter), the chine from the nose running into the wing's
+# leading edge (sharp ahead of the wing, softer aft of it).
 XS = [7.65, 7.3, 6.8, 6.0, 5.2, 4.4, 3.6, 2.8, 2.3, 1.6, 0.8, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0, -5.8, -6.5, -7.0]
 WS = [0.03, 0.35, 0.75, 1.15, 1.40, 1.55, 1.65, 2.45, 3.25, 3.65, 3.85, 3.95, 3.90, 3.70, 3.40, 3.00, 2.50, 2.00, 1.55, 1.30]
-HT = [-0.12, 0.05, 0.22, 0.40, 0.52, 0.60, 0.62, 0.62, 0.66, 0.78, 0.88, 0.92, 0.92, 0.88, 0.82, 0.75, 0.66, 0.58, 0.55, 0.55]
-HB = [-0.18, -0.32, -0.45, -0.58, -0.66, -0.72, -0.76, -0.80, -0.86, -0.92, -0.95, -0.96, -0.96, -0.95, -0.92, -0.86, -0.78, -0.70, -0.62, -0.58]
-ZC = [-0.15, -0.16, -0.16, -0.15, -0.12, -0.10, -0.08, -0.08, -0.08, -0.08, -0.08, -0.08, -0.08, -0.08, -0.08, -0.08, -0.07, -0.05, -0.02, 0.0]
-PT, PB = 2.4, 3.6
+HT = [-0.12, 0.05, 0.22, 0.40, 0.52, 0.60, 0.62, 0.62, 0.66, 0.80, 0.97, 1.02, 1.01, 0.90, 0.82, 0.75, 0.66, 0.58, 0.55, 0.55]
+HB = [-0.18, -0.32, -0.45, -0.58, -0.66, -0.72, -0.76, -0.80, -0.86, -0.92, -0.95, -0.97, -1.00, -1.00, -0.94, -0.86, -0.78, -0.70, -0.62, -0.58]
+ZC = [-0.15, -0.16, -0.16, -0.15, -0.12, -0.10, -0.08, -0.09, -0.10, -0.10, -0.10, -0.10, -0.10, -0.10, -0.10, -0.09, -0.07, -0.05, -0.02, 0.0]
+# flatness a of the top (2.4 round .. 3.4 flat: the hump) and of the bottom (3.6 .. 4.4: the bay bulges)
+TA = [2.4, 2.4, 2.4, 2.4, 2.4, 2.4, 2.4, 2.4, 2.5, 2.8, 3.3, 3.4, 3.3, 2.8, 2.5, 2.4, 2.4, 2.4, 2.4, 2.4]
+BA = [3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.6, 3.8, 4.2, 4.4, 4.4, 4.0, 3.6, 3.6, 3.6, 3.6, 3.6]
+# chine sharpness k (1 = a corner, 0 = smooth) above and below the chine
+CKT = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.85, 0.6, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+CKB = [1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.7, 0.45, 0.4, 0.4, 0.35, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+PT, PB = 2.4, 3.6   # the older single exponents (top, bottom), kept for readers
 
 
 def sect(x):
     return (lerp_tab(XS, WS, x) / 2, lerp_tab(XS, HT, x), lerp_tab(XS, HB, x), lerp_tab(XS, ZC, x))
 
 
+def sect_exp(x):
+    """(top a, top b, bottom a, bottom b): the exponents of the section at x"""
+    at, ab = lerp_tab(XS, TA, x), lerp_tab(XS, BA, x)
+    kt, kb = lerp_tab(XS, CKT, x), lerp_tab(XS, CKB, x)
+    return at, at + (1.0 - at) * kt, ab, ab + (1.0 - ab) * kb
+
+
 def top_z(x, y):
     w, ht, hb, zc = sect(x)
+    at, bt, ab, bb = sect_exp(x)
     q = min(abs(y) / w, 0.999)
-    return zc + (ht - zc) * (1 - q ** PT) ** (1 / PT)
+    return zc + (ht - zc) * (1 - q ** at) ** (1 / bt)
 
 
 def bot_z(x, y):
     w, ht, hb, zc = sect(x)
+    at, bt, ab, bb = sect_exp(x)
     q = min(abs(y) / (w * 0.985), 0.999)
-    return zc - (zc - hb) * (1 - q ** PB) ** (1 / PB)
+    return zc - (zc - hb) * (1 - q ** ab) ** (1 / bb)
 
 
-def ring(x, n=48):
+def ring(x, n=48, ts=None):
+    """the section at x as points. ts: the angles t (0 = the +y chine, pi/2 = the top, pi = the -y chine, 3pi/2 = the
+    keel); by default n even steps"""
     w, ht, hb, zc = sect(x)
+    at, bt, ab, bb = sect_exp(x)
+    if ts is None:
+        ts = [2 * math.pi * i / n for i in range(n)]
     pts = []
-    for i in range(n):
-        t = 2 * math.pi * i / n
+    for t in ts:
         c, s = math.cos(t), math.sin(t)
+        if abs(s) < 1e-9:
+            s = 0.0
+        if abs(c) < 1e-9:
+            c = 0.0
         if s >= 0:
-            y = w * math.copysign(abs(c) ** (2 / PT), c)
-            z = zc + (ht - zc) * abs(s) ** (2 / PT)
+            y = w * math.copysign(abs(c) ** (2 / at), c)
+            z = zc + (ht - zc) * abs(s) ** (2 / bt)
         else:
-            y = w * 0.985 * math.copysign(abs(c) ** (2 / PB), c)
-            z = zc - (zc - hb) * abs(s) ** (2 / PB)
+            y = w * 0.985 * math.copysign(abs(c) ** (2 / ab), c)
+            z = zc - (zc - hb) * abs(s) ** (2 / bb)
         pts.append(Vector((x, y, z)))
     return pts
 
