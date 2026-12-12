@@ -1,4 +1,4 @@
-﻿param([string]$Out, [string]$Keys = "", [string]$Proc = "WaveCrest-Win64-Shipping")
+﻿param([string]$Out, [string]$Keys = "", [string]$Proc = "WaveCrest-Win64-Shipping", [int]$ProcessId = 0)
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -32,7 +32,9 @@ public class W {
   }
 }
 "@
-$p = Get-Process | Where-Object { $_.ProcessName -eq $Proc -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+# -ProcessId: this exact process (several editors may run at once, e.g. one per worktree)
+if ($ProcessId -gt 0) { $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } }
+else { $p = Get-Process | Where-Object { $_.ProcessName -eq $Proc -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
 if (-not $p) { "no game process"; exit 1 }
 $h = [W]::FindGameWindow([uint32]$p.Id, $p.MainWindowHandle)
 if ([W]::IsIconic($h)) { [W]::ShowWindow($h, 4) | Out-Null; Start-Sleep -Milliseconds 800 }  # restore without activating
@@ -46,7 +48,7 @@ foreach ($kk in ($Keys -split "," | Where-Object { $_ })) {
     Start-Sleep -Milliseconds $hold
     continue
   }
-  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "F2" { 0x71 } "F3" { 0x72 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } "Equals" { 0xBB } "Hyphen" { 0xBD } "PageUp" { 0x21 } "PageDown" { 0x22 } default { [int][char]$k.ToUpper() } }
+  $vk = switch ($k) { "Space" { 0x20 } "Enter" { 0x0D } "Left" { 0x25 } "Up" { 0x26 } "Right" { 0x27 } "Down" { 0x28 } "Shift" { 0x10 } "F1" { 0x70 } "F2" { 0x71 } "F3" { 0x72 } "F4" { 0x73 } "Home" { 0x24 } "Esc" { 0x1B } "Tab" { 0x09 } "Back" { 0x08 } "Delete" { 0x2E } "Equals" { 0xBB } "Hyphen" { 0xBD } "PageUp" { 0x21 } "PageDown" { 0x22 } default { [int][char]$k.ToUpper() } }
   $sc = [W]::MapVirtualKey($vk, 0)
   [W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr](1 -bor ($sc -shl 16))) | Out-Null
   Start-Sleep -Milliseconds $hold

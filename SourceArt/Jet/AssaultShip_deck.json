@@ -1,0 +1,16 @@
+{
+ "DeckZ_cm": 2000.0,
+ "LaneY_cm": -400.0,
+ "SpotsX_cm": [
+  8800.0,
+  5800.0,
+  2800.0,
+  -1200.0,
+  -5200.0,
+  -9200.0
+ ],
+ "DeckHalfWidth_cm": 1600,
+ "DeckAft_cm": -12550,
+ "DeckFwd_cm": 12500,
+ "StartX_cm": -11200
+}
