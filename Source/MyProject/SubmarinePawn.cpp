@@ -703,7 +703,7 @@ void ASubmarinePawn::Float(float Dt)
 	}
 	// shallow-depth collision with surface ships (draft / screws at periscope or surface depth, < 22 m; 5 Hz scan)
 	ShipCollisionScanT -= Dt;
-	if (DepthM < 22.f && ShipCollisionCooldown <= 0.f && ShipCollisionScanT <= 0.f)
+	if (DepthM < ShipStrikeDepthM && ShipCollisionCooldown <= 0.f && ShipCollisionScanT <= 0.f)
 	{
 		ShipCollisionScanT = 0.2f;
 		TArray<AActor*> Ships;

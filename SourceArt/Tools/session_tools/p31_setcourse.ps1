@@ -6,10 +6,11 @@
 #   -Mode multi  : in port, 「S1 と S3 に魚雷 1 本ずつ発射」 then 「S2 に魚雷 2 本」 (several targets in one order, the tube queue)
 #   -Mode mapwarp: free sailing, the set point round the Izu peninsula, then the world map's x100 along the way (v0.31.2)
 #   -Mode transit: the AI captain on the way out of Tokyo Bay to Busan: on the surface by the coast, keeping clear of ships (v0.32)
+#   -Mode xo: the XO mode (no captain) out of Tokyo Bay, the helmsman keeping the set course on the surface: keeps clear of a ship ahead (v0.33)
 #   -Mode opensea: the AI captain to a point 60 km off in open water far from land: dives (v0.32)
 #   -Mode land   : free sailing in Sagami Bay, the set point in Suruga Bay (round the Izu peninsula), then a point on land
 #   -Mode mark   : free sailing at sea (Voyage.Jump), a point set 4 km off (Voyage.Mark) -> course to it, time warp x8, reached
-param([string]$Tag = "sc31a", [ValidateSet("route", "captain", "mark", "task", "multi", "land", "mapwarp", "transit", "opensea")][string]$Mode = "route", [int]$EndReal = 200)
+param([string]$Tag = "sc31a", [ValidateSet("route", "captain", "mark", "task", "multi", "land", "mapwarp", "transit", "opensea", "xo")][string]$Mode = "route", [int]$EndReal = 200)
 $Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game"
 $w = "C:\UnrealProjects\MyProject\SourceArt\Tools\session_tools\wincap2.ps1"
 function Shot($n) { powershell -File $w -Proc UnrealEditor -Out "$Dir\${Tag}_$n.png" | Out-Null }
@@ -29,6 +30,7 @@ switch ($Mode) {
 	"mapwarp" { $cmds += @("Voyage.Later 15 Voyage.Jump 35.1 139.4", "Voyage.Later 25 Crew.Say 前進全速", "Voyage.Later 35 Voyage.Mark 34.9 138.6",
 	                       "Voyage.Later 100 Voyage.Status") }
 	"transit" { $cmds += @("Sub.NoPatrol 1", "Voyage.Plan Yokosuka Busan", "Voyage.Later 15 Voyage.Depart", "Voyage.Later 30 Crew.Mode captain", "Voyage.Later 90 Sub.SpawnShip 5000 0 180 12") }
+	"xo" { $cmds += @("Sub.NoPatrol 1", "Voyage.Plan Yokosuka Busan", "Voyage.Later 15 Voyage.Depart", "Voyage.Later 25 Crew.Say 前進全速", "Voyage.Later 90 Sub.SpawnShip 5000 0 180 12") }
 	"opensea" { $cmds += @("Sub.NoPatrol 1", "Voyage.Later 15 Voyage.Jump 31.0 142.5", "Voyage.Later 30 Voyage.Mark rel 60 200", "Voyage.Later 40 Crew.Mode captain") }
 	"multi"   { $cmds += @("Voyage.Later 60 Crew.Say S1 と S3 に魚雷 1 本ずつ発射", "Voyage.Later 110 Crew.Say S2 に魚雷 2 本") }
 	"mark"    { $cmds += @("Voyage.Later 15 Voyage.Jump 33.5 138.5", "Voyage.Later 25 Crew.Say 前進半速", "Voyage.Later 35 Voyage.Mark rel 2.5 120",
@@ -63,6 +65,11 @@ switch ($Mode) {
 		At 150; Shot "4helm"
 	}
 	"transit" {
+		At 70; Shot "0start"
+		At 130; Shot "1mid"
+		At ($EndReal - 10); Shot "2end"
+	}
+	"xo" {
 		At 70; Shot "0start"
 		At 130; Shot "1mid"
 		At ($EndReal - 10); Shot "2end"

@@ -530,6 +530,9 @@ private:
 	int32 AvoidContactNo = 0;
 	float AvoidMinRangeM = 1e9f;   // how close the ship kept clear of came
 	float AvoidHeadDeg = 0.f;      // the heading an alteration holds
+	static constexpr float ShipStrikeDepthM = 22.f;   // shallower than this a ship's hull can strike the boat
+	/** v0.32/0.33: the heading that keeps clear of the ships seen (the set course when none comes near); speaks and logs */
+	float AvoidShipsHeading(float CourseDeg);
 	FString CourseKey;               // what the set course leads to: a new one makes the helmsman take it
 	float CourseCheckT = 0.f;
 	/** Order a turn to WantDeg on the rudder (the readback: 「面舵 15 度、針路 123 にもどします」). Turn: +1 right, -1 left, 0 shorter. */

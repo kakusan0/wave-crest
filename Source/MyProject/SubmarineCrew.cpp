@@ -441,6 +441,72 @@ bool ASubmarinePawn::SetCourseNow(float& OutDeg, float& OutKm, FString& OutName)
 	return false;
 }
 
+float ASubmarinePawn::AvoidShipsHeading(float CourseDeg)
+{
+	using namespace CrewMath;
+	const FVector Me = GetActorLocation();
+	TArray<FTraffic> Tr;
+	TArray<int32> TrNo;
+	for (const FCrewContact& E : CrewContacts)
+	{
+		const AActor* A = E.Actor.Get();
+		if (E.bSeen && A)
+		{
+			const FVector D = A->GetActorLocation() - Me;
+			FTraffic T;
+			T.X = D.X / 100.f; T.Y = D.Y / 100.f; T.VX = E.VelMs.X; T.VY = E.VelMs.Y;
+			Tr.Add(T);
+			TrNo.Add(E.No);
+		}
+	}
+	const float OwnMs = FMath::Max(SpeedMs, 4.f);
+	if (AvoidOffDeg != 0.f)
+	{
+		for (int32 I = 0; I < Tr.Num(); ++I)
+		{
+			if (TrNo[I] == AvoidContactNo)
+			{
+				AvoidMinRangeM = FMath::Min(AvoidMinRangeM, FMath::Sqrt(Tr[I].X * Tr[I].X + Tr[I].Y * Tr[I].Y));
+			}
+		}
+	}
+	// an alteration holds its own heading (the set course swings back toward the route as the boat goes off it,
+	// so "course + n" would undo the turn); back on the course once it clears with room to spare
+	int32 Who = -1;
+	float T = 0.f;
+	const float CourseCpa = WorstCpaM(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, &Who, &T);
+	const bool bWas = AvoidOffDeg != 0.f;
+	bool bAvoidNow = false;
+	const float Head = AvoidHeadingDeg(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, bWas, AvoidHeadDeg, bAvoidNow);
+	const float Off = bAvoidNow ? (FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) < 0.5f ? 0.5f : FMath::FindDeltaAngleDegrees(CourseDeg, Head)) : 0.f;
+	const bool bNewHead = bAvoidNow && (!bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(AvoidHeadDeg, Head)) >= 5.f);
+	if (Off != 0.f && bNewHead)
+	{
+		if (!bWas)
+		{
+			AvoidMinRangeM = 1e9f;
+			AvoidContactNo = TrNo.IsValidIndex(Who) ? TrNo[Who] : 0;
+		}
+		const bool bMore = !bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) > FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, AvoidHeadDeg)) + 10.f;
+		if (bMore)
+		{
+			CrewSay(TEXT("操舵員"), FString::Printf(TEXT("S%d が針路の近くを通ります（最接近 %.1f km・%.0f 分後）。%s %.0f 度、針路 %03.0f で避けます"),
+				AvoidContactNo, CourseCpa / 1000.f, T / 60.f, Off > 0.f ? TEXT("面舵") : TEXT("取舵"), FMath::Abs(Off), Head));
+		}
+		UE_LOG(LogTemp, Log, TEXT("SubAvoid: S%d (closest on the course S%d) cpa %.0f m in %.0f s -> heading %03.0f (course %03.0f %+.0f)"), AvoidContactNo, TrNo.IsValidIndex(Who) ? TrNo[Who] : 0, CourseCpa, T, Head, CourseDeg, Off);
+		AvoidHeadDeg = Head;
+	}
+	else if (Off == 0.f && bWas)
+	{
+		CrewSay(TEXT("操舵員"), AvoidMinRangeM < 1e8f
+			? FString::Printf(TEXT("S%d をかわしました（いちばん近くて %.1f km）。設定針路 %03.0f にもどします"), AvoidContactNo, AvoidMinRangeM / 1000.f, CourseDeg)
+			: FString::Printf(TEXT("S%d をかわしました。設定針路 %03.0f にもどします"), AvoidContactNo, CourseDeg));
+		UE_LOG(LogTemp, Log, TEXT("SubAvoid: clear of S%d (closest %.0f m), back to %03.0f"), AvoidContactNo, AvoidMinRangeM, CourseDeg);
+	}
+	AvoidOffDeg = Off;
+	return Head;
+}
+
 void ASubmarinePawn::UpdateSetCourse(float Dt)
 {
 	using namespace CrewMath;
@@ -515,6 +581,27 @@ void ASubmarinePawn::UpdateSetCourse(float Dt)
 	if (!HelmKeepsSetCourse(bKeepSetCourse, bHas, CrewTask) || bEmergencyBlow)
 	{
 		return;   // a task steers its own way (go_to_port steers by the set course itself)
+	}
+	// v0.33: on the surface or shallow (where a ship's hull can strike), the helmsman keeps clear of ships on the way,
+	// in the XO mode too (the captain's go_to_port does the same itself)
+	if (DepthM < ShipStrikeDepthM)
+	{
+		const bool bWasAvoiding = AvoidOffDeg != 0.f;
+		const float Head = AvoidShipsHeading(Deg);
+		if (AvoidOffDeg != 0.f || bWasAvoiding)
+		{
+			bHeadingHold = true;
+			bHelmTurn = false;
+			HoldHeadingDeg = FMath::Fmod(Head + 360.f, 360.f);
+			HoldTurn = 0;
+			bHoldReported = true;   // the helmsman said it
+			return;
+		}
+	}
+	else if (AvoidOffDeg != 0.f)
+	{
+		AvoidOffDeg = 0.f;   // deep: no ship can strike
+		HoldHeadingDeg = Deg;
 	}
 	if (!bHeadingHold || FMath::Abs(HeadingErrorDeg(HoldHeadingDeg, Deg, 0)) > CourseBendDeg)
 	{
@@ -1278,66 +1365,7 @@ void ASubmarinePawn::UpdateCrewTask(float Dt)
 			if (bTransitSurfaced)
 			{
 				DepthOrderM = 0.f;
-				TArray<FTraffic> Tr;
-				TArray<int32> TrNo;
-				for (const FCrewContact& E : CrewContacts)
-				{
-					const AActor* A = E.Actor.Get();
-					if (E.bSeen && A)
-					{
-						const FVector D = A->GetActorLocation() - Me;
-						FTraffic T;
-						T.X = D.X / 100.f; T.Y = D.Y / 100.f; T.VX = E.VelMs.X; T.VY = E.VelMs.Y;
-						Tr.Add(T);
-						TrNo.Add(E.No);
-					}
-				}
-				const float OwnMs = FMath::Max(SpeedMs, 4.f);
-				if (AvoidOffDeg != 0.f)
-				{
-					for (int32 I = 0; I < Tr.Num(); ++I)
-					{
-						if (TrNo[I] == AvoidContactNo)
-						{
-							AvoidMinRangeM = FMath::Min(AvoidMinRangeM, FMath::Sqrt(Tr[I].X * Tr[I].X + Tr[I].Y * Tr[I].Y));
-						}
-					}
-				}
-				// an alteration holds its own heading (the set course swings back toward the route as the boat goes off it,
-				// so "course + n" would undo the turn); back on the course once it clears with room to spare
-				int32 Who = -1;
-				float T = 0.f;
-				const float CourseCpa = WorstCpaM(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, &Who, &T);
-				const bool bWas = AvoidOffDeg != 0.f;
-				bool bAvoidNow = false;
-				const float Head = AvoidHeadingDeg(Tr.GetData(), Tr.Num(), CourseDeg, OwnMs, bWas, AvoidHeadDeg, bAvoidNow);
-				const float Off = bAvoidNow ? (FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) < 0.5f ? 0.5f : FMath::FindDeltaAngleDegrees(CourseDeg, Head)) : 0.f;
-				const bool bNewHead = bAvoidNow && (!bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(AvoidHeadDeg, Head)) >= 5.f);
-				if (Off != 0.f && bNewHead)
-				{
-					if (!bWas)
-					{
-						AvoidMinRangeM = 1e9f;
-						AvoidContactNo = TrNo.IsValidIndex(Who) ? TrNo[Who] : 0;
-					}
-					const bool bMore = !bWas || FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, Head)) > FMath::Abs(FMath::FindDeltaAngleDegrees(CourseDeg, AvoidHeadDeg)) + 10.f;
-					if (bMore)
-					{
-						CrewSay(TEXT("操舵員"), FString::Printf(TEXT("S%d が針路の近くを通ります（最接近 %.1f km・%.0f 分後）。%s %.0f 度、針路 %03.0f で避けます"),
-							AvoidContactNo, CourseCpa / 1000.f, T / 60.f, Off > 0.f ? TEXT("面舵") : TEXT("取舵"), FMath::Abs(Off), Head));
-					}
-					UE_LOG(LogTemp, Log, TEXT("SubAvoid: S%d (closest on the course S%d) cpa %.0f m in %.0f s -> heading %03.0f (course %03.0f %+.0f)"), AvoidContactNo, TrNo.IsValidIndex(Who) ? TrNo[Who] : 0, CourseCpa, T, Head, CourseDeg, Off);
-					AvoidHeadDeg = Head;
-				}
-				else if (Off == 0.f && bWas)
-				{
-					CrewSay(TEXT("操舵員"), AvoidMinRangeM < 1e8f
-						? FString::Printf(TEXT("S%d をかわしました（いちばん近くて %.1f km）。設定針路 %03.0f にもどします"), AvoidContactNo, AvoidMinRangeM / 1000.f, CourseDeg)
-						: FString::Printf(TEXT("S%d をかわしました。設定針路 %03.0f にもどします"), AvoidContactNo, CourseDeg));
-					UE_LOG(LogTemp, Log, TEXT("SubAvoid: clear of S%d (closest %.0f m), back to %03.0f"), AvoidContactNo, AvoidMinRangeM, CourseDeg);
-				}
-				AvoidOffDeg = Off;
-				Steer(Head);
+				Steer(AvoidShipsHeading(CourseDeg));
 				break;   // on the surface: no weaving for a warship's range either
 			}
 			AvoidOffDeg = 0.f;
