@@ -487,8 +487,12 @@ void ASubmarinePawn::UpdateSetCourse(float Dt)
 			UE_LOG(LogTemp, Log, TEXT("SubCourse: new set course %03.0f to %s (%.1f km)"), Deg, *Name, Km);
 			if (CrewTask == ETask::None)
 			{
-				CrewSay(TEXT("操舵員"), FString::Printf(TEXT("設定針路 %03.0f、%s まで %s。%s"), Deg, *Name,
-					*(Km < 10.f ? FString::Printf(TEXT("%.1f km"), Km) : FString::Printf(TEXT("%.0f km"), Km)), *BeginHelmTurn(Deg, 0, TEXT("に向けます"))));
+				int32 WayIdx = 0;
+				const int32 WayTurns = V->bFreeSail && V->bHasSeaMark ? FMath::Max(0, V->GetMarkPath(WayIdx).Num() - 1) : 0;
+				CrewSay(TEXT("操舵員"), FString::Printf(TEXT("設定針路 %03.0f、%s まで %s%s。%s"), Deg, *Name,
+					*(Km < 10.f ? FString::Printf(TEXT("%.1f km"), Km) : FString::Printf(TEXT("%.0f km"), Km)),
+					*(V->bFreeSail && V->SeaMarkResult == 1 ? FString::Printf(TEXT("（陸を避けて、変針点 %d）"), WayTurns) : FString()),
+					*BeginHelmTurn(Deg, 0, TEXT("に向けます"))));
 			}
 			return;
 		}

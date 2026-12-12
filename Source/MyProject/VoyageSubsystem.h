@@ -6,6 +6,8 @@
 #include "GameFramework/SaveGame.h"
 #include "VoyageSubsystem.generated.h"
 
+namespace SeaPathMath { struct FGrid; }
+
 /** A real port the player can sail from or to (Natural Earth / added by hand, see Content/CruiseShip/World/Data/SOURCES.md). */
 USTRUCT(BlueprintType)
 struct FVoyagePort
@@ -157,17 +159,35 @@ public:
 	bool SetItineraryFromSea(const TArray<int32>& Dest);
 
 	// ---- v0.31: the set course (設定針路)
-	/** A point at sea set on the submarine's map while sailing free: the set course runs straight (great circle) to it. */
+	/** A point at sea set on the submarine's map while sailing free. v0.31.1: the way to it keeps off the land
+	 *  (SeaPathMath: A* over the 1:50m land of the world map); the set course runs to the next waypoint of it. */
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") bool bHasSeaMark = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double MarkLon = 0.0;
 	UPROPERTY(BlueprintReadOnly, Category = "Voyage") double MarkLat = 0.0;
 	/** Only while sailing free (false otherwise). */
 	bool SetSeaMark(double InLon, double InLat);
-	void ClearSeaMark() { bHasSeaMark = false; }
+	void ClearSeaMark() { bHasSeaMark = false; MarkPath.Reset(); MarkPathIdx = 0; }
+	/** the way to the set point: waypoints (lon, lat; the last one the point), the one steered for now */
+	const TArray<FVector2D>& GetMarkPath(int32& OutIdx) const { OutIdx = MarkPathIdx; return MarkPath; }
+	/** how the last SetSeaMark went: 0 straight, 1 round the land, 2 the point was on land (moved to the water next
+	 *  to it), 3 no way found (straight, as before) */
+	int32 SeaMarkResult = 0;
 	/** The course to steer for the destination set on the world map, from where the vessel is now: along a route the
 	 *  bearing of the point CrewMath::CourseLookAheadKm ahead on it (OutKm = the rest of the leg), sailing free to a
 	 *  point at sea the great-circle bearing and distance to it. Aim = the point steered for. False with neither. */
 	bool CourseToSteer(double& OutDeg, double& OutKm, double& OutAimLon, double& OutAimLat) const;
+private:
+	TArray<FVector2D> MarkPath;
+	int32 MarkPathIdx = 0;
+	TSharedPtr<SeaPathMath::FGrid> MarkGrid;
+	TSharedPtr<SeaPathMath::FGrid> MarkGridClear;   // the land grown by a cell: legs keep off the coast
+	double MarkCheckKm = 0.0;
+	/** plan the way to the mark from where the vessel is now (keeps MarkLon/Lat, unless on land) */
+	int32 PlanMarkPath();
+	/** as the vessel sails: on to the next waypoint once it is in clear sight, plan again if the land is in the way */
+	void UpdateMarkPath(double SailedKm);
+	bool MarkLineClear(double FromLon, double FromLat, const FVector2D& To) const;
+public:
 	/** What the set course leads to, for the displays: the port's name or 「設定地点」 (empty with no set course). */
 	FString CourseTargetName() const;
 

@@ -406,7 +406,23 @@ void UWorldMapWidget::DrawSetCourse(FSlateWindowElementList& Out, int32 Layer, c
 	}
 	if (V->bFreeSail && V->bHasSeaMark)
 	{
-		Cross(Aim, ColCourse);
+		// v0.31.1: the rest of the way round the land, waypoint to waypoint, to the set point
+		int32 Idx = 0;
+		const TArray<FVector2D>& Way = V->GetMarkPath(Idx);
+		FVector2D Prev = Aim;
+		for (int32 K = Idx + 1; K < Way.Num(); ++K)
+		{
+			const FVector2D P = LonLatToLocal(Way[K], Size);
+			Dashed(Prev, P, ColCourse, 3.f);
+			Prev = P;
+		}
+		for (int32 K = Idx; K < Way.Num() - 1; ++K)
+		{
+			const FVector2D P = LonLatToLocal(Way[K], Size);
+			FSlateDrawElement::MakeLines(Out, Layer + 1, Geo.ToPaintGeometry(), TArray<FVector2D>{ P + FVector2D(-4, 0), P + FVector2D(0, -4), P + FVector2D(4, 0), P + FVector2D(0, 4), P + FVector2D(-4, 0) },
+				ESlateDrawEffect::None, ColCourse, true, 2.f);
+		}
+		Cross(LonLatToLocal(FVector2D(V->MarkLon, V->MarkLat), Size), ColCourse);
 	}
 	const FString Name = V->CourseTargetName();
 	const FString Tag = FString::Printf(TEXT("設定針路 %03.0f°  %s まで %.0f km"), Deg, *Name, Km);
@@ -598,7 +614,7 @@ FReply UWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& Geo, const FPoint
 					SelPorts.Reset();
 					PreviewLegs.Reset();
 					PreviewTotalKm = 0.0;
-					Message = FString::Printf(TEXT("この地点（%.0f km）を設定地点にするなら Enter。設定針路はまっすぐ向かいます（陸は避けません）"),
+					Message = FString::Printf(TEXT("この地点（%.0f km）を設定地点にするなら Enter。設定針路は陸を避けて向かいます（Del で消す）"),
 						UVoyageSubsystem::GreatCircleKm(V->Lon, V->Lat, PendingLon, PendingLat));
 				}
 				else if (P != INDEX_NONE)
@@ -746,7 +762,12 @@ FReply UWorldMapWidget::NativeOnKeyDown(const FGeometry& Geo, const FKeyEvent& E
 		{
 			double Deg = 0.0, Km = 0.0, ALon = 0.0, ALat = 0.0;
 			V->CourseToSteer(Deg, Km, ALon, ALat);
-			Message = FString::Printf(TEXT("設定地点を決めました：設定針路 %03.0f°・%.0f km（地図を閉じると操舵員が設定針路をとります）"), Deg, Km);
+			int32 Idx = 0;
+			const int32 Turns = FMath::Max(0, V->GetMarkPath(Idx).Num() - 1);
+			const TCHAR* How = V->SeaMarkResult == 1 ? TEXT("陸を避けて回ります（変針点 %d）") : V->SeaMarkResult == 2 ? TEXT("陸の上だったので、そばの海にしました")
+				: V->SeaMarkResult == 3 ? TEXT("海の道が見つからず、まっすぐです") : TEXT("まっすぐ行けます");
+			Message = FString::Printf(TEXT("設定地点を決めました：設定針路 %03.0f°・%.0f km。%s（地図を閉じると操舵員が設定針路をとります）"), Deg, Km,
+				*(V->SeaMarkResult == 1 ? FString::Printf(TEXT("陸を避けて回ります（変針点 %d）"), Turns) : FString(How)));
 		}
 		bPendingMark = false;
 		return FReply::Handled();

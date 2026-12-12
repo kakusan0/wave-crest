@@ -8,6 +8,7 @@ set FAIL=0
 call :one phase19\tests test_casino_math
 call :one phase20\tests test_submarine_math
 call :one phase21\tests test_crew_math
+call :one phase16\tests test_sea_path
 if %FAIL%==0 (echo ALL UNIT TESTS PASSED) else (echo SOME UNIT TESTS FAILED)
 exit /b %FAIL%
 

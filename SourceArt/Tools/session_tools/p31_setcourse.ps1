@@ -4,8 +4,9 @@
 #   -Mode captain: captain mode, an escort 16 km off -> TMA legs off the route, then back to the set course
 #   -Mode task   : XO mode, the patrol takes the boat off the set course, 「帰港」 brings it back on (readback)
 #   -Mode multi  : in port, 「S1 と S3 に魚雷 1 本ずつ発射」 then 「S2 に魚雷 2 本」 (several targets in one order, the tube queue)
+#   -Mode land   : free sailing in Sagami Bay, the set point in Suruga Bay (round the Izu peninsula), then a point on land
 #   -Mode mark   : free sailing at sea (Voyage.Jump), a point set 4 km off (Voyage.Mark) -> course to it, time warp x8, reached
-param([string]$Tag = "sc31a", [ValidateSet("route", "captain", "mark", "task", "multi")][string]$Mode = "route", [int]$EndReal = 200)
+param([string]$Tag = "sc31a", [ValidateSet("route", "captain", "mark", "task", "multi", "land")][string]$Mode = "route", [int]$EndReal = 200)
 $Dir = "C:\UnrealProjects\MyProject\Saved\Shots\game"
 $w = "C:\UnrealProjects\MyProject\SourceArt\Tools\session_tools\wincap2.ps1"
 function Shot($n) { powershell -File $w -Proc UnrealEditor -Out "$Dir\${Tag}_$n.png" | Out-Null }
@@ -20,6 +21,8 @@ switch ($Mode) {
 	"captain" { $cmds += @("Voyage.Plan Yokosuka Busan", "Voyage.Later 15 Voyage.Depart", "Voyage.Later 40 Crew.Mode captain", "Voyage.Later 80 Sub.SpawnEscort 16000") }
 	"task"    { $cmds += @("Voyage.Plan Yokosuka Busan", "Voyage.Later 15 Voyage.Depart", "Voyage.Later 25 Crew.Say 前進全速",
 	                       "Voyage.Later 60 Crew.Say 哨戒", "Voyage.Later 150 Crew.Say 帰港") }
+	"land"    { $cmds += @("Voyage.Later 15 Voyage.Jump 35.1 139.4", "Voyage.Later 25 Crew.Say 前進全速", "Voyage.Later 35 Voyage.Mark 34.9 138.6",
+	                       "Voyage.Later 140 Voyage.Mark 34.95 138.95") }
 	"multi"   { $cmds += @("Voyage.Later 60 Crew.Say S1 と S3 に魚雷 1 本ずつ発射", "Voyage.Later 110 Crew.Say S2 に魚雷 2 本") }
 	"mark"    { $cmds += @("Voyage.Later 15 Voyage.Jump 33.5 138.5", "Voyage.Later 25 Crew.Say 前進半速", "Voyage.Later 35 Voyage.Mark rel 2.5 120",
 	                       "Voyage.Later 50 Crew.Say 状況報告") }
@@ -46,6 +49,12 @@ switch ($Mode) {
 		At 140; Shot "1patrol"
 		At 190; Shot "2back"
 	}
+	"land" {
+		At 60; Key "O"; Start-Sleep -Seconds 4; Key "Home"; Start-Sleep -Seconds 2; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 2; Shot "0map"; Key "O"
+		At 72; Key "9"; Start-Sleep -Seconds 1; Key "9"; Start-Sleep -Seconds 1; Key "9"
+		At 130; Shot "1sail"
+		At 165; Key "O"; Start-Sleep -Seconds 4; Key "Home"; Start-Sleep -Seconds 2; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 1; Key "PageUp"; Start-Sleep -Seconds 2; Shot "2mapland"; Key "O"
+	}
 	"multi" {
 		At 66; Shot "0order"
 		At 75; Shot "1second"
@@ -64,5 +73,5 @@ Stop-Process $p -Force; Wait-Process -Id $p.Id -Timeout 30 -ErrorAction Silently
 Get-Process CrashReportClientEditor -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($f in $saves) { if (Test-Path "$sg\$f") { Remove-Item "$sg\$f" -Force }; if (Test-Path "$sg\$f.scbak") { Move-Item "$sg\$f.scbak" "$sg\$f" -Force } }
-Select-String -Path "C:\UnrealProjects\MyProject\Saved\Logs\g_$Tag.log" -Pattern "SubFire|SubHit|水雷員|SubCourse|操舵員|副長|艦長（AI）|SubTma: captain|Voyage.Mark|Voyage.Jump|sea mark|Crew: task|Assertion|LogWindows: Error" -Encoding UTF8 | ForEach-Object { ($_.Line).Substring(0, [Math]::Min(220, $_.Line.Length)) }
+Select-String -Path "C:\UnrealProjects\MyProject\Saved\Logs\g_$Tag.log" -Pattern "way to the set point|planning the way|SubFire|SubHit|水雷員|SubCourse|操舵員|副長|艦長（AI）|SubTma: captain|Voyage.Mark|Voyage.Jump|sea mark|Crew: task|Assertion|LogWindows: Error" -Encoding UTF8 | ForEach-Object { ($_.Line).Substring(0, [Math]::Min(220, $_.Line.Length)) }
 "done"

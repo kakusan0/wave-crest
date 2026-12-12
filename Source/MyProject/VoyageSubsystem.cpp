@@ -1,6 +1,7 @@
 ﻿#include "VoyageSubsystem.h"
 #include "VoyageMath.h"
 #include "CrewMath.h"
+#include "SeaPathMath.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -977,6 +978,143 @@ void UVoyageSubsystem::Depart()
 }
 
 // ------------------------------------------------------------------ sailing
+namespace
+{
+	// the land of the world map (SourceArt/Tools/phase16/build_land_vec.py -> land_50m.bin), for the way to the set point
+	const SeaPathMath::FLandPolys& SeaPathLand()
+	{
+		static SeaPathMath::FLandPolys L;
+		static bool bTried = false;
+		if (bTried)
+		{
+			return L;
+		}
+		bTried = true;
+		TArray<uint8> B;
+		const FString Path = FPaths::ProjectContentDir() / TEXT("CruiseShip/World/Data/land_50m.bin");
+		if (!FFileHelper::LoadFileToArray(B, *Path) || B.Num() < 8 || FMemory::Memcmp(B.GetData(), "LND1", 4) != 0)
+		{
+			UE_LOG(LogVoyage, Warning, TEXT("Voyage: no land_50m.bin for the way to the set point (%s)"), *Path);
+			return L;
+		}
+		int64 O = 4;
+		auto Rd = [&](void* Dst, int64 N) { if (O + N > B.Num()) { return false; } FMemory::Memcpy(Dst, B.GetData() + O, N); O += N; return true; };
+		int32 NP = 0;
+		Rd(&NP, 4);
+		for (int32 k = 0; k < NP; ++k)
+		{
+			float Box[4];
+			int32 H[3];
+			if (!Rd(Box, 16) || !Rd(H, 12) || H[0] < 0 || H[1] < 0 || H[2] < 0) { break; }
+			SeaPathMath::FLandPolys::FPoly Q{ Box[0], Box[1], Box[2], Box[3], int32_t(L.V.size() / 2), {} };
+			Q.Rings.resize(H[2]);
+			if (!Rd(Q.Rings.data(), 4 * int64(H[2]))) { break; }
+			const size_t V0 = L.V.size();
+			L.V.resize(V0 + 2 * size_t(H[0]));
+			if (!Rd(L.V.data() + V0, 8 * int64(H[0]))) { break; }
+			O += 12 * int64(H[1]);   // the triangles are for drawing only
+			L.P.push_back(MoveTemp(Q));
+		}
+		UE_LOG(LogVoyage, Log, TEXT("Voyage: land for the sea way: %d polygons, %d vertices"), int32(L.P.size()), int32(L.V.size() / 2));
+		return L;
+	}
+}
+
+int32 UVoyageSubsystem::PlanMarkPath()
+{
+	using namespace SeaPathMath;
+	MarkPath.Reset();
+	MarkPathIdx = 0;
+	MarkCheckKm = 0.0;
+	const FLandPolys& Land = SeaPathLand();
+	if (Land.P.empty())
+	{
+		MarkGrid.Reset();
+		MarkGridClear.Reset();
+		MarkPath.Add(FVector2D(MarkLon, MarkLat));
+		return 3;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	std::vector<FLL> Way;
+	FLL To;
+	TSharedPtr<FGrid> G = MakeShared<FGrid>();
+	const EPathResult R = PlanSeaPath(Land, { Lon, Lat }, { MarkLon, MarkLat }, Way, To, *G);
+	if (R == EPathResult::NoWay || Way.empty())
+	{
+		MarkGrid.Reset();
+		MarkGridClear.Reset();
+		MarkPath.Add(FVector2D(MarkLon, MarkLat));
+		UE_LOG(LogVoyage, Warning, TEXT("Voyage: no way by sea to the set point found, straight"));
+		return 3;
+	}
+	MarkGrid = G;
+	MarkGridClear = MakeShared<FGrid>(Dilate(*G));
+	if (R == EPathResult::MarkOnLand)
+	{
+		MarkLon = To.Lon;
+		MarkLat = To.Lat;
+	}
+	for (const FLL& P : Way)
+	{
+		MarkPath.Add(FVector2D(P.Lon, P.Lat));
+	}
+	double Km = 0.0;
+	FVector2D Prev(Lon, Lat);
+	for (const FVector2D& P : MarkPath)
+	{
+		Km += GreatCircleKm(Prev.X, Prev.Y, P.X, P.Y);
+		Prev = P;
+	}
+	UE_LOG(LogVoyage, Log, TEXT("Voyage: way to the set point: %s, %d waypoints, %.1f km (straight %.1f km), grid %dx%d, %.0f ms"),
+		R == EPathResult::Direct ? TEXT("straight") : (R == EPathResult::AroundLand ? TEXT("round the land") : TEXT("point on land, moved to the water")),
+		MarkPath.Num(), Km, GreatCircleKm(Lon, Lat, MarkLon, MarkLat), G->NX, G->NY, (FPlatformTime::Seconds() - T0) * 1000.0);
+	return R == EPathResult::Direct ? 0 : (R == EPathResult::AroundLand ? 1 : 2);
+}
+
+bool UVoyageSubsystem::MarkLineClear(double FromLon, double FromLat, const FVector2D& To) const
+{
+	if (!MarkGrid.IsValid() || !MarkGrid->Valid() || !MarkGridClear.IsValid())
+	{
+		return true;
+	}
+	const SeaPathMath::FGrid& G = *MarkGridClear;
+	const double Ref = G.Lon0 + 0.5 * G.NX * G.DLon;
+	const SeaPathMath::FLL A{ SeaPathMath::LonNear(FromLon, Ref), FromLat }, B{ SeaPathMath::LonNear(To.X, Ref), To.Y };
+	// the vessel close inshore (the 1:50m coast, the margin of a cell) and the set point by the shore: their ends are not looked at
+	const bool bLast = MarkPath.Num() > 0 && To.Equals(MarkPath.Last());
+	return G.Inside(A.Lon, A.Lat) && SeaPathMath::ClearLine(G, A, B, 1.5, bLast ? 1.5 : 0.0);
+}
+
+void UVoyageSubsystem::UpdateMarkPath(double SailedKm)
+{
+	if (!bFreeSail || !bHasSeaMark || MarkPath.Num() == 0)
+	{
+		return;
+	}
+	// on to the next waypoint: close to this one, or the one after it in clear sight
+	for (int32 Guard = 0; Guard < 8 && MarkPathIdx < MarkPath.Num() - 1; ++Guard)
+	{
+		const FVector2D& W = MarkPath[MarkPathIdx];
+		if (GreatCircleKm(Lon, Lat, W.X, W.Y) < 1.5 || MarkLineClear(Lon, Lat, MarkPath[MarkPathIdx + 1]))
+		{
+			++MarkPathIdx;
+			continue;
+		}
+		break;
+	}
+	// every 2 km sailed: the land in the way (pushed off by a task, an evasion) -> plan again from here
+	MarkCheckKm += SailedKm;
+	if (MarkCheckKm >= 2.0)
+	{
+		MarkCheckKm = 0.0;
+		if (MarkGrid.IsValid() && !MarkLineClear(Lon, Lat, MarkPath[MarkPathIdx]))
+		{
+			UE_LOG(LogVoyage, Log, TEXT("Voyage: land between the vessel and the next waypoint, planning the way to the set point again"));
+			PlanMarkPath();
+		}
+	}
+}
+
 bool UVoyageSubsystem::SetSeaMark(double InLon, double InLat)
 {
 	if (State != EVoyageState::AtSea || !bFreeSail)
@@ -988,6 +1126,7 @@ bool UVoyageSubsystem::SetSeaMark(double InLon, double InLat)
 	bHasSeaMark = true;
 	UE_LOG(LogVoyage, Log, TEXT("Voyage: sea mark %.4f, %.4f (%.1f km, bearing %.0f)"), MarkLat, MarkLon,
 		GreatCircleKm(Lon, Lat, MarkLon, MarkLat), InitialBearingDeg(Lon, Lat, MarkLon, MarkLat));
+	SeaMarkResult = PlanMarkPath();
 	return true;
 }
 
@@ -1009,10 +1148,16 @@ bool UVoyageSubsystem::CourseToSteer(double& OutDeg, double& OutKm, double& OutA
 	}
 	if (bFreeSail && bHasSeaMark)
 	{
-		OutAimLon = MarkLon;
-		OutAimLat = MarkLat;
-		OutDeg = FMath::Fmod(InitialBearingDeg(Lon, Lat, MarkLon, MarkLat) + 360.0, 360.0);
-		OutKm = GreatCircleKm(Lon, Lat, MarkLon, MarkLat);
+		// the next waypoint of the way round the land (the point itself on the last leg)
+		const int32 I = MarkPath.IsValidIndex(MarkPathIdx) ? MarkPathIdx : INDEX_NONE;
+		OutAimLon = I != INDEX_NONE ? MarkPath[I].X : MarkLon;
+		OutAimLat = I != INDEX_NONE ? MarkPath[I].Y : MarkLat;
+		OutDeg = FMath::Fmod(InitialBearingDeg(Lon, Lat, OutAimLon, OutAimLat) + 360.0, 360.0);
+		OutKm = GreatCircleKm(Lon, Lat, OutAimLon, OutAimLat);
+		for (int32 K = FMath::Max(0, I) + 1; I != INDEX_NONE && K < MarkPath.Num(); ++K)
+		{
+			OutKm += GreatCircleKm(MarkPath[K - 1].X, MarkPath[K - 1].Y, MarkPath[K].X, MarkPath[K].Y);
+		}
 		return true;
 	}
 	return false;
@@ -1069,6 +1214,7 @@ void UVoyageSubsystem::IntegrateLive(float GameSeconds, float SpeedKn, float Yaw
 	HeadingDeg = FMath::Fmod(double(YawDeg) + 360.0, 360.0);
 	Destination(Lon, Lat, HeadingDeg, Km, Lon, Lat);
 	UtcNow += FTimespan::FromSeconds(GameSeconds);
+	UpdateMarkPath(Km);
 	// progress along the route: the ship's distance made good projected on the route's current leg
 	if (Route.IsValid())
 	{
