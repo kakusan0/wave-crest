@@ -2,47 +2,52 @@
  "FanDoor": [
   -105.0,
   0,
-  91.9
+  91.3
  ],
  "AuxDoorL": [
   -185.0,
-  -32.0,
-  87.8
+  -33.0,
+  87.2
  ],
  "AuxDoorR": [
   -185.0,
-  32.0,
-  87.8
+  33.0,
+  87.2
  ],
  "FanLowL": [
   -10.0,
   -53.0,
-  -95.8
+  -95.2
  ],
  "FanLowR": [
   -10.0,
   53.0,
-  -95.8
+  -95.2
  ],
- "BayDoorL": [
-  -160.0,
-  -113.0,
-  -91.1
+ "FanVane0": [
+  -58.0,
+  0,
+  -93.5
  ],
- "BayDoorR": [
-  -160.0,
-  113.0,
-  -91.1
+ "FanVane1": [
+  -34.0,
+  0,
+  -93.5
  ],
- "RollDoorL": [
-  -160.0,
-  -370.0,
-  -16.0
+ "FanVane2": [
+  -10.0,
+  0,
+  -93.5
  ],
- "RollDoorR": [
-  -160.0,
-  370.0,
-  -16.0
+ "FanVane3": [
+  14.0,
+  0,
+  -93.4
+ ],
+ "FanVane4": [
+  38.0,
+  0,
+  -93.0
  ],
  "NozzleA": [
   -700.0,
@@ -50,54 +55,143 @@
   0
  ],
  "NozzleB": [
-  -745.0,
+  -736.0,
   0,
   0
  ],
- "NozzleB_onA": [
-  -45.0,
+ "NozzleC": [
+  -770.0,
+  0,
+  0
+ ],
+ "NozzleB_onNozzleA": [
+  -36.0,
   0.0,
   0.0
+ ],
+ "NozzleC_onNozzleB": [
+  -34.0,
+  0.0,
+  0.0
+ ],
+ "NozzleExit": [
+  -810.0,
+  0,
+  0
+ ],
+ "NozzleExit_onNozzleC": [
+  -40.0,
+  0.0,
+  0.0
+ ],
+ "RollDoorL": [
+  -160.0,
+  -372.0,
+  -12.4
+ ],
+ "RollDoorR": [
+  -160.0,
+  372.0,
+  -12.4
+ ],
+ "BayDoorL": [
+  -160.0,
+  -113.0,
+  -90.5
+ ],
+ "BayDoorR": [
+  -160.0,
+  113.0,
+  -90.5
  ],
  "GearNose": [
   460.0,
   -0.0,
-  -72.0
+  -22.0
  ],
  "GearL": [
   -130.0,
-  -155.0,
-  -80.0
+  -132.0,
+  -30.0
  ],
  "GearR": [
   -130.0,
-  155.0,
-  -80.0
+  132.0,
+  -30.0
+ ],
+ "GearDoorNL": [
+  475.0,
+  -30.0,
+  -68.3
+ ],
+ "GearDoorNR": [
+  475.0,
+  30.0,
+  -68.3
+ ],
+ "GearDoorL": [
+  -80.0,
+  -186.0,
+  -55.8
+ ],
+ "GearDoorR": [
+  -80.0,
+  186.0,
+  -55.8
+ ],
+ "Static": [
+  "RollPostL",
+  "RollPostR",
+  "StovlWells"
  ],
  "Motion": {
   "FanDoor": {
    "rot": [
-    70.0,
+    75.0,
     0.0,
     0.0
    ],
    "group": "FanDoor"
   },
-  "AuxDoorL": {
+  "FanVane0": {
    "rot": [
-    35.0,
+    70.0,
     0.0,
     0.0
    ],
-   "group": "AuxInlet"
+   "group": "FanLow"
   },
-  "AuxDoorR": {
+  "FanVane1": {
    "rot": [
-    35.0,
+    70.0,
     0.0,
     0.0
    ],
-   "group": "AuxInlet"
+   "group": "FanLow"
+  },
+  "FanVane2": {
+   "rot": [
+    70.0,
+    0.0,
+    0.0
+   ],
+   "group": "FanLow"
+  },
+  "FanVane3": {
+   "rot": [
+    70.0,
+    0.0,
+    0.0
+   ],
+   "group": "FanLow"
+  },
+  "FanVane4": {
+   "rot": [
+    70.0,
+    0.0,
+    0.0
+   ],
+   "group": "FanLow"
   },
   "FanLowL": {
    "rot": [
@@ -115,11 +209,53 @@
    ],
    "group": "FanLow"
   },
+  "AuxDoorL": {
+   "rot": [
+    35.0,
+    0.0,
+    0.0
+   ],
+   "group": "AuxInlet"
+  },
+  "AuxDoorR": {
+   "rot": [
+    35.0,
+    0.0,
+    0.0
+   ],
+   "group": "AuxInlet"
+  },
+  "NozzleA": {
+   "rot": [
+    31.667,
+    0.0,
+    0.0
+   ],
+   "group": "Nozzle"
+  },
+  "NozzleB": {
+   "rot": [
+    31.667,
+    0.0,
+    0.0
+   ],
+   "group": "Nozzle",
+   "parent": "NozzleA"
+  },
+  "NozzleC": {
+   "rot": [
+    31.667,
+    0.0,
+    0.0
+   ],
+   "group": "Nozzle",
+   "parent": "NozzleB"
+  },
   "RollDoorL": {
    "rot": [
     0.0,
     0.0,
-    60.0
+    70.0
    ],
    "group": "RollPost"
   },
@@ -127,7 +263,7 @@
    "rot": [
     0.0,
     0.0,
-    -60.0
+    -70.0
    ],
    "group": "RollPost"
   },
@@ -146,23 +282,6 @@
     -85.0
    ],
    "group": "Bay"
-  },
-  "NozzleA": {
-   "rot": [
-    47.5,
-    0.0,
-    0.0
-   ],
-   "group": "Nozzle"
-  },
-  "NozzleB": {
-   "rot": [
-    47.5,
-    0.0,
-    0.0
-   ],
-   "group": "Nozzle",
-   "parent": "NozzleA"
   },
   "GearNose": {
    "rot": [
@@ -185,6 +304,38 @@
     90.0,
     0.0,
     0.0
+   ],
+   "group": "Gear"
+  },
+  "GearDoorNL": {
+   "rot": [
+    0.0,
+    0.0,
+    -90.0
+   ],
+   "group": "Gear"
+  },
+  "GearDoorNR": {
+   "rot": [
+    0.0,
+    0.0,
+    90.0
+   ],
+   "group": "Gear"
+  },
+  "GearDoorL": {
+   "rot": [
+    0.0,
+    0.0,
+    -90.0
+   ],
+   "group": "Gear"
+  },
+  "GearDoorR": {
+   "rot": [
+    0.0,
+    0.0,
+    90.0
    ],
    "group": "Gear"
   }
