@@ -30,12 +30,13 @@ public:
 	void Init(USceneComponent* InAirframe, const FVector& InEyeLocal);
 	/** chase | hover | cockpit | deck; makes the first local player look through this camera */
 	void SetMode(FName InMode);
+	void UpdateInstruments(float FuelRatio, float LeverRatio, bool bInStovl, bool bGearDown);
 	FName GetMode() const { return Mode; }
 	UCameraComponent* GetCamera() const { return Cam; }
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
-	/** the panel flood light (candela) before Jet.PanelLight; physical, so it does not change with the time of day */
+	/** Base candela before time-of-day scaling and Jet.PanelLight. */
 	UPROPERTY(EditAnywhere, Category = "Jet|Look")
 	float PanelLightCandela = 3.f;
 
@@ -45,6 +46,20 @@ protected:
 	void UpdateLook();
 	/** the level's exposure volume and the sky director (looked up again every few seconds while missing) */
 	void FindLevelLook();
+	void InitFinishes();
+	void DrawPanel();
+	UPROPERTY(Transient)
+	TObjectPtr<class UTextureRenderTarget2D> Display;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> DisplayMat;
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialInstanceDynamic> CanopyMat;
+	float RefreshIn = 0.f;
+	float LastNight = -1.f;
+	float Fuel = -1.f;
+	float Lever = 0.f;
+	bool bStovl = false;
+	bool bGear = true;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UCameraComponent> Cam;

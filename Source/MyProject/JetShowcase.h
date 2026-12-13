@@ -26,6 +26,7 @@ class MYPROJECT_API AJetShowcaseActor : public AActor
 
 public:
 	AJetShowcaseActor();
+	static FTransform FindDeckSpawn(UWorld* World, AActor* CruiseShip);
 
 	/** reads the parts files and makes a mesh component per part on Owner (attached under Root); returns the pivots (cm) */
 	static TMap<FName, FVector> BuildAirframe(AActor* Owner, USceneComponent* Root, UJetStovlRigComponent* Rig,

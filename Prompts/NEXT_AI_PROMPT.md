@@ -14,14 +14,15 @@
    - 0 章：ユーザーとの約束
    - 3 章：作業の手順（ビルド・パッケージ・撮影）
    - 4 章：よくある落とし穴
+   - 1 章：次にやること
    - 2 章：いまの状態
-2. `README.md`：遊び方とフォルダ構成。
-3. 取りかかる作業のフェーズの設計書（`Prompts/Phase*.md`）。いちばん新しいのは `Prompts/Phase16_RealVoyage.md`（世界の航海）。
-4. `Prompts/AI_TIPS.md`：ビルド・コマンドレット・MCP・試験のはまり所（Claude のメモリ `~/.claude/.../memory/` の内容を、どの AI でも読めるように写したもの）。
+2. [AI_TIPS.md](AI_TIPS.md) で試験・ビルドの注意点を確認する。
+3. 対象フェーズの設計書。現在は [Phase 22](Phase22_F35B.md)。
+4. [README.md](../README.md) で遊び方とフォルダ構成を確認する。
 
 ルールの自動読み込み：
 - Claude Code：`CLAUDE.md` から `HANDOFF.md` が自動で読み込まれる。
-- Google Antigravity などの AI：リポジトリ直下の `AGENTS.md` が読み込まれる。どちらの場合も、上の 1〜4 を読む。
+- Codex と Google Antigravity の共通入口は [AGENTS.md](../AGENTS.md)。Codex の補足は [CODEX.md](../CODEX.md)。どの AI も上の 1〜4 を読む。
 
 ### ユーザーとの約束（HANDOFF.md 0 章の要約。必ず守る）
 
@@ -37,7 +38,11 @@
 
 ---
 
-## いちばん新しい状況（2026-12-11。これより下のすべてより優先）
+## いちばん新しい状況（2026-12-13）
+
+現在は `p22/integrate` で Phase 22 の飛行と表示を開発中。設定は v0.34.0。v0.35.0 は未公開。作業ツリーには未コミットの生成物もある。[HANDOFF.md](HANDOFF.md) 第1章の先頭と [Phase22_F35B.md](Phase22_F35B.md) の検証記録を優先する。以下は当時の作業記録。
+
+## 2026-12-11 の状況
 
 - ここから Google Antigravity に引き継ぐ（ユーザーの指示）。ルールは `AGENTS.md`（公開の手順・単体テスト・Claude 以外ができないこと）。
 - 公開している版は **v0.23.3**（main `5390390`、itch.io ポータブル版 `windows` `#2670459`〔自動差分更新対応〕）。配布は **itch.io ポータブル版一本**に統一（GitHub Releases は廃止・既存 15 件も削除済み）。取扱説明書はリポジトリ内の `Docs/WAVE_CREST_取扱説明書.md`（Markdown）を正本とする方針。

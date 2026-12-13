@@ -1,5 +1,6 @@
 ﻿#include "ShipVoyageComponent.h"
 #include "SubmarinePawn.h"
+#include "JetPawn.h"
 #include "ShipHarbourComponent.h"
 #include "HarbourVarietyComponent.h"
 #include "ShipAutopilotComponent.h"
@@ -458,6 +459,7 @@ void UShipVoyageComponent::MoveShip(const FVector& NewLocation, const float* New
 		// its torpedoes, missiles, wrecks and the weapon camera go with it
 		Sub->ShiftWithBoat(Move, NewYaw != nullptr);
 	}
+	for (TActorIterator<AJetPawn> It(GetWorld()); It; ++It) It->ShiftWithShip(Move);
 	V->ShiftOrigin(-Move);
 	for (TActorIterator<ASeaStateDirector> It(GetWorld()); It; ++It)
 	{
@@ -1112,6 +1114,12 @@ void UShipVoyageComponent::UpdateBanner()
 {
 	if (!Banner)
 	{
+		return;
+	}
+	// Keep the horizon clear of the ship's route and weather while the jet HUD is in use.
+	if (Cast<AJetPawn>(UGameplayStatics::GetPlayerPawn(this, 0)))
+	{
+		Banner->SetText(TEXT(""), TEXT(""));
 		return;
 	}
 	const UVoyageSubsystem* V = UVoyageSubsystem::Get(this);

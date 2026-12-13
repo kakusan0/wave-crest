@@ -51,6 +51,8 @@
 
 ## 5. 試験（ゲームのウィンドウだけを撮る）
 
+- UE の `-game` で F1 を押すと線画になったり F4 で塗装が白くなったりしたときは、ログの `Set new viewmode` を確認する。プロジェクトの `Config/DefaultInput.ini` で F1～F4 の既定の表示切替を除外した。エンジン側のファイルは変更しない。
+
 - 画面全体は撮らない（ユーザーのほかのアプリが写る）。本物のマウスも動かさない。
   - `SourceArt/Tools/session_tools/wincap2.ps1` で、ゲームのウィンドウにキーを送り（PostMessage）、PrintWindow で撮る。エディタ版は `-Proc UnrealEditor`。
 - エディタ版の `-game` で試すとき：

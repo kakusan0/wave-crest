@@ -1,4 +1,15 @@
-# フェーズ22：F-35B を飛ばす（強襲揚陸艦から発艦・着艦、兵装つき）
+# フェーズ22：F-35B の飛行・発着艦とリング演習
+
+## v0.35.0 の範囲（2026-12-13）
+
+今回の演習は K で始める架空のリング通過ゲーム。実在兵装の操作や発射は実装していない。下記の当初計画と公開対象を区別する。
+
+- 22b' は [操縦席](Phase22/cockpit.md) と [照明](Phase22/lighting.md) を参照。ペダルを独立させて全39パーツになった。スティック・スロットル・ペダルは入力に連動。H でヘルメット表示を切り替える。
+- リングは機体が開始時にいた位置を基準に固定する。3枚の通過面との交点を前フレームから補間して判定する。中心から半径の40%以内は100点、リング内は50点、外は0点。二重採点防止と一フレームで複数通過する場合も単体テスト済み。
+- 港の通し試験は `g_circuitPort_20261213_103224.log`。短距離離陸、巡航、STOVL 復帰後に同じ母艦に帰還し、指定地点との距離 4.73 m で接地、F4 で帰船。復路は `WITH_EDITOR` かつ `-JetCircuitTest` のときだけ入力を代行し、機体位置の直接変更はしない。
+- 外洋の通し試験は `g_circuitSea_20261213_103828.log`。3つのリングの累計点は 50 → 100 → 100。巡航後に同じ移動甲板へ帰還し、ホバリングから指定位置との距離 0.86 m で着艦、帰船した。`Saved/Shots/game/circuitSea_rings.png` と `circuitSea_touchdown.png` を参照。
+- 画面の右上で F1 ガイドと飛行状況を切り替える。飛行中は客船の航路バナーを隠す。海面と甲板の接地のみで、陸や艦橋への衝突判定は未対応。
+- 配布版の確認は `Saved/Logs/p22Package.txt`（Cook 0 error / 0 warning、BUILD SUCCESSFUL）、`p22Shipping.txt`（42秒後の応答）、`p22PostPackCheck.txt`（all downloads OK）。`Saved/Shots/game/ship035_deck.png`、`ship035_cockpit.png`、`ship035_rings.png`、`ship035_ship.png` で乗り換え、計器、リング、客船への復帰を確認。港・外洋の飛行通し試験はエディタ版で実施。
 
 ## 0. 決まったこと（ユーザー、2026-12-13）
 
@@ -58,12 +69,31 @@
 ## 2. 段階
 
 1. 22a 形（Blender）：`build_f35b.py`・`build_assault_ship.py` → `SourceArt/Jet/` → `phase22/p22_import_jet.py` → `/Game/CruiseShip/Meshes/Jet/`。
-2. 22a' テクスチャ：`build_jet_textures.py` → `SourceArt/Textures/Jet/`、マテリアル `M_JetPBR`・`M_JetGlass`（`phase22/p22_jet_materials.py`）。
+2. 22a' テクスチャ：`build_jet_textures.py` → `SourceArt/Textures/Jet/`、マテリアル `M_JetPBR`・`M_JetGlass`（`phase22/p22_materials.py`）。
 3. 22b 飛行：`JetMath.h`（単体テスト `phase22/tests/test_jet_math.cpp`）、`AJetPawn`、`AAssaultShipActor`、F4 で乗り換え。
 4. 22b' コックピットの中：計器盤の画面（2 分割の 1 枚画面）、サイドスティック・スロットル・ペダル、ヘルメット表示。
 5. 22c 兵装：機関砲（ガンポッド）、AIM-120、GBU-32。標的は演習標的だけ。
 
-（結果は下の 3 節以降に書く）
+### 22b 操縦用の機体（2026-12-13、ローカル）
+
+- `ShipKeyGuideComponent` で F4 の乗り換えと F1 のガイドを追加。`AJetPawn` は展示機と同じパーツを使用し、`JetMath` の位置と姿勢をゲーム座標に変換する。客船の入力を外し、戻ったら復元する。外洋での座標移動時は母艦と機体も追従させる。
+- 甲板は長方形の平面として判定する。港では静止、外洋では母艦が移動する。甲板外の地面判定は海面だけ。F4 での帰船は甲板での停止時か飛行終了後に限る。
+- 単体テストに静止・移動の両条件で浮上、ホバリング、着艦後の相対位置を追加。`Saved/Logs/p22unit.txt` で全件合格。`p22build.txt` で WaveCrestEditor ビルド成功。
+- `p22_jet.ps1` でゲーム窓に実際のキーを送る。`flightA` で F1/F4 と UE の表示切替が競合したため、プロジェクトの `DefaultInput.ini` で解除。`g_flightB_20261213_101153.log` と `flightB_bank.png` で通常表示と旋回中の計器を確認。
+- `-Tag seaC -Sea` は `g_seaC_20261213_101406.log` に母艦速度 7.7 m/s、浮上、着艦（高さ 21.85 m）、帰船、再搭乗、短距離離陸を記録。`seaC_land.png` に VSM の Non-Nanite Marking Job Queue overflow 警告あり。着艦は浮上した場所への降下で確認した。巡航からの帰還は別途確認が必要。
+- 夜の `lightAB_1.png` ～ `lightAB_3.png` は甲板灯の通常・消灯・25% の比較。消灯すると暖色の照り返しが減る一方、甲板線が暗くなるため既定値は維持した。
+- 港の `g_portD_20261213_101631.log` は浮上、着艦、帰船、再搭乗、短距離離陸、巡航への切替、STOVL への切替を記録した。`portD_cruise.png` は切替途中のため、後続のスクリプトは切替完了を待って撮影する。甲板の演出は海底へのトレースより機体から渡した甲板高を優先し、ログで surface 2000 を確認した。
+
+- 外洋の再試験は `g_seaE_20261213_101836.log`。移動甲板の浮上・着艦後に一度客船へ戻り、再搭乗して短距離離陸。切替待ちを入れた `seaE_cruise.png` で CRUISE・GEAR UP と上部ドアの閉鎖を確認し、STOVL への再切替も実行した。着艦時の VSM 警告は再現。
+
+### 甲板上での外装・内装の見直し（2026-12-13）
+
+- Blender の `f35b_body.py` で主翼上面の付け根に断面を追加し、尾部の左右の張り出しを先端側で細くした。Body のみ再出力・再インポート。作業前のローカル版は `Saved/DesignBackup_20261213_091626` に退避した。
+- `JetView` が機体ごとに塗装の光沢を抑え、キャノピーの外から見える金色を残しながら、操縦席では反射と着色を弱める。正面の甲板線と空を見通せるようにした。
+- 計器盤は 1000 × 400 の描画先を操縦席で約 10 Hz 更新する。白い数値、青緑の見出し、緑の水平線を使う。機体のワールド座標と回転から高さ・方位・姿勢を表示する。甲板上で表示される 22 m はワールド原点からの高さ。下端のラベルは画面デザインで、操作は未実装。
+- `run_unit_tests.bat` は全件成功。WaveCrestEditor の `-game` で `Jet.Show deck` を実行し、37 パーツ（可動 25）を読み込んだ。画像は `Saved/Shots/game` 内。初期比較は `designA_1.png`、昼の操縦席・後方・前方は `designC_1.png` ～ `designC_3.png`。夜の初回は `designNight_1.png` と `designNight_2.png`。飛行中やパッケージ版の表示は未検証。
+
+- 夜の補助灯を弱めて再ビルドし、`designNightB_1.png` と `designNightB_2.png` を撮影。数値と甲板線は読める。補助灯の変更だけでは計器盤周囲の明るさに大きな差が出ず、甲板灯の影響は切り分けが必要。
 
 ## 3. 作り方の分け方（2026-12-13、/batch の追加要件のため）
 

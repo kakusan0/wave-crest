@@ -101,6 +101,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> Mapping;
 	UPROPERTY(Transient) TObjectPtr<UInputMappingContext> VesselMapping;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> VesselAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> JetAction;
+	UPROPERTY(Transient) TObjectPtr<class AJetPawn> Jet;
+	void ToggleJet();
 	UPROPERTY(Transient) TObjectPtr<class ASubmarinePawn> Submarine;
 	/** O while commanding the submarine (the ship's mapping, which holds O, is off then) */
 	UPROPERTY(Transient) TObjectPtr<class UInputAction> SubMapAction;

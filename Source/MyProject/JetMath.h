@@ -295,8 +295,8 @@ namespace JetMath
 			wantRates.Z += -beta * 1.5f * auth;
 			if (!s.bOnGround)
 			{
-				// the flow pulls the nose toward the velocity (stability), weak at high alpha
-				wantRates.Y += -alpha * 0.35f * auth * (s.bStall ? 2.f : 0.f);
+				// Preserve the game's neutral-stick pitch hold outside a stall.
+				if (s.bStall) wantRates.Y -= alpha * 0.7f * auth;
 			}
 		}
 		else
@@ -319,7 +319,9 @@ namespace JetMath
 			float needUp = need.Z, needFwd = need.Dot(heading);
 			const float needLat = need.Dot(side);
 			const float wingUp = aero.Z;
-			if (s.bOnGround)
+			// A stationary player can request a vertical hop from a landing spot.
+			const bool liftFromSpot = in.Pitch > 0.f && in.SpeedCmdKn == 0.f && std::fabs(fwdNow) < 0.5f && !in.bBrake;
+			if (s.bOnGround && !liftFromSpot)
 			{
 				// the short take-off run: full power along the deck, the lift system only unloads the wheels
 				needFwd = in.SpeedCmdKn * KnToMs > fwdNow + 0.5f ? 1e7f : needFwd;
@@ -351,7 +353,9 @@ namespace JetMath
 			s.Spool = Clamp(s.ThrustN / VertThrustN, 0.f, 1.f);
 			// attitude: wings level in the hover (lateral by the roll posts / a small bank), bank to turn at speed;
 			// the nose comes up as the lift vector tilts back to slow down
-			const float bankWant = bHover ? Clamp(ToDeg(std::atan2(needLat, needUp > 1 ? needUp : 1.f)), -8.f, 8.f) : in.Roll * 30.f;
+			// +Roll means right.  "side" is left in this coordinate frame, hence the minus sign:
+			// a rightward translation needs a right-wing-down bank, not the opposite.
+			const float bankWant = bHover ? Clamp(-ToDeg(std::atan2(needLat, needUp > 1 ? needUp : 1.f)), -8.f, 8.f) : in.Roll * 30.f;
 			const float tilt = needUp > 1.f ? ToDeg(std::atan2(backN, needUp)) : 0.f;
 			const float pitchWant = (bHover ? 4.f : Clamp(4.f + ToDeg(std::atan2(s.Vel.Z, fwdNow > 1 ? fwdNow : 1.f)) * 0.6f, -10.f, 15.f)) + tilt;
 			// lateral push from the roll posts / bank (small, so the hover stays wings level)
@@ -441,14 +445,24 @@ namespace JetMath
 
 	inline void Step(FState& s, const FInput& in, const FGround& gnd, float Dt)
 	{
+		// Tick may call us with zero (for example while a world is pausing).  Apart from doing
+		// needless work that used to divide the ground-friction term by zero.
+		if (!(Dt > 0.f))
+		{
+			return;
+		}
+		s.bLanded = false;
 		int n = static_cast<int>(std::ceil(Dt / (1.f / 120.f)));
 		n = n < 1 ? 1 : (n > 24 ? 24 : n);
+		bool bLandedAny = false;
 		for (int i = 0; i < n; ++i)
 		{
 			FGround g = gnd;
 			g.Z = gnd.Z + gnd.Vel.Z * (Dt / n) * i;
 			StepOnce(s, in, g, Dt / n);
+			bLandedAny = bLandedAny || s.bLanded;
 		}
+		s.bLanded = bLandedAny;
 	}
 
 	/** The glide slope / approach advice for the HUD: distance (m) and height (m) above the deck spot. */

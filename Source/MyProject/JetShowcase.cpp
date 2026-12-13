@@ -373,3 +373,8 @@ namespace
 			}
 		}));
 }
+
+FTransform AJetShowcaseActor::FindDeckSpawn(UWorld* World, AActor* CruiseShip)
+{
+	return OpenWaterFor(World, CruiseShip);
+}

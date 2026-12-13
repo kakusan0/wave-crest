@@ -219,7 +219,7 @@ def build_body():
     bmesh.ops.delete(C.P.bm, geom=dele, context="FACES")
     # wings: biconvex 4.5 % section, root LE (1.9, 1.2) .. tip LE (-1.13, 5.35); the LE line meets the chine at x ~1.45
     for side in (1, -1):
-        lift_surface(C, side, 1.9, 5.3, 1.2, -1.13, 1.55, 5.35, -0.10, -0.02, 0.045)
+        lift_surface(C, side, 1.9, 5.3, 1.2, -1.13, 1.55, 5.35, -0.10, -0.02, 0.045, shoulder=True)
         # a small strake that carries the chine edge into the wing leading edge
         lift_surface(C, side, 2.25, 2.6, 1.55, 1.24, 1.9, 2.1, -0.10, -0.10, 0.04, ns=3)
     # tail booms either side of the nozzle: they carry the canted fins and the stabilisers
@@ -240,9 +240,11 @@ def build_body():
 CHORD = [0.0, 0.03, 0.1, 0.2, 0.3, 0.42, 0.55, 0.68, 0.8, 0.9, 0.97, 1.0]   # support loops at 3 % and 97 %
 
 
-def lift_surface(C, side, root_le, root_c, root_y, tip_le, tip_c, tip_y, zr, zt, thick, ns=6):
+def lift_surface(C, side, root_le, root_c, root_y, tip_le, tip_c, tip_y, zr, zt, thick, ns=6, shoulder=False):
     """a wing-like surface (the top and bottom rows share the LE / TE points); creased LE, TE and tip"""
     spans = [j / ns for j in range(ns + 1)]
+    if shoulder:
+        spans.extend([0.06, 0.12, 0.20, 0.26, 0.38, 0.44])
     if ns >= 4:
         spans.append(0.93)      # a support loop next to the tip
     spans = sorted(set(round(s, 4) for s in spans))
@@ -256,7 +258,11 @@ def lift_surface(C, side, root_le, root_c, root_y, tip_le, tip_c, tip_y, zr, zt,
         for c in CHORD:
             xx = le - ch * c
             th = thick * ch * 2 * c * (1 - c) * (1.0 if c > 0.02 else 0.6)
-            rt.append(Vector((xx, side * y, z + th)))
+            # Fade the upper shoulder into the wing. Keep the lower surface and rim fixed
+            # so the separate underside panels and the sharp outline still meet.
+            t = max(0.0, 1.0 - s / 0.46) if shoulder else 0.0
+            crown = 0.63 * t * t * (3 - 2 * t) * (4 * c * (1 - c)) ** 1.5
+            rt.append(Vector((xx, side * y, z + th + crown)))
             rb.append(Vector((xx, side * y, z - th)))
         top.append(rt)
         bot.append(rb)
@@ -277,7 +283,7 @@ def boom(C, side):
     fuselage) .. -7.8, closed at the back"""
     yc, hy, zt, zb = 1.12, 0.33, 0.30, -0.24
     xs = [-3.0, -3.6, -4.2, -5.0, -5.8, -6.6, -7.3, -7.65, -7.8]
-    sc = [0.35, 0.7, 0.95, 1.0, 1.0, 1.0, 1.0, 0.97, 0.9]
+    sc = [0.35, 0.7, 0.95, 1.0, 1.0, 1.0, 0.84, 0.54, 0.30]
     k = 16
     rows = []
     for x, f in zip(xs, sc):

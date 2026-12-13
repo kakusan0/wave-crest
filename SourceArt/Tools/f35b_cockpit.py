@@ -4,7 +4,8 @@ the side-stick and the throttle. Writes their FBX and F35B_parts_cockpit.json (a
 Parts (SourceArt/Jet/SM_F35B_<name>.fbx; Prompts/Phase22/cockpit.md has the layout and how to rebuild them by hand):
   Canopy    pivot "Canopy" (the front hinge), Motion group Canopy: two skins 18 mm apart (glass), sill frame, bow, aft fairing
   Cockpit   static: tub, floor, side walls and consoles with switch panels, instrument-panel body, glare shield, ISD,
-            gear handle, rudder pedals, rear bulkhead, the deck patches that close the body's cockpit opening
+            gear handle, rear bulkhead, the deck patches that close the body's cockpit opening
+  PedalL/R  separate meshes hinged below the panel
   PcdBezel  static: the frame of the 20 x 8 in panoramic display, its keys and knobs, the housing
   PcdGlass  pivot "PcdGlass" (= "Screen", the centre of the glass face): the touch glass, UV 0..1 over the picture area
   Seat      static: US16E-like ejection seat (no maker marks or text)
@@ -479,14 +480,17 @@ def build_cockpit():
     # --- rudder pedals: arms from under the panel, pedal plates with rubber treads and heel stops
     pr = Matrix.Rotation(math.radians(-25), 3, "Y")
     for s in (1, -1):
+        name = "PedalL" if s > 0 else "PedalR"
+        pedal = Part("SM_F35B_" + name)
         pv = Vector((2.92, s * 0.14, 0.30))
         foot = Vector((2.92, s * 0.14, -0.12))
-        tube(P, [pv, foot], 0.012, MT, seg=8, smooth=False)
+        tube(pedal, [pv, foot], 0.012, MT, seg=8, smooth=False)
         P.cyl(pv + V(0, -0.04, 0), pv + V(0, 0.04, 0), 0.02, 0.02, 12, MT)
-        rbox(P, foot + V(-0.01, 0, 0), (0.025, 0.11, 0.21), MT, r=0.006, rot=pr)
+        rbox(pedal, foot + V(-0.01, 0, 0), (0.025, 0.11, 0.21), MT, r=0.006, rot=pr)
         for k in range(5):
-            rbox(P, foot + pr @ V(-0.015, 0, -0.08 + k * 0.04), (0.006, 0.09, 0.012), RB, r=0.002, rot=pr)
-        rbox(P, foot + pr @ V(-0.02, 0, -0.11), (0.05, 0.12, 0.015), MT, r=0.004, rot=pr)
+            rbox(pedal, foot + pr @ V(-0.015, 0, -0.08 + k * 0.04), (0.006, 0.09, 0.012), RB, r=0.002, rot=pr)
+        rbox(pedal, foot + pr @ V(-0.02, 0, -0.11), (0.05, 0.12, 0.015), MT, r=0.004, rot=pr)
+        pedal.finish(pivot=pivot(name, pv), uv="box")
     # --- rear bulkhead behind the seat (parallel to the seat back), from the floor to the deck
     tan18 = math.tan(math.radians(18))
 

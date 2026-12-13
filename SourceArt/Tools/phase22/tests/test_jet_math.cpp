@@ -1,7 +1,10 @@
 // Phase 22b: unit tests for the F-35B flight model in Source/MyProject/JetMath.h (no engine needed).
 #include "JetMath.h"
+#include "JetCircuitTest.h"
+#include "JetRings.h"
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 using namespace JetMath;
 static int Fails = 0;
@@ -36,6 +39,22 @@ static void Run(FState& s, const FInput& in, const FGround& g, float Seconds)
 
 int main()
 {
+	{
+		FJetRings r;
+		r.Advance({1600,0,50});
+		CHECK(r.Next==0 && r.Score==0);
+		r.Start({0,0,30});
+		r.Advance({1400,0,88});
+		CHECK(r.Next==3 && r.Score==300);
+		r.Advance({0,0,30});
+		r.Advance({1400,0,88});
+		CHECK(r.Score==300);
+		r.Start({0,48,43});
+		r.Advance({380,48,43});
+		CHECK(r.Score==50);
+		r.Advance({800,49,68});
+		CHECK(r.Next==2 && r.Score==50);
+	}
 	// engine and aerodynamics
 	CHECK(std::fabs(EngineThrustN(1.f, 0.f) - MilThrustN) < 1.f);
 	CHECK(std::fabs(EngineThrustN(1.15f, 0.f) - ABThrustN) < 1.f);
@@ -131,6 +150,31 @@ int main()
 		Run(w, in, sea, 5.f);
 		CHECK(w.bCrashed);
 	}
+	// A vertical hop, hands-off hover and return to the same moving spot.
+	for (float Speed : {0.f, 7.7f})
+	{
+		FGround deck;
+		deck.bHas = true;
+		deck.Z = 20.f;
+		deck.Vel = deck.RefVel = {Speed,0,0};
+		FState s;
+		s.Pos.Z = deck.Z + GearHeightM;
+		s.Vel = deck.Vel;
+		s.bStovl = true;
+		s.DoorsOpen = 1;
+		s.NozzleDeg = 90;
+		FInput in;
+		in.Pitch = 1;
+		Run(s,in,deck,5.f);
+		CHECK(!s.bOnGround && s.Pos.Z > 25.f);
+		in.Pitch = 0;
+		Run(s,in,deck,6.f);
+		CHECK(std::fabs(s.Vel.Z) < 0.2f);
+		in.Pitch = -1;
+		Run(s,in,deck,8.f);
+		CHECK(s.bOnGround && !s.bCrashed);
+		CHECK(std::fabs(s.Pos.X - Speed*19.f) < 2.f);
+	}
 	// on a moving deck with the brakes on, the aircraft goes along with the ship
 	{
 		FGround deck;
@@ -199,7 +243,8 @@ int main()
 		CHECK(!s.bOnGround && s.Pos.X < 1200.f);
 		in.Pitch = 0.f;
 		Run(s, in, open, 10.f);
-		CHECK(s.Pos.Z > 100.f && !s.bStall);
+		CHECK(s.Pos.Z > 100.f);
+		CHECK(!s.bStall);
 		in.Roll = 1.f;
 		Run(s, in, open, 0.5f);
 		CHECK(std::fabs(s.BankDeg()) > 30.f);
@@ -215,6 +260,56 @@ int main()
 		CHECK(s.Vel.Len() < 2.f);
 		CHECK(std::fabs(s.Pos.Z - 300.f) < 25.f);
 		CHECK(s.NozzleDeg > 80.f);
+	}
+	// Hover right is right-wing-down (+ bank).  This guards the y-left frame's sign convention.
+	{
+		FState s = Hovering(80.f, 1500.f, 540.f);
+		FInput in;
+		in.Roll = 1.f;
+		Run(s, in, open, 0.7f);
+		CHECK(s.BankDeg() > 0.5f);
+	}
+	// A long frame is split into substeps; an early touchdown must not be cleared by the later substeps.
+	{
+		FGround deck;
+		deck.bHas = true;
+		deck.Z = 0.f;
+		FState s = Hovering(GearHeightM + 0.03f, 1500.f, 0.f);
+		s.Vel.Z = -2.f;
+		Step(s, FInput(), deck, 0.05f);
+		CHECK(s.bLanded && s.bOnGround);
+		const FState before = s;
+		Step(s, FInput(), deck, 0.f);
+		CHECK(std::isfinite(s.Pos.X) && std::isfinite(s.Vel.X));
+		CHECK(std::fabs(s.Pos.Z - before.Pos.Z) < 1e-6f);
+	}
+	for (float Speed : {0.f,7.7f})
+	{
+		FState s = Hovering(96.f,FuelMaxKg*.47f,0.f);
+		s.Pos.X = 1750.f;
+		s.Pos.Y = -300.f;
+		s.Vel = {90.f,-15.f,10.f};
+		s.Att = Q4::FromHPB(10,7,0);
+		s.DoorsOpen = 0;
+		s.NozzleDeg = 0;
+		FJetCircuitTest replay;
+		FGround g;
+		g.bHas = true;
+		FInput cmd;
+		const float dt = 1.f/60.f;
+		for (int i=0; i<60*240 && !s.bOnGround; ++i)
+		{
+			const V3 spot(Speed*i*dt,0,20);
+			const V3 offset = spot-s.Pos;
+			g.bWater = std::fabs(offset.X)>110.f || std::fabs(offset.Y)>12.f;
+			g.Z = g.bWater ? 0.f : 20.f;
+			g.RefVel = std::hypot(offset.X,offset.Y)<400.f ? V3(Speed,0,0) : V3();
+			g.Vel = g.bWater ? V3() : V3(Speed,0,0);
+			replay.Input(s,cmd,spot,g.RefVel,dt);
+			Step(s,cmd,g,dt);
+		}
+		std::printf("return %.1f t=%.1f delta=%.2f %.2f height=%.2f speed=%.2f\n",Speed,replay.Elapsed,s.Pos.X-Speed*replay.Elapsed,s.Pos.Y,s.Pos.Z,s.Vel.Len());
+		CHECK(replay.Descending && s.bOnGround && !s.bCrashed && !g.bWater);
 	}
 	// fuel burns, faster on afterburner
 	CHECK(FuelFlowKgS(178000.f, true, false) > 2.f * FuelFlowKgS(125000.f, false, false));

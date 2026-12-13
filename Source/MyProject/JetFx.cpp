@@ -114,6 +114,8 @@ float UJetFxComponent::FindSurfaceZ(const FVector& P) const
 		}
 		return Fallback;
 	}
+	// The carrier has no collision. A trace would find the harbour floor under it.
+	if (HeightM >= 0.f) return Fallback;
 	UWorld* W = GetWorld();
 	if (!W)
 	{

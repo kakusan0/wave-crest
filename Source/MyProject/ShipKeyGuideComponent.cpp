@@ -2,6 +2,9 @@
 #include "ShipWaveCamComponent.h"
 #include "ShipDeckCamComponent.h"
 #include "SubmarinePawn.h"
+#include "JetPawn.h"
+#include "JetShowcase.h"
+#include "AssaultShip.h"
 #include "ShipHarbourComponent.h"
 #include "WorldMapWidget.h"
 #include "VoyageSubsystem.h"
@@ -254,6 +257,9 @@ void UShipKeyGuideComponent::SetupInput()
 	VesselAction->ValueType = EInputActionValueType::Boolean;
 	VesselAction->bConsumeInput = false;
 	VesselMapping->MapKey(VesselAction, EKeys::F2);
+	JetAction = NewObject<UInputAction>(this, TEXT("IA_Jet"));
+	JetAction->ValueType = EInputActionValueType::Boolean;
+	VesselMapping->MapKey(JetAction, EKeys::F4);
 	SubMapAction = NewObject<UInputAction>(this, TEXT("IA_SubWorldMap"));
 	SubMapAction->ValueType = EInputActionValueType::Boolean;
 	SubMapAction->bConsumeInput = false;
@@ -360,6 +366,7 @@ void UShipKeyGuideComponent::SetupInput()
 	Sub->AddMappingContext(Mapping, 210);
 	Sub->AddMappingContext(VesselMapping, 220);
 	EI->BindAction(VesselAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleVessel);
+	EI->BindAction(JetAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::ToggleJet);
 	EI->BindAction(SubMapAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWorldMap);
 	EI->BindAction(SubWeatherAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubWeather);
 	EI->BindAction(SubTimeAction, ETriggerEvent::Started, this, &UShipKeyGuideComponent::SubTime);
@@ -470,7 +477,7 @@ void UShipKeyGuideComponent::CallShipFunction(const TCHAR* Name)
 
 void UShipKeyGuideComponent::SubWeather()
 {
-	if (CurrentContext() == TEXT("sub"))
+	if (Jet || CurrentContext() == TEXT("sub"))
 	{
 		CallShipFunction(TEXT("CycleWeather"));   // on the ship the Blueprint's own Y does it
 	}
@@ -498,7 +505,7 @@ void UShipKeyGuideComponent::ToggleFilming()
 
 void UShipKeyGuideComponent::SubTime()
 {
-	if (CurrentContext() == TEXT("sub"))
+	if (Jet || CurrentContext() == TEXT("sub"))
 	{
 		CallShipFunction(TEXT("CycleTimeOfDay"));
 	}
@@ -560,6 +567,7 @@ void UShipKeyGuideComponent::ToggleGuide()
 
 FString UShipKeyGuideComponent::CurrentContext() const
 {
+	if (Jet) return TEXT("jet");
 	const AActor* Ship = GetOwner();
 	if (Submarine)
 	{
@@ -596,7 +604,7 @@ void UShipKeyGuideComponent::Refresh()
 	if (!bOpen)
 	{
 		// closed: only a small reminder of how to open it
-		Panel->Show(TEXT("F1：操作ガイド"), {});
+		Panel->Show(Jet ? Jet->Status() : FString(TEXT("F1：操作ガイド")), {});
 		Context = TEXT("closed");
 		return;
 	}
@@ -641,7 +649,21 @@ void UShipKeyGuideComponent::Refresh()
 		K({TEXT("9")}, TEXT("早送り（×1〜×8）")),
 	};
 	FString Title = TEXT("操作ガイド（F1 で閉じる）");
-	if (C == TEXT("sub"))
+	if (C == TEXT("jet"))
+	{
+		AddG(TEXT("F-35B"), {
+			K({TEXT("W"), TEXT("S")}, TEXT("速度設定／巡航時は出力")),
+			K({TEXT("↓"), TEXT("↑")}, TEXT("上昇／下降")),
+			K({TEXT("←"), TEXT("→")}, TEXT("横移動／旋回")),
+			K({TEXT("A"), TEXT("D")}, TEXT("向きを変える")),
+			K({TEXT("V")}, TEXT("STOVL／巡航")), K({TEXT("G")}, TEXT("脚")),
+			K({TEXT("B")}, TEXT("減速・ブレーキ")), K({TEXT("C")}, TEXT("視点切替")),
+			K({TEXT("H")}, TEXT("操縦席のヘルメット表示")),
+			K({TEXT("K")}, TEXT("甲板でリング演習を開始／終了")),
+			K({TEXT("F4")}, TEXT("甲板で停止後または飛行終了後に客船へ")),
+		});
+	}
+	else if (C == TEXT("sub"))
 	{
 		AddG(TEXT("潜水艦 SSN-01「アビス」（架空）"), {
 			K({TEXT("W"), TEXT("S")}, TEXT("号令（後進全速〜前進全速の 7 段）")),
@@ -741,6 +763,7 @@ void UShipKeyGuideComponent::Refresh()
 			});
 		}
 		TArray<FKeyGuideLine> SteerPlus = Steer;
+		if (C != TEXT("docked")) SteerPlus.Add(K({TEXT("F4")}, TEXT("F-35B に乗り換える")));
 		if (C == TEXT("voyage"))
 		{
 			SteerPlus.Add(Crab);
@@ -798,7 +821,7 @@ void UShipKeyGuideComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		HideHudKeyLine();
 	}
-	if (bOpen)
+	if (bOpen || Jet)
 	{
 		Refresh();
 	}
@@ -818,8 +841,51 @@ void UShipKeyGuideComponent::SetShipHudVisible(bool bVisible)
 	}
 }
 
+void UShipKeyGuideComponent::ToggleJet()
+{
+	APawn* Ship = Cast<APawn>(GetOwner());
+	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
+	if (!Ship || !PC || !PC->GetLocalPlayer() || WorldMap || Submarine) return;
+	auto* Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+	if (!Sub) return;
+	auto* ShipMapping = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/CruiseShip/Input/IMC_Ship.IMC_Ship"));
+	if (Jet)
+	{
+		if (!Jet->CanLeave()) return;
+		PC->Possess(Ship);
+		Jet->Destroy();
+		Jet = nullptr;
+		if (ShipMapping && !Sub->HasMappingContext(ShipMapping)) Sub->AddMappingContext(ShipMapping, 0);
+		if (!Sub->HasMappingContext(Mapping)) Sub->AddMappingContext(Mapping, 210);
+		SetShipHudVisible(true);
+		UE_LOG(LogTemp, Log, TEXT("JetPawn: returned to ship"));
+	}
+	else
+	{
+		const FString C = CurrentContext();
+		if (PC->GetPawn() != Ship || (C != TEXT("port") && C != TEXT("voyage"))) return;
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FTransform Spawn = AJetShowcaseActor::FindDeckSpawn(GetWorld(), Ship);
+		auto* Carrier = GetWorld()->SpawnActor<AAssaultShipActor>(AAssaultShipActor::StaticClass(),Spawn,SP);
+		if (!Carrier) return;
+		auto* VC = Ship->FindComponentByClass<UShipVoyageComponent>();
+		if (VC && VC->Stage == EVoyageStage::OpenSea) Carrier->SpeedMs = 7.7f;
+		Jet = GetWorld()->SpawnActor<AJetPawn>(AJetPawn::StaticClass(),Spawn,SP);
+		if (!Jet) { Carrier->Destroy(); return; }
+		if (ShipMapping) Sub->RemoveMappingContext(ShipMapping);
+		Sub->RemoveMappingContext(Mapping);
+		SetShipHudVisible(false);
+		PC->Possess(Jet);
+		Jet->StartOnDeck(Carrier);
+	}
+	Context.Reset();
+	Refresh();
+}
+
 void UShipKeyGuideComponent::ToggleVessel()
 {
+	if (Jet) return;
 	APawn* Ship = Cast<APawn>(GetOwner());
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
 	UEnhancedInputLocalPlayerSubsystem* Sub = PC ? ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()) : nullptr;
