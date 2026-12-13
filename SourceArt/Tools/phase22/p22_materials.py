@@ -139,6 +139,7 @@ def finish(m):
 
 # ---------------------------------------------------------------- M_JetPBR
 m = fresh("M_JetPBR")
+MEL.set_material_usage(m, unreal.MaterialUsage.MATUSAGE_NANITE)
 m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
 m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
 node, con, op, lerp, sp, vp, const, tex, one = kit(m)

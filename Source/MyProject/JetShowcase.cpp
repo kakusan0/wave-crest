@@ -129,6 +129,14 @@ TMap<FName, FVector> AJetShowcaseActor::BuildAirframe(AActor* Owner, USceneCompo
 		}
 		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(Owner, FName(*(TEXT("Part_") + N.ToString())));
 		C->SetStaticMesh(Mesh);
+		// Bound the number of overlapping VSM casters near the pilot's eye.
+		// Recesses, hinges and controls still receive shadows from the outer surfaces.
+		static const TSet<FName> ShadowCasters = {
+			TEXT("Body"), TEXT("Cockpit"), TEXT("Seat"), TEXT("FanDoor"),
+			TEXT("GearNose"), TEXT("GearL"), TEXT("GearR"), TEXT("StabL"), TEXT("StabR"),
+			TEXT("NozzleA"), TEXT("NozzleB"), TEXT("NozzleC")
+		};
+		C->SetCastShadow(ShadowCasters.Contains(N));
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		const FName P = ParentOf(N);

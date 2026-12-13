@@ -6,6 +6,7 @@
 #include "JetStovlRig.h"
 #include "JetFx.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
 
@@ -33,6 +34,34 @@ AJetPawn::AJetPawn()
 void AJetPawn::StartOnDeck(AAssaultShipActor* Deck)
 {
 	Carrier = Deck;
+	LoadObstacles();
+#if WITH_EDITOR
+	if (FParse::Param(FCommandLine::Get(),TEXT("JetObstacleTest")))
+	{
+		auto Probe = [this](FTransform Frame,FVector A,FVector B,FName Expected)
+		{
+			float T = 1;
+			const auto Hit = SweepObstacles(FTransform(Frame.GetRotation(),Frame.TransformPosition(A)),
+				FTransform(Frame.GetRotation(),Frame.TransformPosition(B)),T);
+			return Hit == Expected && (Hit.IsNone() || (T > 0 && T < 1));
+		};
+		bool Land = false;
+		for (auto& Weak : Shores)
+		{
+			const auto* M = Weak.Get();
+			if (M && !M->GetOwner()->IsHidden() && M->GetStaticMesh()->GetName().EndsWith(TEXT("_Land")))
+			{
+				const FVector Centre = M->GetStaticMesh()->GetBoundingBox().GetCenter();
+				Land |= Probe(M->GetComponentTransform(),{0,Centre.Y,50000},{0,Centre.Y,0},TEXT("LAND"));
+			}
+		}
+		const bool Bridge = Probe(LastDeck,{-5000,1260,2300},{6000,1260,2300},TEXT("BRIDGE"));
+		const bool Wing = Probe(LastDeck,{-5000,500,2300},{6000,500,2300},TEXT("BRIDGE"));
+		const bool Clear = Probe(LastDeck,{-11200,-400,2185},{12000,-400,2185},NAME_None)
+			&& Probe(LastDeck,{-5000,1260,6000},{6000,1260,6000},NAME_None);
+		UE_LOG(LogTemp,Log,TEXT("Jet obstacles: land=%d bridge=%d wing=%d clear=%d"),Land,Bridge,Wing,Clear);
+	}
+#endif
 	AddTickPrerequisiteActor(Deck);
 	const FVector Start = Deck->GetActorTransform().TransformPosition(FVector(
 		Deck->StartXCm, Deck->LaneYCm, Deck->DeckZCm + JetMath::GearHeightM * 100.f));
@@ -79,6 +108,7 @@ void AJetPawn::ShiftWithShip(const FVector& Delta)
 {
 	if (!IsValid(Carrier)) return;
 	Carrier->AddActorWorldOffset(Delta);
+	LastDeck.AddToTranslation(Delta);
 	CourseOrigin.AddToTranslation(Delta);
 	AddActorWorldOffset(Delta);
 	State.Pos = ToFlight(GetActorLocation());
@@ -91,7 +121,8 @@ bool AJetPawn::CanLeave() const
 
 FString AJetPawn::Status() const
 {
-	if (State.bCrashed) return TEXT("F-35B   |   END   |   F4");
+	if (State.bCrashed) return Impact.IsNone() ? FString(TEXT("F-35B   |   END   |   F4")) :
+		FString::Printf(TEXT("F-35B   |   %s   |   F4"),*Impact.ToString());
 	return FString::Printf(TEXT("F-35B   %s   %.0f kn   %.0f m   %s   %s   |   F1"),
 		State.bStovl ? TEXT("STOVL") : TEXT("CRUISE"), RelativeSpeed / JetMath::KnToMs,
 		State.Pos.Z, State.bGearDown ? TEXT("GEAR DOWN") : TEXT("GEAR UP"),
@@ -213,6 +244,22 @@ void AJetPawn::Tick(float Dt)
 #endif
 	const bool WasGrounded = State.bOnGround;
 	JetMath::Step(State, Command, Ground, Dt);
+	RefreshTime -= Dt;
+	if (RefreshTime <= 0) RefreshShores();
+	float Fraction = 1;
+	FTransform Next(FRotator(State.PitchDeg(),State.HeadingDeg(),State.BankDeg()),ToWorldCm(State.Pos));
+	Impact = SweepObstacles(GetActorTransform(),Next,Fraction);
+	LastDeck = Carrier->GetActorTransform();
+	if (!Impact.IsNone())
+	{
+		const FTransform Target = Next;
+		Next.Blend(GetActorTransform(),Target,Fraction);
+		State.Pos = ToFlight(Next.GetLocation());
+		State.bCrashed = true;
+		State.bOnGround = false;
+		State.ThrustN = 0;
+		UE_LOG(LogTemp,Log,TEXT("JetPawn: impact=%s"),*Impact.ToString());
+	}
 	bOnDeck = Over && State.bOnGround;
 #if WITH_EDITOR
 	if (bRunCircuit && State.bOnGround)
@@ -225,7 +272,7 @@ void AJetPawn::Tick(float Dt)
 	}
 #endif
 	RelativeSpeed = (State.Vel - Ground.RefVel).Len();
-	SetActorLocationAndRotation(ToWorldCm(State.Pos),FRotator(State.PitchDeg(),State.HeadingDeg(),State.BankDeg()));
+	SetActorTransform(Next);
 	Rig->GearUp = FMath::FInterpConstantTo(Rig->GearUp,State.bGearDown ? 0.f : 1.f,Dt,.5f);
 	Rig->STOVL_Blend = State.DoorsOpen;
 	Fx->HeightM = State.Pos.Z - Ground.Z;

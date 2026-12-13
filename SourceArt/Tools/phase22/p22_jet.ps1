@@ -9,12 +9,14 @@ $log="$root/Saved/Logs/$name"
 $editor='C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe'
 $extra=if ($Sea) { '-ExecCmds="Voyage.Plan Yokosuka Busan,Voyage.Later 12 Voyage.Depart"' } else { '' }
 if ($Circuit) { $extra+=' -JetCircuitTest' }
+if ($Cockpit -and !$Sea) { $extra+=' -JetObstacleTest' }
+if ($env:P22_VSM_DIAG -and !$Sea) { $extra+=' -ExecCmds="r.Shadow.Virtual.NonNanite.NumPageAreaDiagSlots -1,r.Shadow.Virtual.NonNanite.LargeInstancePageAreaThreshold 250"' }
 $p=Start-Process $editor -PassThru -ArgumentList "`"$root/WaveCrest.uproject`" -game -windowed -ResX=1600 -ResY=900 -nosplash -CrewVoice=off -log=$name $extra"
 function Wait-JetEvent([string]$Pattern,[int]$Seconds=12) {
     $end=(Get-Date).AddSeconds($Seconds)
     do {
         if ($p.HasExited) { throw "Editor exited. See $log" }
-        if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'JetCircuit: FAIL|JetPawn: .*crash=1|Fatal error|Ensure condition failed|Assertion failed|LogWindows: Error' -Quiet)) { throw "Game error in $log" }
+        if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'JetCircuit: FAIL|JetPawn: .*crash=1|Fatal error|Ensure condition failed|Assertion failed|LogWindows: Error|Non-Nanite Marking Job Queue overflow|missing usage flag Nanite|Jet obstacles unavailable' -Quiet)) { throw "Game error in $log" }
         if ((Test-Path $log) -and (Select-String -Path $log -Pattern $Pattern -Quiet)) { return }
         Start-Sleep -Milliseconds 400
     } while ((Get-Date) -lt $end)
@@ -34,6 +36,7 @@ try {
     if ($Cockpit) {
         Invoke-JetInput 'T,F4,F1,C' 'night'
         Wait-JetEvent 'JetPawn: deck ready, parts=39'
+        if (!$Sea) { Wait-JetEvent 'Jet obstacles: land=1 bridge=1 wing=1 clear=1' }
         Wait-JetEvent 'JetPawn: view=cockpit'
         Invoke-JetInput 'H' 'clear'
         Invoke-JetInput 'T,H,Down:4200' 'day'

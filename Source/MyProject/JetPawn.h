@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "JetMath.h"
+#include "JetCollision.h"
 #include "JetRings.h"
 #if WITH_EDITOR
 #include "JetCircuitTest.h"
@@ -21,6 +22,15 @@ public:
 	virtual void Tick(float Dt) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
+	using FObstacleHull = TArray<JetCollision::Plane>;
+	TMap<FName,TArray<FObstacleHull>> Obstacles;
+	TArray<TWeakObjectPtr<UStaticMeshComponent>> Shores;
+	FTransform LastDeck;
+	float RefreshTime = 0;
+	FName Impact;
+	void LoadObstacles();
+	void RefreshShores();
+	FName SweepObstacles(const FTransform& From, const FTransform& To, float& Fraction) const;
 #if WITH_EDITOR
 	bool bRunCircuit = false;
 	FJetCircuitTest Circuit;

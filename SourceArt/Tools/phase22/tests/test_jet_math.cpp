@@ -2,6 +2,7 @@
 #include "JetMath.h"
 #include "JetCircuitTest.h"
 #include "JetRings.h"
+#include "JetCollision.h"
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -39,6 +40,19 @@ static void Run(FState& s, const FInput& in, const FGround& g, float Seconds)
 
 int main()
 {
+    const JetCollision::Plane box[] = {
+        {{-1,0,0},0}, {{1,0,0},40}, {{0,-1,0},-9.3f}, {{0,1,0},15.9f},
+        {{0,0,-1},-20}, {{0,0,1},32}
+    };
+    float t = 1;
+    CHECK(!JetCollision::Sweep(box, {-100,-4,22}, {100,-4,22}, 5.4f, t));
+    CHECK(!JetCollision::Sweep(box, {-100,12,35}, {100,12,35}, 1, t));
+    CHECK(JetCollision::Sweep(box, {-100,12,22}, {100,12,22}, 1, t));
+    CHECK(std::abs(t-.495f)<.0001f);
+    CHECK(!JetCollision::Sweep(box, {-150,12,22}, {50,12,22}, 1, t));
+    CHECK(JetCollision::Sweep(box, {10,12,35}, {10,12,15}, 1, t));
+    CHECK(std::abs(t-.1f)<.0001f);
+    CHECK(JetCollision::Sweep(box, {10,12,22}, {10,12,22}, 0, t) && t==0);
 	{
 		FJetRings r;
 		r.Advance({1600,0,50});

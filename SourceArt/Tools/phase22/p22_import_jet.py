@@ -68,6 +68,11 @@ def import_mesh(fname):
             sm.set_material(i, inst)
         else:
             say("no MI for slot", slot.material_slot_name, "in", name)
+    # These opaque parts overlap many virtual shadow map pages in cockpit view.
+    if name in {"SM_F35B_Body", "SM_F35B_Cockpit", "SM_F35B_FanDoor", "SM_F35B_StovlWells"}:
+        settings = sm.get_editor_property("nanite_settings")
+        settings.set_editor_property("enabled", True)
+        sm.set_editor_property("nanite_settings", settings)
     EAL.save_loaded_asset(sm)
 
 
